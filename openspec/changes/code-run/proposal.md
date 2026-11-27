@@ -16,7 +16,7 @@ Es la capacidad de más riesgo del proyecto. Por primera vez, texto ajeno (escri
 - **Ejecución acotada:** sin shell, con entorno depurado (las variables básicas de la lista MCP, sin tokens ni proxies), stdin cerrado, plazo de reloj (10 s por defecto, 120 s como máximo), salida acotada por flujo con marca visible de truncado, terminación del árbol de procesos (grupo de procesos en POSIX, Job Object en Windows, ambos mediante las utilidades del SDK de MCP que ya se usan) y código de salida registrado.
 - **Salida como texto ajeno.** Se sanea, se redactan las credenciales, se muestra en un bloque plegable marcado como ajeno y **no se guarda** en SQLite ni en disco. **Nada vuelve al modelo** en el primer corte.
 - **Auditoría y estado** en una migración nueva (`008_code_runs.sql`), sin contenido: identificadores, hashes, tamaños, estado, código de salida, duración y motivo de la parada. Una ejecución interrumpida porque el harness murió queda `uncertain` y nunca se repite sola.
-- **Fila nueva de la matriz SEC: SEC-16, «código del modelo ejecutado»**, propuesta como decisión abierta. Exige editar `scripts/check_sec_matrix.py` y `docs/security/sec-states.json`.
+- **Fila nueva de la matriz SEC: SEC-16, «código del modelo ejecutado»** (adoptada por defecto por el dueño el 2026-11-27; puede revisarla). Exige editar `scripts/check_sec_matrix.py` y `docs/security/sec-states.json`.
 
 ## Qué NO entra en el alcance
 
@@ -32,9 +32,9 @@ Lo que un lector daría por supuesto y no está:
 
 ## Corte, riesgo, SEC y plataformas
 
-- **Corte:** **11 · Ejecución de código aprobada** (nuevo; hay que añadirlo a `docs/plan/2026-11-24-ai-harness-cortes.md` con la aprobación de Wilson, tarea 1.3). Es una forma del «Experimento de agente» (punto 4 del orden del Corte 9) Las cuatro ramas que el estudio de code mode puso como condición previa ya están en `develop` (comprobado el 2026-11-27 con `git log origin/develop`: `prompt-economy` en `57c413d`, la guarda de SQL en `f4437b1`, `collapsible-blocks` en `1611064` y `approval-buttons` antes). `sqlmodel-persistence` sigue abierto y decide la forma de las tablas nuevas (design D12).
+- **Corte:** **11 · Ejecución de código aprobada** (nuevo; hay que añadirlo a `docs/plan/2026-11-24-ai-harness-cortes.md` con la aprobación de Wilson, tarea 1.3). Es una forma del «Experimento de agente» (punto 4 del orden del Corte 9). Por decisión del dueño (2026-11-27), la implementación empieza cuando estén mergeadas las ramas de interfaz `command-completion`, `tui-spacing`, `reply-rendering` y `response-mode`. No espera a `sqlmodel-persistence`: el corte A usa una migración SQL numerada y SQL literal, compatibles con esa migración posterior (design D12).
 - **Riesgo: N2.** Ejecuta código ajeno con la cuenta de la persona.
-- **SEC que cubre:** 01 (credenciales en la salida y en la auditoría), 03 (inyección: el texto del modelo no elige la orden, el fichero ni la carpeta, y no aprueba), 04 (traversal y enlaces en la carpeta de trabajo), 07 (ejecución interrumpida → `uncertain`, sin repetir), 08 (reinicio), 12 (aprobación ligada al hash exacto, de un solo uso y con caducidad), 15 (plazo y tope de salida) y la nueva **16** (si Wilson la aprueba; si no, una ampliación de 14).
+- **SEC que cubre:** 01 (credenciales en la salida y en la auditoría), 03 (inyección: el texto del modelo no elige la orden, el fichero ni la carpeta, y no aprueba), 04 (traversal y enlaces en la carpeta de trabajo), 07 (ejecución interrumpida → `uncertain`, sin repetir), 08 (reinicio), 12 (aprobación ligada al hash exacto, de un solo uso y con caducidad), 15 (plazo y tope de salida) y la nueva **16**.
 - **Plataformas:** la puerta es macOS. En Windows el mismo código queda **NOT RUN** hasta ejecutarlo en el PC de pruebas de Wilson. Allí se comprueban en concreto la terminación del árbol por Job Object, el intérprete del entorno virtual, la decodificación de la salida y la herencia de ACL de la carpeta de trabajo.
 
 ## Capabilities

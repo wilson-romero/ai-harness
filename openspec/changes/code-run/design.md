@@ -140,7 +140,7 @@ El motivo está en `proposal.md` (Why). Lo que ya existe y condiciona el diseño
 - **Alternativas rechazadas:**
   - **`python3`/`python`/`py` desde `PATH`:** la búsqueda depende de la plataforma y de un `PATH` que puede tener una carpeta escribible antes. En Windows, `python3` puede ser el alias de la Store.
   - **Solo `-I`:** deja los paquetes del harness importables (medido).
-  - **Un intérprete declarado en la configuración, con sus paquetes:** útil para bibliotecas de terceros. Va en el corte E (decisión abierta 7).
+  - **Un intérprete declarado en la configuración, con sus paquetes:** útil para bibliotecas de terceros. Va en el corte E (decisión del dueño, adoptada por defecto).
 - **Impacto:** tabla de D3; texto de la caja («solo biblioteca estándar»); riesgo de Windows: `sys.executable` de un entorno virtual en Windows es un lanzador (`.venv\Scripts\python.exe`) que crea un proceso hijo. El Job Object lo cubre, pero no está probado allí (NOT RUN).
 
 ### D5 · Desactivado por defecto: configuración local que un repo clonado no puede aportar
@@ -178,7 +178,7 @@ El motivo está en `proposal.md` (Why). Lo que ya existe y condiciona el diseño
   - **Bajo `HARNESS_DATA_DIR/code-runs/`:** pondría el `cwd` a dos `..` del perfil de Edge, de la clave HMAC y de la base de datos.
   - **Carpeta temporal del sistema borrada al terminar:** Wilson pidió que el fichero se guarde.
   - **Una carpeta por sesión compartida:** un programa podría dejar un módulo o un fichero que cambie la ejecución siguiente.
-  - **Un valor por defecto** (`~/ai-harness-runs`): decisión abierta 5. Se recomienda que no haya, para que activar la capacidad sea siempre un acto consciente.
+  - **Un valor por defecto** (`~/ai-harness-runs`): rechazado: decisión del dueño del 2026-11-27 (adoptada por defecto), para que activar la capacidad sea siempre un acto consciente.
 - **Impacto:** requisito «Carpeta de trabajo por ejecución»; tests de traversal y enlaces (SEC-04); en Windows, los modos se ignoran y la carpeta hereda las ACL de `work_root` (se documenta).
 
 ### D7 · Qué se aprueba y se hashea: una propuesta propia, entera a la vista
@@ -239,9 +239,9 @@ El motivo está en `proposal.md` (Why). Lo que ya existe y condiciona el diseño
 
   Los Job Objects que ya se usan sirven para **terminar** el árbol, no para restringirlo. Claude Code, sin su sandbox opcional (desactivado por defecto), y OpenCode ejecutan las órdenes aprobadas con toda la autoridad de la persona **[C1][C5]**. Aquí pasa lo mismo, pero sin la opción.
 - **Alternativas rechazadas para el primer corte:**
-  - **Audit hook de arranque** (`-c` que instala `sys.addaudithook` y deniega `socket.connect`, `subprocess.Popen`, `os.system`, `ctypes.dlopen`): la documentación de Python dice que los audit hooks «no sirven para implementar un sandbox» **[C7 del estudio de code mode]**, y hay rutas sin evento (por ejemplo `_posixsubprocess.fork_exec` llamado directamente **[I, NC]**). Pararía un error ingenuo, pero haría creer que hay un control. Se puede reconsiderar más tarde como «alarma», nunca como barrera (decisión abierta 2).
+  - **Audit hook de arranque** (`-c` que instala `sys.addaudithook` y deniega `socket.connect`, `subprocess.Popen`, `os.system`, `ctypes.dlopen`): la documentación de Python dice que los audit hooks «no sirven para implementar un sandbox» **[C7 del estudio de code mode]**, y hay rutas sin evento (por ejemplo `_posixsubprocess.fork_exec` llamado directamente **[I, NC]**). Pararía un error ingenuo, pero haría creer que hay un control. Se puede reconsiderar más tarde como «alarma», nunca como barrera (decisión del dueño del 2026-11-27: por ahora, solo aviso).
   - **Variables de proxy hacia un puerto muerto** (`HTTP_PROXY=http://127.0.0.1:9`): `urllib` las respeta, pero un `socket` directo no. Mismo problema.
-  - **Contenedor** (Docker/Podman con `--network none`, montaje de solo la carpeta): es aislamiento real y portable **si** hay un motor instalado, y es como Gemini CLI y Claude Code aíslan fuera de macOS **[C1][C4]**. Exige un programa externo, imágenes y su propia superficie. Se propone como corte opcional G (decisión abierta 2).
+  - **Contenedor** (Docker/Podman con `--network none`, montaje de solo la carpeta): es aislamiento real y portable **si** hay un motor instalado, y es como Gemini CLI y Claude Code aíslan fuera de macOS **[C1][C4]**. Exige un programa externo, imágenes y su propia superficie. Se propone como corte opcional G, sin decidir.
   - **WASM** (CPython WASI sobre `wasmtime`): ya se descartó por coste en el estudio de code mode (§4.1 E). Sin cambios.
 - **Impacto:** requisito «Propuesta completa y ligada al hash» (aviso); `SECURITY.md`; deuda conocida nueva.
 
@@ -292,7 +292,17 @@ El motivo está en `proposal.md` (Why). Lo que ya existe y condiciona el diseño
 - **Por qué:**
   - Reglas de la casa: auditoría sin contenido, `uncertain` tras una interrupción posterior al efecto y nunca un reintento solo (SEC-07, SEC-08).
   - `cwd` se guarda porque es local y sirve para encontrar lo creado. Es una ruta de la máquina de la persona y vive en su SQLite, no en el repo.
-  Si `sqlmodel-persistence` está mergeado cuando empiece la implementación, las dos tablas se declaran con la forma que decida ese change. La migración numerada y las reglas (sin contenido, `uncertain`) no cambian.
+  **Compatibilidad con `sqlmodel-persistence`** (decisión del dueño del 2026-11-27: el corte A no lo espera). El corte A guarda con lo que hay hoy en `develop`:
+  - una migración numerada en SQL plano (`008_code_runs.sql`), solo aditiva, aplicada por el migrador existente;
+  - SQL **literal** con parámetros `?`, que pasa la guarda de SQL ya mergeada (`f4437b1`: no hay texto de sentencia construido en tiempo de ejecución);
+  - todo el acceso en un único módulo de repositorio, sin SQL repartido por la conversación ni por el motor.
+
+  Así, cuando `sqlmodel-persistence` migre por tramos, este es un tramo más:
+  - las tablas ya existen con sus `CHECK` y sus claves foráneas, y el ORM las declara sin cambiar el esquema;
+  - las funciones del repositorio cambian por dentro sin cambiar su firma;
+  - los tests del corte A (esquema sin contenido, uso único, `uncertain`) son los mismos que ese change tendrá que volver a pasar.
+
+  Si ese change se mergea antes de empezar el corte A, las tablas se declaran directamente con su forma y la migración numerada se mantiene.
 - **Alternativas rechazadas:**
   - **Reutilizar `skill_runs` y `approvals`:** ver D7.
   - **No guardar nada:** sin fila no hay recuperación ni auditoría que diga qué se ejecutó.
@@ -344,7 +354,7 @@ El motivo está en `proposal.md` (Why). Lo que ya existe y condiciona el diseño
 - **Qué:** proponer **SEC-16 · Código del modelo ejecutado**. Propiedad: ningún código de un modelo se ejecuta sin la configuración local, `/run` de la persona y la aprobación del hash exacto. La orden y el fichero son los de la tabla, el entorno es el mostrado, el árbol termina en el plazo y la salida se acota y no sale. Límites: sin aislamiento de ficheros, red ni procesos. Exige editar `scripts/check_sec_matrix.py` (hoy fija exactamente 01..15), `docs/security/sec-states.json` y la lista del plan maestro.
 - **Por qué:** SEC-14 dice «el harness nunca ejecuta código de un Skill», y eso **sigue siendo verdad**. Ampliarla con «salvo esto otro» mezclaría una propiedad cubierta con otra mucho más débil.
 - **Alternativas rechazadas:** reescribir SEC-14 (mezcla); no tener fila (la superficie de más riesgo sin fila de la matriz).
-- **Impacto:** decisión abierta 8; tarea 6.4.
+- **Impacto:** adoptada por defecto por el dueño el 2026-11-27 (puede revisarla); tarea 6.4.
 
 ## Qué hacen las herramientas de referencia
 
@@ -398,72 +408,24 @@ Lo que se puede decidir más tarde sin cambiar este corte:
 - El texto exacto del aviso en la caja (idioma: el de la caja, inglés, como decidió `approval-buttons` D5, o español).
 - Si `work_root` admite `~` en la configuración.
 
-Las decisiones que sí cambian el diseño están en la sección siguiente.
+Las decisiones que cambiaban el diseño ya las tomó el dueño (sección siguiente).
 
-## Decisiones abiertas para el dueño
+## Decisiones del dueño (2026-11-27)
 
-Cada una con opciones y la recomendación, que vale como opción de trabajo hasta que Wilson decida.
+Sustituyen a la lista de decisiones abiertas que había aquí.
 
-1. **Quién escribe la orden.**
-   - (a) Tabla cerrada del harness por lenguaje (D3).
-   - (b) El modelo la propone y la persona la aprueba (Claude Code, Codex).
-   - (c) La persona la escribe en `/run`.
+1. **Alcance.** Sí: `/run` sobre un bloque `python`, con aprobación de la propuesta exacta y el aviso fijo de que corre con el usuario de la persona. Desactivado por defecto hasta que se active en la configuración local (D1, D5, D7). El harness nunca dice «aislado».
+2. **Orden.** Solo de la tabla cerrada del harness; el modelo aporta solo el contenido del fichero (D3).
+3. **Salida.** No vuelve al modelo en el corte A; más adelante, solo con un `/run send` explícito (D10, D11).
+4. **Cuándo.** La implementación empieza cuando estén mergeadas las ramas de interfaz `command-completion`, `tui-spacing`, `reply-rendering` y `response-mode`. **No** espera a `sqlmodel-persistence`. Cómo sigue siendo compatible con esa migración: D12, «Compatibilidad con `sqlmodel-persistence`».
+5. **Red.** Por ahora, solo aviso: la red no se bloquea y la caja y `SECURITY.md` lo dicen (D9). La alarma con audit hook y el contenedor (corte G) quedan como posibilidades futuras, sin decidir.
 
-   **Recomiendo (a):** el único dato ajeno es el contenido, y no hay que analizar órdenes de shell.
-2. **Red.**
-   - (a) No se bloquea y se avisa en cada caja y en `SECURITY.md` (D9).
-   - (b) Además, una «alarma» con audit hook, rotulada como no-barrera.
-   - (c) Contenedor obligatorio (sin motor instalado, sin ejecución).
-   - (d) Contenedor opcional como corte G.
-
-   **Recomiendo (a) ahora y (d) después.** (b) se puede leer como un control que no es, y (c) haría depender el «hola mundo» de Docker o Podman.
-3. **¿La salida vuelve al modelo?**
-   - (a) Nunca en el corte A; en el corte C, solo con `/run send` explícito por ejecución, tras verla, con tope y marcas (D11).
-   - (b) Siempre.
-   - (c) Por defecto sí, con opción de quitarlo.
-
-   **Recomiendo (a).**
-4. **Lenguajes del primer corte.**
-   - (a) Solo Python, con el intérprete del harness y `-I -S` (solo biblioteca estándar).
-   - (b) Python y Node.
-   - (c) Python y un compilado.
-
-   **Recomiendo (a):** cero dependencias y cero rutas de herramientas.
-5. **Dónde vive la carpeta de trabajo.**
-   - (a) `work_root` obligatorio en la configuración, sin valor por defecto.
-   - (b) Un valor por defecto bajo la carpeta personal.
-   - (c) La carpeta temporal del sistema.
-   - (d) Bajo `HARNESS_DATA_DIR`.
-
-   **Recomiendo (a).** (d) pone el `cwd` junto al perfil de Edge y las claves, y (c) puede borrarse sola.
-6. **¿Desactivada por defecto?**
-   - (a) Sí, hasta que exista `HARNESS_CODE_RUN_CONFIG` fuera del repo (D5).
-   - (b) Activada con aprobación.
-
-   **Recomiendo (a).**
-7. **Intérprete.**
-   - (a) El del harness con `-I -S`.
-   - (b) Uno declarado en la configuración, con sus paquetes (corte E).
-   - (c) El que haya en `PATH`.
-
-   **Recomiendo (a)** en el corte A y (b) en el E. (c) no, por la búsqueda dependiente de plataforma.
-8. **Matriz SEC.**
-   - (a) Fila nueva SEC-16 (D16).
-   - (b) Ampliar SEC-14.
-
-   **Recomiendo (a):** SEC-14 sigue siendo verdad para los Skills.
-9. **Qué se hace con lo creado.**
-   - (a) Se conserva siempre y lo borra la persona.
-   - (b) Se borra pasado N días.
-   - (c) Se borra al cerrar la sesión.
-
-   **Recomiendo (a):** el harness no gana ninguna vía de borrado.
-10. **Cuándo.**
-    - (a) Ya. Las condiciones que Wilson puso a code mode y a hooks (`prompt-economy`, la guarda de SQL, `approval-buttons` y `collapsible-blocks`) están en `develop` desde el 2026-11-27. Se haría antes de los hooks.
-    - (b) Después de los hooks, para que `code.run.before` exista desde el principio.
-    - (c) Después de `sqlmodel-persistence`, para no escribir dos veces las tablas nuevas.
-
-    **Recomiendo (c) y, si se alarga, (a):** los hooks no son un control necesario para el corte A, pero escribir la persistencia nueva dos veces (SQL a mano y luego SQLModel) es trabajo perdido.
+**Adoptadas por defecto con la recomendación (el dueño puede revisarlas):**
+- Solo Python en el primer corte (D4, D14).
+- `work_root` obligatorio en la configuración, sin valor por defecto (D6).
+- Intérprete del harness con `-I -S` (D4); intérprete declarado con sus paquetes, en el corte E.
+- Fila nueva SEC-16 en la matriz (D16).
+- Lo creado se conserva y lo borra la persona (D6).
 
 ## Fuentes
 

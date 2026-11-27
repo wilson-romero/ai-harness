@@ -1,6 +1,6 @@
 # Tasks
 
-Estado: **solo planificado** (2026-11-27). No se implementa nada hasta que Wilson resuelva las decisiones abiertas de `design.md` («Decisiones abiertas para el dueño») y apruebe empezar. Las ramas que puso como condición para code mode y hooks (`prompt-economy`, la guarda de SQL, `approval-buttons` y `collapsible-blocks`) ya están en `develop` (2026-11-27). Cada tarea del corte A lleva su oráculo, su control negativo (la comprobación tiene que haber dicho NO) y un hueco para el recibo.
+Estado: **solo planificado** (2026-11-27). Las decisiones del dueño están en `design.md` («Decisiones del dueño (2026-11-27)»). La implementación empieza cuando estén mergeadas `command-completion`, `tui-spacing`, `reply-rendering` y `response-mode`; no espera a `sqlmodel-persistence` (D12). Cada tarea del corte A lleva su oráculo, su control negativo (la comprobación tiene que haber dicho NO) y un hueco para el recibo.
 
 ## 1. Antes de escribir código
 
@@ -40,7 +40,7 @@ Estado: **solo planificado** (2026-11-27). No se implementa nada hasta que Wilso
 
 ## 4. Propuesta, aprobación y persistencia (D7, D12)
 
-- [ ] 4.1 Migración `008_code_runs.sql` (`code_runs`, `code_run_approvals`) y repositorio.
+- [ ] 4.1 Migración `008_code_runs.sql` (`code_runs`, `code_run_approvals`) en SQL plano, y un único módulo de repositorio con SQL literal y parámetros `?` (D12, compatible con `sqlmodel-persistence`). La guarda de SQL lo acepta.
   - Oráculo: el test del migrador (dos veces, sin cambios) y un test de esquema que comprueba que no hay columnas de contenido ni de salida.
   - Control negativo: añadir una columna `stdout` → falla el test de esquema.
 - [ ] 4.2 Propuesta `ai-harness/code-run/1` con dominio propio. Hashea cwd, ficheros, argv, entorno, límites, red y caducidad.
@@ -83,7 +83,7 @@ Estado: **solo planificado** (2026-11-27). No se implementa nada hasta que Wilso
 - [ ] 6.3 Reinicio: matar el proceso de la conversación durante una ejecución larga y reabrir. La fila queda `uncertain` con su PID y no se relanza.
   - Oráculo: `tests/integration/test_code_run_crash.py` (proceso real). Si la plataforma lo permite, el test termina por su cuenta el grupo que quedó huérfano y lo anota (R5).
   - Control negativo: marcar `failed` en vez de `uncertain` → falla (SEC-07, SEC-08).
-- [ ] 6.4 SEC-16 en `docs/security/sec-matrix.md`, `sec-states.json`, `scripts/check_sec_matrix.py` y la lista del plan maestro, solo si Wilson aprueba la decisión abierta 8. Si no, ampliar los límites de SEC-14 sin cambiar su propiedad.
+- [ ] 6.4 SEC-16 en `docs/security/sec-matrix.md`, `sec-states.json`, `scripts/check_sec_matrix.py` y la lista del plan maestro, según la decisión del dueño (adoptada por defecto el 2026-11-27). Si la revisa, se amplían los límites de SEC-14 sin cambiar su propiedad.
   - Oráculo: `scripts/check_sec_matrix.py` en verde.
   - Control negativo: citar un test que no existe → falla.
 - [ ] 6.5 Documentación: sección «Ejecución de código» en `SECURITY.md` (qué garantiza y qué no, con las frases del modelo de amenazas), deuda conocida nueva (sin aislamiento, red sin bloquear, huérfano en POSIX si muere el harness, funciones privadas del SDK), `docs/runbook/code-run.md` (cómo activarla, dónde quedan los ficheros, cómo desactivarla) y `README.md`.
