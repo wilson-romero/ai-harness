@@ -395,6 +395,36 @@ Wilson ejecutó `develop` = `1f8b275` en Windows. Era la primera vez que el cód
 - [ ] 3c.8 Confirmación en Windows (no es puerta), en PowerShell, sobre la rama: las órdenes de 8.1, más `uv run python main.py workspace check --root C:\Windows` → `error: refused: system_folder`, en menos de 1 s. Estado: **NOT RUN**.
 - [ ] 3c.9 Deuda anotada, sin arreglar (`known-debt.md` 17): los temporales propios de Edge en Windows (`edge_DO_*`, `msedge_*`, `Importer_*`; 317 carpetas, 0,26 GB) y el coste de la batería de Edge en Windows, que se dobló tras `test_copilot_turn_speed.py` (3 781 s frente a 1 904 s; `basetemp` de 7,7 GB frente a 3,7 GB). No se ha medido qué tests lo causan.
 
+## 3d. La carpeta de arranque por defecto y el texto de la caja del consentimiento (decisión del dueño, 2026-11-28; rama `feature/workspace-default-folder`, desde `develop` = `dcf2796`)
+
+- [x] 3d.1 Registrar la decisión: design B2-10 (revisa D1, B2-1 y la decisión 1 del dueño, marcadas en su sitio) y B2-11 (texto de la caja); `proposal.md` marcado; requisito «Elegir la carpeta de trabajo» revisado y uno nuevo, «La carpeta de arranque por defecto», con cinco escenarios y un escenario nuevo en «Consentimiento de envío por carpeta». Hecho: `openspec validate --all --strict --no-interactive` pasa (recibo en 3d.7).
+- [x] 3d.2 La carpeta de arranque. `app.launch_folder` toma `Path.cwd()` una vez, lo primero de `run_chat`, y la pasa por `ConversationDeps.launch_folder`; `Conversation._launch_workspace` la pasa por `session.choose` → `check_root`. Aceptada: una línea `(the folder chat started in)` tras la cabecera, panel y `/status`. Rechazada: sin carpeta, una línea con el motivo y `/workspace PATH`. Un fallo inesperado: `could not be checked`. `/new` y `/resume` la vuelven a comprobar como un `Folder` nuevo; `/workspace off` la apaga para la ejecución; `/workspace` dice el origen. Oráculo: `tests/unit/test_workspace_launch.py` (20 tests). Recibo (2026-11-28, macOS): **antes del producto, `20 failed`**; después, `20 passed`.
+- [x] 3d.3 Lo que no cambia. Oráculo: `test_the_launch_folder_gives_no_consent` (proveedor no sintético: `not sent: no consent for this folder`, un solo envío, 0 filas de consentimiento), `test_the_path_is_never_written_to_the_database` (ni la ruta ni `demo-alpha` en ningún fichero del directorio de datos), `test_without_a_launch_folder_nothing_changes` y la batería entera sin ningún test cambiado salvo `test_workspace_sets_shows_and_unsets_the_folder` (ahora `/workspace` dice `(set with /workspace PATH)`). Los tests no dependen del directorio actual de pytest: `make_conversation(launch_folder=None)` por defecto.
+- [x] 3d.4 La caja del consentimiento con el texto del dueño (B2-11), `CONSENT_FORMAT` `/2`, botones `Approve = allow    Reject = send nothing`. Oráculo: `test_the_consent_box_says_what_is_sent_and_what_never_is` (el texto exacto, líneas ≤ 62) y `test_the_consent_box_reads_at_80_columns` (`Tui` a 80 × 50: cada línea entera en la pantalla). Recibo: los dos fallaban con el texto `/1` (`'file contents of … will be sent to copilot' != 'Allow SENDING …'`, y en la pantalla `'Allow SENDING … to mock?' is cut or missing at 80 columns`). Nada compara el `approval_hash` guardado: lo concedido con `/1` sigue concedido.
+- [x] 3d.5 Mutaciones. Cada una se aplica a un fichero de producto y se restaura al momento, con `PYTHONDONTWRITEBYTECODE=1`; con cada una se corren `test_workspace_launch.py` y `test_workspace_shell.py`. Recibo (2026-11-28, macOS): **15 mutaciones, 0 supervivientes**.
+
+  | # | Mutación | Test que falla (el primero) |
+  |---|---|---|
+  | L1 | la carpeta de arranque sin `check_root` (un `Root` directo) | `test_chat_started_in_a_refused_folder_has_none_and_says_why[repo-harness_repo]` |
+  | L2 | la carpeta de arranque concede el consentimiento | `test_the_launch_folder_gives_no_consent` |
+  | L3 | `/workspace off` sin durar la ejecución | `test_off_removes_it_and_holds_for_the_run` |
+  | L4 | `/new` y `/resume` sin la carpeta de arranque | `test_new_and_resume_bring_the_launch_folder_back_fresh` |
+  | L5 | un rechazo que lanza | `test_chat_started_in_a_refused_folder_has_none_and_says_why[repo-harness_repo]` |
+  | L6 | un fallo inesperado sin capturar | `test_a_check_that_fails_unexpectedly_never_stops_chat` |
+  | L7 | `converse` sin pasar la carpeta | `test_run_chat_hands_the_folder_it_was_started_in` |
+  | L8 | `run_chat` sin tomarla | `test_run_chat_hands_the_folder_it_was_started_in` |
+  | L9 | la carpeta aceptada sin su línea | `test_chat_started_in_an_accepted_folder_takes_it_and_says_so` |
+  | L10 | la sesión nueva se queda el `Folder` de la anterior | `test_new_and_resume_bring_the_launch_folder_back_fresh` |
+  | L11 | `/workspace` sin decir el origen | `test_chat_started_in_an_accepted_folder_takes_it_and_says_so` |
+  | C1 | `CONSENT_FORMAT` otra vez `/1` | `test_the_consent_box_says_what_is_sent_and_what_never_is` |
+  | C2 | una línea de 64 caracteres en la caja | `test_the_consent_box_says_what_is_sent_and_what_never_is` |
+  | C3 | la caja sin la lista de lo que nunca se envía | `test_the_consent_box_says_what_is_sent_and_what_never_is` |
+  | C4 | una línea de 75 caracteres (solo el test de pantalla) | `test_the_consent_box_reads_at_80_columns` |
+- [x] 3d.6 Documentación: el runbook («abre el harness dentro de la carpeta de tu proyecto», las dos líneas del arranque, `HARNESS_DATA_DIR` fuera del proyecto, `/workspace off` para la ejecución, la caja nueva), `SECURITY.md` (qué supone la carpeta por defecto, qué ve la persona al arrancar, que no da consentimiento y que uno anterior sigue valiendo), dos tests nuevos en SEC-01 y SEC-04 de `sec-matrix.md` (sin cambiar estados), el comentario de `commands.py`. Oráculo: `grep -rn "valor por defecto" docs/runbook/workspace-tools.md` solo da la frase de la CLI; `scripts/check_sec_matrix.py` pasa.
+- [ ] 3d.7 Verificación de la rama. Oráculo: código 0 en todo. Recibo: pendiente.
+- [ ] 3d.8 Demo: `scripts/demo_workspace.py` gana el paso B2-g (arranque dentro de la carpeta: se acepta y lo dice; dentro del repo: `harness_repo`; `/workspace off` dura; sin consentimiento no sale nada) y `--prepare` imprime la orden para abrir `chat` dentro de la carpeta. Wilson: `cd` a una carpeta de un proyecto propio, `chat`, ver la línea del arranque, `/workspace`, `/workspace send on` con un proveedor real para ver la caja nueva (y Reject). Estado: PASS de la demo automática (recibo en 3d.7); la prueba a mano, **NOT RUN**. Windows: **NOT RUN**.
+- [ ] 3d.9 **Decisión del dueño, pendiente:** la decisión abierta 15 de `design.md` (un consentimiento anterior para la carpeta de arranque vale desde el arranque, o solo tras escribir `/workspace send on` en esa ejecución). Hecho: «tomada por el dueño el …».
+
 ## 4. B3 · Escrituras con diff y aprobación
 
 - [ ] 4.1 Medir si `plan_runs` (migración 009) guarda la aprobación de una lista de efectos sin columnas nuevas. Hecho: la respuesta y, si hace falta, la columna en la migración nueva. Recibo.

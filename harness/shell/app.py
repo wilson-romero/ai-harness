@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 from collections.abc import Callable, Coroutine, Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 from harness.config import Settings
@@ -48,6 +49,16 @@ NO_TERMINAL = (
 def stdio_is_terminal() -> bool:
     """Whether the program runs at a console: then `main.py` without arguments opens `chat`."""
     return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def launch_folder() -> Path | None:
+    """The folder `chat` was started in (workspace-tools B2-10): taken once, before anything
+    else, and offered to the conversation as its default work folder, which `check_root`
+    accepts or refuses like any `/workspace PATH`. None when the current directory is gone."""
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
 
 
 def add_chat_parser(commands: argparse._SubParsersAction) -> None:
@@ -123,6 +134,7 @@ Runner = Callable[[Conversation, Coroutine[Any, Any, int]], int]
 
 
 def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = None) -> int:
+    launch = launch_folder()  # first: the folder the person started the program in
     if terminal is None:
         terminal = make_terminal(os.environ, getattr(args, "plain", False), stdio_is_terminal())
     # First, before any configuration, database or session is touched.
@@ -147,7 +159,7 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
             return asyncio.run(run)
 
         try:
-            return full_screen(lambda: converse(args, settings, terminal, in_thread))
+            return full_screen(lambda: converse(args, settings, terminal, in_thread, launch))
         except Exception as error:  # noqa: BLE001 - only FullScreenUnavailable is caught
             if type(error).__name__ != "FullScreenUnavailable":
                 raise
@@ -159,11 +171,11 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
         with interrupts_to(conversation):
             return asyncio.run(run)
 
-    return converse(args, settings, terminal, in_main)
+    return converse(args, settings, terminal, in_main, launch)
 
 
 def converse(args: argparse.Namespace, settings: Settings, terminal: ConversationTerminal,
-             runner: Runner) -> int:
+             runner: Runner, launch: Path | None = None) -> int:
     """Open the database, recover, build the conversation and run it with `runner`, all in
     the thread that calls this: the connection is used in that thread only."""
     factory = _one_instance_per_name(provider_factory(settings))
@@ -187,6 +199,7 @@ def converse(args: argparse.Namespace, settings: Settings, terminal: Conversatio
             timeout_s=settings.request_timeout_s,
             memory=lambda: load_memory_settings(os.environ),
             skills=lambda: load_skill_settings(os.environ),
+            launch_folder=launch,
             **({"columns": width} if width is not None else {}),
             **({"layout": layout} if layout is not None else {}),
         ))

@@ -161,6 +161,9 @@ def make_conversation(
     mcp_config=None,  # `/plan`: a callable giving the allowlist
     clock=None,  # `/plan`: the approval's clock
     deep_timeout_s: float | None = None,  # response-mode D6: a `deep` question's deadline
+    # workspace-tools B2-10: the folder `chat` was started in. None (the default): no launch
+    # folder, so a test never depends on pytest's own current directory (the repository).
+    launch_folder: Path | None = None,
 ) -> tuple[Conversation, SessionService, object]:
     provider = provider if provider is not None else CountingProvider()
 
@@ -192,6 +195,7 @@ def make_conversation(
         environ=conversation_environ(environ) if environ is not None else None,
         mcp_config=mcp_config,
         clock=clock,
+        launch_folder=launch_folder,
     ))
     return conversation, service, provider
 
