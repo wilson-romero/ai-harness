@@ -1,6 +1,6 @@
 # Matriz SEC
 
-Estado de cada propiedad de seguridad SEC-01..SEC-15 del plan maestro (`docs/plan/AI-HARNESS-PLAN-v0.4.md` §14) sobre lo que hay en `develop`. Rellenada el 2026-11-25 sobre `develop` = `ee550b6` (igual a `v0.2.0`) y actualizada el 2026-11-27 tras mergear `develop` = `57c413d` (versión 0.2.1, la conversación, la pantalla completa, el proveedor de Copilot Web, las correcciones de paridad con Windows y `prompt-economy`) y tras corregir los hallazgos de la revisión de seguridad del 2026-11-27 (`openspec/changes/hardening/tasks.md`, grupo 5). Lo que vive en ramas sin mergear se marca `pendiente de merge` y no se describe.
+Estado de cada propiedad de seguridad SEC-01..SEC-15 del plan maestro (`docs/plan/AI-HARNESS-PLAN-v0.4.md` §14), más SEC-16 (escritura en la carpeta de trabajo, `workspace-write`, 2026-11-28), sobre lo que hay en `develop`. Rellenada el 2026-11-25 sobre `develop` = `ee550b6` (igual a `v0.2.0`) y actualizada el 2026-11-27 tras mergear `develop` = `57c413d` (versión 0.2.1, la conversación, la pantalla completa, el proveedor de Copilot Web, las correcciones de paridad con Windows y `prompt-economy`) y tras corregir los hallazgos de la revisión de seguridad del 2026-11-27 (`openspec/changes/hardening/tasks.md`, grupo 5). Lo que vive en ramas sin mergear se marca `pendiente de merge` y no se describe.
 
 Este documento no repite el [`README.md`](../../README.md) ni [`SECURITY.md`](../../SECURITY.md): cita capacidades, requisitos y tests. La deuda conocida está en [`known-debt.md`](known-debt.md).
 
@@ -82,7 +82,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Ficheros prohibidos por nombre
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Ficheros prohibidos por contenido o tamaño
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Misma auditoría
-- `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Consentimiento de envío por carpeta
+- `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Envío de lo leído de la carpeta
 **Tests:**
 - `tests/unit/test_redaction.py::test_each_format_is_masked`
 - `tests/security/test_audit_findings.py::test_a_gitlab_token_of_every_current_shape_is_masked`
@@ -112,10 +112,14 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_redaction.py::test_a_password_in_a_url_is_masked_and_the_rest_is_kept`
 - `tests/unit/test_workspace_output.py::test_a_credential_that_the_cut_makes_recognisable_is_masked`
 - `tests/integration/test_workspace_cli.py::test_every_call_is_audited_without_path_or_text`
-- `tests/unit/test_workspace_shell.py::test_with_consent_the_results_go_after_the_loop_s_own_box`
-- `tests/unit/test_workspace_shell.py::test_without_consent_agent_sends_nothing_of_the_folder`
+- `tests/unit/test_workspace_shell.py::test_by_default_agent_sends_the_folder_reads_without_a_box`
+- `tests/unit/test_workspace_shell.py::test_send_off_withholds_and_stops_the_loop`
+- `tests/unit/test_workspace_shell.py::test_send_off_withholds_a_turn_whose_reads_all_failed`
+- `tests/unit/test_workspace_shell.py::test_what_is_never_sent_still_is_not`
 - `tests/unit/test_workspace_shell.py::test_nothing_of_a_file_is_stored`
-**Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
+- `tests/unit/test_workspace_launch.py::test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads`
+- `tests/unit/test_shell_agent.py::test_a_plan_mixing_a_workspace_read_and_an_mcp_tool_still_asks_the_box`
+**Control negativo:** El envío sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12) cambia los tests de esta fila sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3f.5 (envío apagado que no retiene, ficheros prohibidos legibles, credencial sin comprobar). La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
 **Windows:** la redacción es código puro, el mismo en las dos plataformas; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d` (ver arriba), salvo los que comprueban `0600`/`0700`, que se omiten donde no hay bits de permiso POSIX: en Windows el harness no fija ni comprueba ACL. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`.
 **Límites:** **no cubre lo que escribe la persona:** el texto de `ask` llega al proveedor tal cual y, con el Mock, se guarda en `messages` (`history` y `ask` lo muestran ya redactado). Solo se reconocen formatos conocidos; una contraseña en prosa, una cadena de conexión que no es una URL (`Server=…;Password=…`) o un token de formato desconocido pasan tal cual (la de una URL, el `usuario:contraseña` de `esquema://…@host`, se tapa desde la revisión de `workspace-tools` sobre `d0a65d8`) (lo dice el requisito «Límite declarado»); un token de GitLab de más de 300 caracteres de cuerpo tampoco se reconoce. En el log de stderr MCP se quitan las secuencias de escape antes de redactar, pero no otros caracteres invisibles: un carácter de formato metido dentro de una credencial la deja en claro allí (en el vault y en la terminal se quitan antes). Lo que no cubre la redacción del stderr lo enumera `SECURITY.md`. Ningún test comprueba la rotación a `.1`. SQLite no está cifrado y, con el Mock, guarda prompts y respuestas (sintéticos por definición).
 
@@ -244,6 +248,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_root.py::test_a_search_that_runs_out_of_time_refuses`
 - `tests/unit/test_workspace_shell.py::test_a_path_outside_the_pattern_refuses_the_plan_before_anything_runs`
 - `tests/unit/test_workspace_shell.py::test_a_folder_replaced_after_it_was_chosen_stays_suspended`
+- `tests/unit/test_workspace_launch.py::test_chat_started_in_a_refused_folder_has_none_and_says_why`
 **Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.5, 8.16 y 8.18 (archivado); `skill-engine` 2.2; mutación SEC-04 de la tabla.
 **Windows:** las formas de ruta de Windows (`C:\`, `\\servidor`, nombres reservados) se prueban en macOS con `PureWindowsPath`. Todo lo que crea un enlace simbólico se omite donde la cuenta no puede crearlos (Windows sin modo desarrollador): **el rechazo de enlaces está probado solo en macOS**. El resto de los tests de esta fila pasaron en la ejecución de `57c413d`. Los tests de la carpeta de trabajo (`feature/workspace-tools`, 2026-11-27) son posteriores: NOT RUN en Windows. Las uniones y los nombres cortos 8.3 se prueban simulados en macOS (`Path.is_junction` y una búsqueda que nunca se hace).
 **Límites:** el código rechaza las uniones de directorio (`is_junction`), pero ningún test crea una. Entre la comprobación de `Decisiones/` y la escritura del temporal, quien pueda escribir en el vault puede cambiar la carpeta por un enlace: el harness lo detecta después de publicar y retira la nota, pero el temporal existió un momento fuera (límite 2 de «Skills de arquitectura» en el README).
@@ -587,3 +592,67 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 **Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. `skill-engine` 2.5 y 6.1; `mcp-gateway` 3.3 y 3.6; `copilot-web-provider` 4.4 (sin el límite de lectura, su test falla); `hardening` 5.5 y 5.7; mutaciones SEC-15 de la tabla. Code mode, tramo 2: `code-mode` 4.6 (primer fallo, plazo total e interrupción).
 **Windows:** los tests de plazos usan márgenes de tiempo: en la ejecución de `57c413d`, `tests/integration/test_mcp_cli.py::test_a_tool_that_never_ends` venció una vez con la máquina cargada y pasó 5 de 5 solo; el resto de los tests sin marca `edge` de esta fila pasaron. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
 **Límites:** SQLite crece sin retención ni purga, y no hay rotación de logs salvo la de una generación (`.1`) de los logs de stderr MCP, que ningún test comprueba (aplazado, proyecto educativo). Con el Mock, la respuesta de `ask` no tiene tope propio (la del Mock es sintética); con Copilot, se leen como mucho 200 000 caracteres, comprobado en la página y otra vez en Python. `memory maintain --dry-run` compara como mucho 100 000 pares de nombres por pasada y avisa al pararse; la búsqueda de encabezados de un paso `validate` sigue siendo cuadrática en el peor caso (deuda conocida 13).
+
+## SEC-16 · Escritura en la carpeta de trabajo
+
+**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/agent` no escribe.
+**Estado:** parcial
+**Requisitos:**
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Crear solo un fichero nuevo
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Editar por texto exacto y único
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Leer antes de editar
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Mismo confinamiento que las lecturas
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Contenido que se puede mostrar tal cual
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Una aprobación por fichero ligada a lo mostrado
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Fichero cambiado mientras la caja está abierta
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escritura atómica que conserva el formato
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escritura interrumpida
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Copia previa para deshacer
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Auditoría de una escritura sin contenido
+- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escrituras solo desde /plan y nunca mezcladas
+**Tests:**
+- `tests/security/test_workspace_write_confinement.py::test_a_write_outside_the_rules_is_refused_and_nothing_changes`
+- `tests/security/test_workspace_write_confinement.py::test_a_folder_link_on_the_path_is_refused`
+- `tests/security/test_workspace_write_confinement.py::test_a_final_link_is_never_edited`
+- `tests/security/test_workspace_write_confinement.py::test_a_link_planted_at_a_new_name_is_never_written_through`
+- `tests/security/test_workspace_write_confinement.py::test_a_file_with_a_second_hard_link_is_not_edited`
+- `tests/security/test_workspace_write_confinement.py::test_a_folder_swapped_for_a_link_before_publishing_is_refused`
+- `tests/unit/test_workspace_write.py::test_write_never_overwrites_an_existing_file`
+- `tests/unit/test_workspace_write.py::test_a_name_that_appears_just_before_publishing_is_not_overwritten`
+- `tests/unit/test_workspace_write.py::test_a_file_not_read_is_not_edited`
+- `tests/unit/test_workspace_write.py::test_a_file_changed_since_it_was_read_is_not_edited`
+- `tests/unit/test_workspace_write.py::test_a_file_replaced_by_a_copy_since_it_was_read_is_not_edited`
+- `tests/unit/test_workspace_write.py::test_a_file_changed_while_the_box_is_open_is_not_written`
+- `tests/unit/test_workspace_write.py::test_what_is_applied_must_be_what_was_shown`
+- `tests/unit/test_workspace_write.py::test_the_hash_covers_every_field_of_what_is_written_and_shown`
+- `tests/unit/test_workspace_write.py::test_a_line_that_cannot_be_shown_as_it_is_is_refused`
+- `tests/unit/test_workspace_write.py::test_a_credential_in_the_new_content_is_refused_never_masked`
+- `tests/unit/test_workspace_write.py::test_a_diff_over_its_cap_is_refused_and_not_cut`
+- `tests/unit/test_workspace_write.py::test_crlf_stays_crlf`
+- `tests/unit/test_workspace_write.py::test_the_permission_bits_are_kept_and_a_read_only_file_is_refused`
+- `tests/unit/test_workspace_write.py::test_a_result_that_cannot_be_confirmed_is_uncertain`
+- `tests/unit/test_workspace_write.py::test_the_pre_image_is_kept_before_publishing_and_is_owner_only`
+- `tests/unit/test_workspace_write_shell.py::test_plan_reads_then_edits_with_the_exact_diff_and_one_box`
+- `tests/unit/test_workspace_write_shell.py::test_a_rejected_box_writes_nothing`
+- `tests/unit/test_workspace_write_shell.py::test_a_write_plan_asks_each_file_and_stops_at_the_first_not_written`
+- `tests/unit/test_workspace_write_shell.py::test_a_box_answered_after_it_expired_writes_nothing`
+- `tests/unit/test_workspace_write_shell.py::test_ctrl_c_at_the_box_writes_nothing`
+- `tests/unit/test_workspace_write_shell.py::test_the_auto_read_rule_never_approves_a_write`
+- `tests/unit/test_workspace_write_shell.py::test_agent_cannot_write_even_when_the_model_asks`
+- `tests/unit/test_workspace_write_shell.py::test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer`
+- `tests/unit/test_workspace_write_shell.py::test_a_plan_mixing_reads_and_writes_is_refused`
+- `tests/unit/test_workspace_write_audit.py::test_the_rows_hold_hashes_and_sizes_never_the_path`
+- `tests/unit/test_workspace_write_audit.py::test_a_write_left_applying_by_a_dead_process_becomes_uncertain`
+- `tests/integration/test_workspace_write_cli.py::test_without_an_interactive_terminal_nothing_is_written`
+- `tests/integration/test_workspace_write_cli.py::test_a_rejection_writes_nothing_and_the_audit_holds_no_text`
+- `tests/unit/test_workspace_write_review.py::test_an_edit_never_removes_the_final_newline_unseen`
+- `tests/unit/test_workspace_write_review.py::test_an_edit_that_adds_the_final_newline_shows_it`
+- `tests/unit/test_workspace_write_review.py::test_lines_that_look_like_headers_are_counted_and_made_visible`
+- `tests/unit/test_workspace_write_review.py::test_a_hostile_old_line_is_shown_visible_and_never_raises`
+- `tests/unit/test_workspace_write_review.py::test_an_unexpected_error_in_a_change_closes_its_rows`
+- `tests/unit/test_workspace_write_review.py::test_edit_matches_whole_lines_only`
+- `tests/unit/test_workspace_write_review.py::test_files_python_runs_by_itself_are_refused`
+- `tests/unit/test_workspace_write_tui.py::test_a_long_diff_arms_late_and_approves_only_once_its_end_is_shown`
+**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura).
+**Windows:** NOT RUN (`feature/workspace-write`, 2026-11-28). Los tests que crean enlaces simbólicos o enlaces duros se omiten donde la cuenta no puede crearlos, y el de los bits de permiso se omite sin `os.getuid`: **el rechazo de enlaces y la conservación del modo están probados solo en macOS**. El código no tiene ramas por plataforma; en Windows `os.replace` sobre un fichero abierto por otro programa falla y se informa `target_busy` (simulado en macOS).
+**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. La copia previa se guarda pero `/undo` es el tramo B4. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.

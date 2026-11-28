@@ -1,5 +1,7 @@
 """Demo of workspace-tools slices B1 and B2: the work folder, its confinement, `read`/`list`
-by CLI (B1), and `/workspace` with its reads in `/plan` and `/agent` (B2).
+by CLI (B1), and `/workspace` with its reads in `/plan` and `/agent` (B2), including the folder
+`chat` was started in as the default (B2-10) and sending without a consent step, like OpenCode,
+until `/workspace send off` (B2-12).
 
 Usage: uv run python scripts/demo_workspace.py
        uv run python scripts/demo_workspace.py --prepare DIR
@@ -158,7 +160,7 @@ def demo_b2(base: Path, built) -> None:
     from harness.providers.mock import MockProvider
     from harness.storage.database import open_database
     from tests.plan_support import plan_reply
-    from tests.shell_support import CODE, ScriptedTerminal, make_conversation
+    from tests.shell_support import ScriptedTerminal, make_conversation
 
     class Recording(MockProvider):
         """The Mock, keeping every prompt (the oracle of what was sent)."""
@@ -175,15 +177,18 @@ def demo_b2(base: Path, built) -> None:
     data = base / "data-b2"
     folder = str(built.root)
 
-    def converse(lines, responses, *, synthetic=True, approvals=()):
+    def converse(lines, responses, *, synthetic=True, approvals=(), launch=None):
+        """`launch`: the folder `chat` stands started in (B2-10); without it the demo types
+        `/workspace <folder>` first, as B2 did."""
         conn = open_database(data)
         try:
             provider = Recording(responses, synthetic)
-            terminal = ScriptedTerminal([f"/workspace {folder}", *lines], list(approvals))
+            first = [] if launch is not None else [f"/workspace {folder}"]
+            terminal = ScriptedTerminal([*first, *lines], list(approvals))
             conversation, _, _ = make_conversation(
                 conn, data, terminal, provider, columns=10_000,
                 environ={"HARNESS_LOOP_PROVIDERS": "mock"},
-                mcp_config=lambda: LoadedConfig(None))
+                mcp_config=lambda: LoadedConfig(None), launch_folder=launch)
             asyncio.run(conversation.run())
         finally:
             conn.close()
@@ -205,7 +210,8 @@ def demo_b2(base: Path, built) -> None:
 
     step("(B2-a) /workspace: set and shown; the repository and the data dir refused")
     text, _ = converse(["/workspace", f"/workspace {ROOT}", f"/workspace {data}", "/status"], {})
-    check("/plan and /agent can now read it" in text and "/workspace refused: harness_repo"
+    check("the model may read files here and /agent sends what it reads" in text
+          and "/workspace refused: harness_repo"
           in text and "/workspace refused: data_dir" in text,
           "the folder was not set, or a protected folder was accepted")
     check(text.count(f"workspace: {Path(folder).resolve()}") >= 2, "the folder is not shown")
@@ -253,33 +259,69 @@ def demo_b2(base: Path, built) -> None:
         check(said in text and "secret" not in text.replace("../outside/secret.txt", ""),
               f"{title} was not refused with {said}")
 
-    step("(B2-d) consent off: a provider outside the machine gets nothing of the folder")
+    step("(B2-d) sending is on by default: a provider outside gets the reads, with no box")
     text, provider = converse([f"/agent {QUESTION}"], {_turn(1): plan_reply(app),
                                                        _turn(2): FINAL}, synthetic=False)
-    check("not sent: no consent for this folder" in text and len(provider.prompts) == 1,
-          "file content went without the folder's consent")
-    check(last_loop() == ("stopped", "send_not_approved", 1), "the loop did not stop")
-
-    step("(B2-e) consent on through the box, then the loop's own first-send box; then revoked")
-    text, provider = converse(["/workspace send on", f"/agent {QUESTION}"],
-                              {_turn(1): plan_reply(app), _turn(2): FINAL}, synthetic=False,
-                              approvals=[CODE, CODE])
-    check("Send consent requested" in text and text.count("Send approval requested") == 1
+    check("Send consent requested" not in text and "Send approval requested" not in text
           and len(provider.prompts) == 2 and "def greet" in provider.prompts[1],
-          "with consent the results did not go after the loop's box")
+          "the folder's reads did not go, or a box was asked")
+    check(last_loop() == ("completed", "answer", 2), "the loop did not end answered")
+
+    step("(NO) /workspace send off: a provider outside gets nothing of the folder")
     text, provider = converse(["/workspace send off", f"/agent {QUESTION}"],
                               {_turn(1): plan_reply(app), _turn(2): FINAL}, synthetic=False)
-    check("not sent: no consent for this folder" in text and len(provider.prompts) == 1,
-          "a revoked consent still sent")
+    check("not sent: sending is off for this folder" in text and len(provider.prompts) == 1,
+          "file content went with sending off")
+    check(last_loop() == ("stopped", "send_not_approved", 1), "the loop did not stop")
+
+    step("(NO) with sending on, .env is still never sent: only its reason goes")
+    text, provider = converse([f"/agent {QUESTION}"],
+                              {_turn(1): plan_reply(_step("e", "read", path=".env")),
+                               _turn(2): FINAL}, synthetic=False)
+    check("refused: denied_name" in provider.prompts[1]
+          and not any("PLACEHOLDER" in prompt for prompt in provider.prompts),
+          "the text of .env was sent")
+
+    step("(B2-g) chat started inside the folder: it is the work folder, said at start")
+    launched = "the folder chat started in"
+    text, provider = converse(["/workspace", f"/plan {QUESTION}"],
+                              {QUESTION: plan_reply(app)}, launch=Path(folder))
+    check(f"workspace: {Path(folder).resolve()} ({launched}); the model may read files here"
+          in text and f"(from {launched})" in text, "the launch folder was not taken or said")
+    check("def greet(name: str) -> str:" in text and len(provider.prompts) == 1,
+          "the launch folder was not read by rule, or more was sent")
+
+    step("(NO) chat started inside the harness repository: no folder, and why")
+    text, _ = converse(["/workspace"], {}, launch=ROOT)
+    check(f"workspace: - ({launched} is refused: harness_repo" in text
+          and "/workspace PATH sets one" in text, "the repository was accepted as a default")
+
+    step("(NO) /workspace off holds for the run: /new does not bring it back")
+    text, _ = converse(["/workspace off", "/new otra", "/workspace"], {}, launch=Path(folder))
+    check("it stays off for this run" in text and text.count(f"({launched})") == 1,
+          "the launch folder came back after /workspace off")
+
+    step("(B2-h) the launch line says plainly that /agent sends what it reads")
+    text, provider = converse([f"/agent {QUESTION}"], {_turn(1): plan_reply(app),
+                                                       _turn(2): FINAL},
+                              synthetic=False, launch=Path(folder))
+    check(f"({launched}); the model may read files here and /agent sends what it reads to mock "
+          "without asking; /plan can propose workspace.write and workspace.edit, each file in "
+          "its own box for your approval; /workspace send off stops sending; /workspace off "
+          "removes it" in text
+          and len(provider.prompts) == 2, "the launch line did not say it, or nothing went")
 
     step("(B2-f) what is stored: no path and no file text")
-    values = [str(v) for table in ("tool_calls", "workspace_events", "workspace_consents",
-                                   "audit_events", "loop_turns")
+    values = [str(v) for table in ("tool_calls", "workspace_events", "audit_events",
+                                   "loop_turns")
               for row in query(f"SELECT * FROM {table}")  # noqa: S608
               for v in row]
     check(not any(folder in v or "demo-alpha" in v or "greet" in v for v in values),
           "a row holds the folder's path or a file's text")
-    print(f"workspace_consents: {query('SELECT provider, state FROM workspace_consents')}")
+    check(query("SELECT COUNT(*) FROM workspace_consents") == [(0,)],
+          "a consent row was written (B2-12: the table is no longer used)")
+    sends = query("SELECT outcome FROM audit_events WHERE event_type = 'workspace.send'")
+    print(f"workspace.send audit: {sends}")
 
 
 def prepare(target: Path) -> int:
@@ -302,9 +344,13 @@ def prepare(target: Path) -> int:
         _turn(2): plan_reply(app), _turn(3): FINAL}, ensure_ascii=False), encoding="utf-8")
     env = {"HARNESS_DATA_DIR": target / "data", "HARNESS_PROVIDER": "mock",
            "HARNESS_MOCK_RESPONSES": responses, "HARNESS_LOOP_PROVIDERS": "mock"}
-    print(" ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
-          + " uv run python main.py chat")
+    settings = " ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
+    print(f"{settings} uv run python main.py chat")
     print(f"then type: /workspace {shlex.quote(str(built.root))}")
+    print("or open chat inside the folder, which then is the work folder (B2-10):")
+    print(f"cd {shlex.quote(str(built.root))} && {settings} uv run --project "
+          f"{shlex.quote(str(ROOT))} python {shlex.quote(str(ROOT / 'main.py'))} chat")
+    print("and type:  /workspace")
     print(f"           /plan {QUESTION}")
     print(f"           /agent dime {QUESTION}")
     return 0

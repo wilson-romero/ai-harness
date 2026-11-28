@@ -1,6 +1,6 @@
-# Runbook: herramientas de la carpeta de trabajo (tramos B1 y B2)
+# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2 y B3)
 
-El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Todavía no hay escrituras. Diseño: `openspec/changes/workspace-tools/design.md`.
+El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Desde B3, `/plan` y `main.py workspace write|edit` crean y editan ficheros con una caja por fichero («Probar escribir y editar»). Diseño: `openspec/changes/workspace-tools/design.md` y `openspec/changes/workspace-write/design.md`.
 
 ## Las órdenes
 
@@ -10,7 +10,7 @@ uv run python main.py workspace read <ruta-relativa> --root <carpeta> [--offset 
 uv run python main.py workspace list [<carpeta-relativa>] --root <carpeta> [--depth 1..3]
 ```
 
-- `--root` es obligatorio en cada orden. No hay variable de entorno ni valor por defecto.
+- `--root` es obligatorio en cada orden. En la CLI no hay variable de entorno ni valor por defecto (en la conversación, sí: la carpeta en la que arrancas `chat`, más abajo).
 - **Salida:**
   - por stdout va el texto del fichero o el listado, cada línea tras `| `, como `mcp call`;
   - por stderr van las líneas del harness: el resumen, los rechazos y los avisos. Nunca llevan texto del fichero.
@@ -95,19 +95,41 @@ La demo completa, con todos los casos negativos, es `uv run python scripts/demo_
 
 ## En la conversación (tramo B2)
 
-```text
-/workspace                 muestra la carpeta de esta sesión y el consentimiento de envío
-/workspace <ruta>          la elige (absoluta; ~/ vale); las mismas reglas que --root
-/workspace off             la quita: workspace.read y workspace.list desaparecen del catálogo
-/workspace send on|off     da (con su caja) o revoca el consentimiento para este proveedor
+**Abre el harness dentro de la carpeta de tu proyecto**, como Codex, Claude Code u OpenCode: esa carpeta es la carpeta de trabajo, si pasa las mismas reglas que `--root`. Fija `HARNESS_DATA_DIR` fuera del proyecto: si no, los datos van a `./data` dentro de él y la carpeta se rechaza (`data_dir`).
+
+```sh
+cd <tu proyecto>
+HARNESS_DATA_DIR=<carpeta de datos fuera del proyecto> uv run --project <repo del harness> python <repo del harness>/main.py chat
 ```
 
-- La carpeta vale para esta sesión y solo mientras dura el `chat`: no se guarda en la base de datos. `/new` y `/resume` empiezan sin carpeta. No se puede cambiar con un `/plan` o un `/agent` en marcha (`workspace_busy`).
-- Se ve en el panel lateral (`Workspace`) y en `/status` (`workspace: …, send: …`).
+Al arrancar, debajo de la cabecera, una línea dice qué pasó:
+
+```text
+workspace: <ruta> (the folder chat started in); the model may read files here and /agent sends what it reads to <proveedor> without asking; /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace send off stops sending; /workspace off removes it
+workspace: <ruta> (the folder chat started in); the model may read files here without asking; /agent sends nothing of it to <proveedor> (send is off for this run; /workspace send on turns it back on); /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace off removes it
+workspace: <ruta> (the folder chat started in); the model may read files here and /agent sends what it reads to mock without asking (mock is synthetic: nothing leaves this machine); /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace off removes it
+workspace: - (the folder chat started in is refused: harness_repo: …; /workspace PATH sets one)
+workspace: - (the folder chat started in is refused: root_not_found: the current directory no longer exists or cannot be read; /workspace PATH sets one)
+workspace: - (the folder chat started in could not be recorded in the audit; /workspace PATH sets one)
+```
+
+La segunda, tras `/workspace send off` en esa ejecución (en un `/new`); la tercera, con el Mock. Con `/new` y `/resume`, la línea sale **después** de `new session …` o `resumed session …`.
+
+Rechazada (el repo del harness, tu carpeta personal, una carpeta del sistema, una demasiado grande para comprobarla…), la conversación arranca igual, sin carpeta.
+
+```text
+/workspace                 muestra la carpeta, de dónde viene (arranque o /workspace) y si /agent envía lo que lee
+/workspace <ruta>          elige otra para esta sesión (absoluta; ~/ vale); las mismas reglas que --root
+/workspace off             la quita, y la de arranque no vuelve en esta ejecución (ni con /new ni con /resume)
+/workspace send off|on     deja de enviar (o vuelve a enviar) lo leído a este proveedor, para esta ejecución; sin caja
+```
+
+- La carpeta vive solo mientras dura el `chat`: no se guarda en la base de datos. `/new` y `/resume` vuelven a la carpeta de arranque (comprobada otra vez), salvo tras `/workspace off`; la elegida con `/workspace <ruta>` no pasa a otra sesión. La carpeta de arranque se toma una vez al arrancar: un `cd` después no la cambia. No se puede cambiar con un `/plan` o un `/agent` en marcha (`workspace_busy`).
+- **Como OpenCode, sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12).** Una carpeta aceptada, la de arranque o la de `/workspace <ruta>`, ya deja que el modelo la lea y que `/agent` **envíe lo que lee al proveedor sin preguntar**: ni caja de consentimiento ni la caja de envío del bucle para esas lecturas. La línea del arranque lo dice. `/workspace send off` lo apaga para esa carpeta y ese proveedor hasta que cierres `chat`; `/workspace send on` lo vuelve a encender. Lo que no cambia: lo que nunca se lee (`.env`, ficheros de claves, `.git`, ficheros con una credencial conocida, lo de fuera de la carpeta) nunca se envía; cada vuelta se muestra antes de salir; un turno con resultados de una herramienta MCP sigue pidiendo su caja; cada escritura o edición pide su caja con el diff; `/agent` no escribe.
+- Se ve en el panel lateral (`Workspace`, y debajo `send: on for <proveedor>, without asking` u `off for <proveedor> for this run`) y en `/status` (`workspace: …, send: …`).
 - Con carpeta, el catálogo de `/plan` y `/agent` gana dos líneas fijas: `workspace.list(depth, path)` y `workspace.read(limit, offset, path)`. La ruta va relativa a la carpeta, con `/`, como mucho 64 caracteres de `A-Z a-z 0-9 . _ -`. Las dos son lecturas por regla: corren sin caja (salvo `/plan --box` o `HARNESS_AUTO_READ=off`).
-- **Consentimiento.** Con el Mock no hace falta. Con un proveedor que no es sintético, `/agent` no envía nada de la carpeta hasta `/workspace send on`, y para con `not sent: no consent for this folder`. Dado el consentimiento, la caja de la primera vuelta con resultados de cada `/agent` se sigue pidiendo. `/workspace send off` lo revoca.
+- **Enviar o no.** Con el Mock no hace falta (`send: not needed`). Con un proveedor que no es sintético, `/agent` envía lo leído salvo tras `/workspace send off`; entonces para con `not sent: sending is off for this folder (/workspace send on turns it back on)` ante cualquier paso de la carpeta, también un rechazo (que diría, por ejemplo, cuántas líneas tiene un fichero). El apagado sigue a la carpeta y a su ruta: otra carpeta puesta en la misma ruta sigue apagada. Sin `HARNESS_LOOP_PROVIDERS` que nombre al proveedor, `/agent` no corre y la línea lo dice (`/agent is not enabled for <proveedor> (HARNESS_LOOP_PROVIDERS), so nothing of it is sent`). Las filas de `workspace_consents` de versiones anteriores ya no se leen ni se escriben: no dan ni quitan nada.
 - Si la carpeta se sustituye por otra después de elegirla, queda suspendida (`workspace_changed`) hasta otro `/workspace`. Se comprueba al principio de cada llamada.
-- La caja de `/workspace send on` caduca como las demás (`expires:`): una respuesta tardía o escrita tras Ctrl+C no concede nada. Lo concedido no caduca: dura hasta `/workspace send off`.
 - Cada lectura de un plan espera como mucho 10 s; Ctrl+C la corta (`timeout`, `interrupted`). `list` dice cuántas entradas no mostró pasado su tope.
 - **Cuánto sale por `/agent`:** como mucho 12 KiB de resultados por envío y N envíos con resultados (las vueltas 2 a N y la de cierre): 60 KiB con 5 vueltas, 120 KiB con 10 (`HARNESS_LOOP_MAX_TURNS`).
 
@@ -123,6 +145,52 @@ uv run python scripts/demo_workspace.py --prepare "$d"
 #   /status
 ```
 
+## Probar escribir y editar (tramo B3)
+
+`write` crea un fichero **nuevo**; `edit` cambia un bloque de líneas que aparece **una sola vez** en un fichero que leíste antes. Cada cambio de fichero se ve como su diff exacto en una caja y se aprueba escribiendo el código (o con el botón en la pantalla completa). Nunca desde `/agent`; nunca por regla; no se borra ni se mueve nada.
+
+Con la orden (zsh, carpeta sintética, sin red):
+
+```sh
+w="$(mktemp -d)"
+uv run python -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("b","tests/fixtures/workspace/build.py"); m=importlib.util.module_from_spec(s); sys.modules["b"]=m; s.loader.exec_module(m); print(m.build(__import__("pathlib").Path(sys.argv[1])/"base").root)' "$w"
+export HARNESS_DATA_DIR="$w/data"
+root="$w/base/demo-alpha"
+printf '# Pendiente\n- probar\n' > "$w/nota.txt"
+uv run python main.py workspace write docs/todo.md --root "$root" --from "$w/nota.txt"
+#   la caja sale por stderr con todo el contenido; escribe el código para escribirlo
+uv run python main.py workspace read src/app.py --root "$root"
+#   copia los 12 primeros caracteres de «sha256 …» de la última línea
+printf '    return f"hello, {name}"\n' > "$w/old.txt"
+printf '    return f"hola, {name}"\n' > "$w/new.txt"
+uv run python main.py workspace edit src/app.py --root "$root" --old "$w/old.txt" --new "$w/new.txt" --read-sha256 <los 12 caracteres>
+uv run python main.py workspace write README.md --root "$root" --from "$w/nota.txt"; echo "código $?"   # exists
+uv run python main.py workspace write ../fuera.txt --root "$root" --from "$w/nota.txt"; echo "código $?" # dot_component
+```
+
+Sin un terminal interactivo (una tubería, un script) la caja se muestra y no se escribe nada (`undecided`). Códigos de salida: 0 escrito, 1 rechazado o no aprobado, 2 orden mal escrita.
+
+En la conversación, con el Mock:
+
+```sh
+d="$(mktemp -d)"
+uv run python scripts/demo_workspace_write.py --prepare "$d"
+# copia y ejecuta la línea `HARNESS_DATA_DIR=… uv run python main.py chat` que imprime, y escribe:
+#   /workspace <la ruta que imprime>
+#   /plan lee el modulo de demo
+#   /plan cambia el saludo          (la caja muestra el diff; escribe el código)
+#   /plan crea una nota
+```
+
+Qué mirar:
+- la cabecera de la caja: fichero, bytes antes y después, líneas `+`/`-`, formato (newline, BOM, modo), de dónde viene (plan y paso, o la orden), el aviso de que se escribe con tu cuenta y sin aislamiento, el hash y `expires:`;
+- `n` y después `reject` rechaza; no contestar o Ctrl+C deja la caja sin decidir; en los dos casos no se escribe nada;
+- un plan con lecturas y escrituras a la vez se rechaza (`mixed_plan`): primero un `/plan` que lea, luego otro que edite;
+- `/agent` nunca ofrece ni ejecuta escrituras;
+- la copia previa de cada cambio queda en `$HARNESS_DATA_DIR/workspace-undo/` (las 20 últimas); `/undo` llegará en el tramo B4.
+
+La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_write.py` y termina en `demo: PASS`.
+
 ## Windows
 
 Es el mismo código, sin ramas por plataforma. En Windows queda **NOT RUN** hasta ejecutarlo en el PC de pruebas (`openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2). Las órdenes, en PowerShell:
@@ -130,6 +198,8 @@ Es el mismo código, sin ramas por plataforma. En Windows queda **NOT RUN** hast
 ```powershell
 uv run pytest tests/unit/test_workspace_paths.py tests/unit/test_workspace_root.py tests/unit/test_workspace_rules.py tests/unit/test_workspace_output.py tests/unit/test_workspace_audit.py tests/security/test_workspace_confinement.py tests/integration/test_workspace_cli.py tests/unit/test_workspace_shell.py -rs
 uv run python scripts/demo_workspace.py
+uv run pytest tests/unit/test_workspace_write.py tests/security/test_workspace_write_confinement.py tests/unit/test_workspace_write_shell.py tests/unit/test_workspace_write_audit.py tests/integration/test_workspace_write_cli.py -rs
+uv run python scripts/demo_workspace_write.py
 ```
 
 Qué hay que mirar allí:
@@ -138,5 +208,8 @@ Qué hay que mirar allí:
 - un `a.txt:x` y un `NUL` reales: se rechazan por la forma antes de tocar el disco;
 - un nombre corto 8.3: `dir /x` lo muestra, y tiene que dar `not_found`;
 - una raíz de más de 240 caracteres.
+
+- (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
+- (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
 
 Los tests de enlaces simbólicos se omiten si la cuenta no puede crearlos.

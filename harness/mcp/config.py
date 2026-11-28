@@ -52,6 +52,7 @@ DESCRIPTION_MAX = 120
 # always means the harness's own table, never a program of the list.
 RESERVED_SERVER_NAMES = frozenset({"workspace"})
 RESERVED_SERVER_NAME = "reserved_server_name"
+RESERVED_LINES = "reserved_argument_type"
 
 
 class ConfigError(HarnessError):
@@ -99,8 +100,20 @@ class EnumArgument(_Strict):
     required: bool = False
 
 
+class LinesArgument(_Strict):
+    """A list of strings, one per line of text (workspace-write D2, D6). Only the harness's own
+    table declares it: a local list that does is refused when it is read (`lines` carries a
+    file's new text, which no MCP server of the list may receive through a plan)."""
+
+    type: Literal["lines"]
+    max_items: int = Field(ge=1, le=10_000)
+    max_length: int = Field(ge=1, le=MAX_STRING_LENGTH)
+    min_items: int = Field(default=0, ge=0)
+    required: bool = False
+
+
 Argument = Annotated[
-    StringArgument | IntegerArgument | BooleanArgument | EnumArgument,
+    StringArgument | IntegerArgument | BooleanArgument | EnumArgument | LinesArgument,
     Field(discriminator="type"),
 ]
 
@@ -151,6 +164,8 @@ def free_argument(entry: ToolEntry) -> str | None:
     schema accepts."""
     for name in sorted(entry.arguments):
         spec = entry.arguments[name]
+        if isinstance(spec, LinesArgument):
+            return name  # lines of text are free text, whatever their bounds
         if isinstance(spec, StringArgument) and (
                 spec.pattern is None or spec.max_length > BOUNDED_STRING_MAX_LENGTH):
             return name
@@ -201,6 +216,12 @@ class McpConfig(_Strict):
             if name in RESERVED_SERVER_NAMES:
                 raise ValueError(f"{RESERVED_SERVER_NAME}: the server name {name} is the "
                                  "harness's own work folder and cannot be declared here")
+            for tool in sorted(value[name].tools):
+                if any(isinstance(spec, LinesArgument)
+                       for spec in value[name].tools[tool].arguments.values()):
+                    raise ValueError(f"{RESERVED_LINES}: tool {tool} of server {name} declares "
+                                     "an argument of type lines, which only the harness's own "
+                                     "work folder takes")
         return value
 
 
@@ -214,6 +235,10 @@ class InternalServer:
     startup_timeout_s: int = 0
     call_timeout_s: int = 10
     tools: Mapping[str, ToolEntry] = {}
+    # workspace-write D6: True when a plan may name this server's `write` tools, which the
+    # policy still denies (the gateway never runs a write) and only the plan flow's own writer
+    # (`PlanSetting.run_writes`) applies, one approved box per file.
+    writes_by_diff: bool = False
 
     def bound(self) -> dict[str, Any]:
         """What the plan's entry hash binds of this server besides its tools (`policy.

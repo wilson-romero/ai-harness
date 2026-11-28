@@ -146,10 +146,10 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
   - **Windows.** En Windows no se ha ejecutado nada de los tramos B1 y B2 (NOT RUN). Las uniones reales, `st_nlink` en NTFS, los nombres cortos 8.3, los flujos alternativos y las rutas largas se rechazan por regla y se prueban simulados en macOS.
   - **El plazo de una llamada (revisión de `d0a65d8`, hallazgo 5).** Una llamada de `/plan` o `/agent` espera como mucho `call_timeout_s` (10 s) y Ctrl+C o el plazo del plan la cortan, pero lo que se acota es la **espera**: un `read` o un `list` sobre un disco de red que no contesta queda bloqueado dentro del sistema en un hilo aparte, que no se puede cancelar, hasta que el sistema responde (después su resultado se descarta). `main.py workspace` y la elección de la carpeta (`--root`, `/workspace`, con su búsqueda de un segundo camino) no tienen plazo: sobre un disco así, se quedan esperando.
   - **El segundo camino a una carpeta protegida (hallazgo 1).** Se listan tres niveles de carpetas (la elegida, sus subcarpetas y las de estas); un segundo camino más profundo no se ve. Desde `bugfix/windows-parity-5` la búsqueda tiene tope de entradas y de tiempo, y al alcanzarlo **rechaza** la carpeta (`too_large_to_check`); antes paraba a las 2 000 carpetas y aceptaba sin decir nada. Desde `bugfix/workspace-root-bound` el tope es de 1 000 000 de entradas (antes 100 000, que rechazaba un `node_modules` de 1 200 paquetes de 90 entradas; ese se acepta ahora en 0,066 a 0,074 s en macOS, Apple M5) y sigue en 5 s. Una carpeta con más entradas en esos tres niveles se rechaza aunque sea un proyecto legítimo. El tope de tiempo depende de la carga de la máquina: en una máquina muy cargada, una carpeta grande puede rechazarse una vez y aceptarse la siguiente. Los puntos de montaje **dentro** de la carpeta se atraviesan sin aviso. Las rutas de red y de dispositivo de Windows (`\\?\GLOBALROOT\…`, `\\localhost\C$\…`) se rechazan por su forma; que no haya otra en Windows no se ha comprobado (NOT RUN).
-  - **Lo que vuelve al proveedor con el consentimiento dado (tramo B2).** Dentro de `/agent`, un fichero hostil de la carpeta puede convencer al modelo de leer otro fichero normal de ella y de mandar su contenido en la vuelta siguiente. Lo acotan el consentimiento por carpeta, las reglas fijas, el tope de 4 KiB por paso y que cada vuelta se muestra antes de salir, pero no se impide.
+  - **Lo que vuelve al proveedor (tramo B2; sin paso de consentimiento desde B2-12, decisión del dueño del 2026-11-28).** Dentro de `/agent`, un fichero hostil de la carpeta puede convencer al modelo de leer otro fichero normal de ella y de mandar su contenido en la vuelta siguiente, sin caja. Lo acotan las reglas fijas, el tope de 4 KiB por paso, que cada vuelta se muestra antes de salir y `/workspace send off`, pero no se impide.
 - **Riesgo:**
   - un proceso local que ya tiene la cuenta de la persona podría hacer leer al harness un fichero de fuera de la carpeta. Ese proceso podría leerlo igualmente sin el harness;
-  - con el consentimiento dado, el texto de un fichero normal de la carpeta puede llegar al proveedor sin que la persona lo pidiera expresamente;
+  - con el envío encendido por defecto, el texto de un fichero normal de la carpeta puede llegar al proveedor sin que la persona lo pidiera expresamente;
   - una diferencia de conducta del sistema en Windows que la simulación no reproduzca.
 - **Decisión:** aceptado. El atacante de este diseño es el contenido de la carpeta, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2.
 - **Dueño:** Wilson.
@@ -161,6 +161,20 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
   - la batería de Edge tardó en Windows el doble tras `tests/integration/test_copilot_turn_speed.py`: 3 781 s frente a 1 904 s, con un `basetemp` de 7,7 GB frente a 3,7 GB. No se ha medido qué tests se llevan el aumento.
 - **Riesgo:** disco que se llena en el PC de pruebas y una batería de Edge que tarda más de una hora; ninguno toca la seguridad del producto.
 - **Decisión:** pendiente de Wilson. Primero medir (`--durations` y el tamaño de cada carpeta de `basetemp`) antes de cambiar nada.
+- **Dueño:** Wilson.
+
+## 18. Escribir en la carpeta de trabajo: la ventana antes de publicar, sin cerrojo y Windows sin ejecutar (rama `feature/workspace-write`)
+
+- **Qué:**
+  - **La ventana.** Justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero (y, en una edición, su SHA-256), pero entre esa comprobación y `os.link`/`os.replace` quedan milisegundos en los que otro proceso con la cuenta de la persona puede cambiar la carpeta por un enlace. Lo mismo que en la deuda 16: no hay `openat` portable.
+  - **Sin cerrojo entre procesos.** Dos harness que escriban el mismo fichero se detectan por hash (`changed_since_prepare`), no se excluyen.
+  - **Windows.** NOT RUN: `os.replace` sobre un fichero abierto por otro programa (`target_busy`), `os.link` en NTFS y FAT (en un sistema sin enlaces duros, `write` falla con `write_failed`), los bits de permiso y la copia previa con los permisos heredados.
+  - **El contenido aprobado.** Lo que la persona aprueba puede ser ejecutado después por otra herramienta; el harness no lo examina más allá de credenciales e invisibles, y solo rechaza los ficheros que Python ejecuta por sí solo (`*.pth`, `sitecustomize.py`, `usercustomize.py`, `site-packages/`).
+  - **`--read-sha256` es un bloqueo optimista.** En la CLI, citar el hash prueba que el fichero no cambió desde ese hash, no que la persona lo leyera.
+  - **La copia previa de una escritura rechazada.** Se guarda antes de publicar, así que también existe para una publicación que luego se rechaza; el `/undo` de B4 tiene que mirar `workspace_writes.state`.
+  - **Temporales de un proceso matado.** Si el harness muere entre crear el temporal y publicar, `.<nombre>.ai-harness-<hex>.tmp` queda en la carpeta y `list`/`read` lo muestran hasta la siguiente escritura de ese fichero, que lo borra si tiene más de 60 s.
+- **Riesgo:** un proceso local con la cuenta de la persona podría hacer que el harness publique en otra carpeta durante esos milisegundos; ese proceso podría escribir ahí igualmente sin el harness.
+- **Decisión:** aceptado, como la deuda 16: el atacante del diseño es el contenido de la carpeta y lo que propone el modelo, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-write/tasks.md` 7.5.
 - **Dueño:** Wilson.
 
 ## Fuera del alcance: aplazado (proyecto educativo)

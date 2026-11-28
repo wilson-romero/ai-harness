@@ -40,6 +40,8 @@ class ReadResult:
     rows: tuple[str, ...]
     output_cut: bool
     redactions: int
+    device: int = 0  # the identity of the file read (workspace-write D4)
+    inode: int = 0
 
 
 def newline_style(text: str) -> str:
@@ -98,6 +100,8 @@ def read_file(root: Root, relative: str, offset: int = 1,
         rows=tuple(rows),
         output_cut=cut,
         redactions=redactions,
+        device=located.info.st_dev,
+        inode=located.info.st_ino,
     )
 
 

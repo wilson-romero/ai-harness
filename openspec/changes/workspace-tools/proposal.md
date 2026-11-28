@@ -11,7 +11,7 @@ Tres cifras, medidas el 2026-11-27 en macOS sobre `origin/develop` = `a9c51fe` (
 
 ## What Changes
 
-- **Carpeta de trabajo por sesión.** La persona la elige con `/workspace <ruta>` en la conversación y con `--root <ruta>` en la CLI. No hay valor por defecto ni variable de entorno. Se rechaza en estos casos:
+- **Carpeta de trabajo por sesión.** La persona la elige con `/workspace <ruta>` en la conversación y con `--root <ruta>` en la CLI. ~~No hay valor por defecto ni variable de entorno.~~ **Revisado el 2026-11-28 (decisión del dueño, design B2-10):** en la conversación, la carpeta por defecto es la de arranque de `chat` si se acepta; no hay variable de entorno. Se rechaza en estos casos:
   - es el repo del harness, el directorio de datos o el vault, está dentro de alguno de ellos o contiene alguno;
   - es la carpeta personal misma o la raíz de un sistema de ficheros;
   - es un enlace o una unión.

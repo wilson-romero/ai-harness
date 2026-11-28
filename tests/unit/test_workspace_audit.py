@@ -135,7 +135,7 @@ def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, lat
     data.mkdir()
     conn = connect(data)
     earlier = migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
-    assert 11 not in earlier and earlier[-1] == (13 if 13 not in absent else 10)
+    assert 11 not in earlier and earlier[-1] == (13 if 13 not in absent else 12)
     assert migrate(conn) == later
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()

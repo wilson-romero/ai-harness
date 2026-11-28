@@ -858,6 +858,8 @@ class SidePanel(Static):
             if panel.loop != "-":
                 entry("Loop", panel.loop)
             entry("Workspace", panel.workspace)
+            if panel.workspace_send != "-":
+                lines.extend([(f" send: {panel.workspace_send}", "dim"), "\n"])
             entry("Memory", f"{len(panel.notes)} note(s) in the last question")
             for note in panel.notes[:PANEL_NOTES]:
                 lines.extend([(f"  {note}", "dim"), "\n"])

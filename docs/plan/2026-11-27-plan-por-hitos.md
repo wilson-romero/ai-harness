@@ -118,7 +118,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | Paso | Qué |
 |---|---|
 | 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo |
-| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover |
+| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3 |
 | 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`) |
 | 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
 | 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) |

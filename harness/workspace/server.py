@@ -42,6 +42,7 @@ from harness.workspace.tools import (
     list_folder,
     read_file,
 )
+from harness.workspace.write import Reads
 
 if TYPE_CHECKING:
     from harness.mcp.client import StopSignal
@@ -57,6 +58,12 @@ RESULT_MAX_BYTES = READ_MAX_OUTPUT_BYTES + 1024  # the rows plus the harness's t
 FOLDER_DOMAIN = b"ai-harness/workspace-folder/v1\n"
 
 _PATH = {"type": "string", "max_length": PATH_MAX_CHARS, "pattern": PATH_PATTERN}
+# What one line of new content may be in a plan (workspace-write D2): the plan's own 16 KiB
+# bound is the real limit; these only keep one argument from taking all of it in one string.
+LINES_MAX_ITEMS = 400
+LINE_MAX_CHARS = 500
+_LINES = {"type": "lines", "max_items": LINES_MAX_ITEMS, "max_length": LINE_MAX_CHARS}
+WRITE_TOOLS = frozenset({"write", "edit"})
 TOOLS: dict[str, ToolEntry] = {
     "list": ToolEntry.model_validate({
         "operation": "read",
@@ -81,12 +88,33 @@ TOOLS: dict[str, ToolEntry] = {
             "limit": {"type": "integer", "minimum": 1, "maximum": READ_MAX_LINES},
         },
     }),
+    # workspace-write: never auto_read, never run by the gateway (the policy denies every
+    # write); only `write_flow`, after the box of each file, writes.
+    "write": ToolEntry.model_validate({
+        "operation": "write",
+        "description": "create one NEW text file (its folder must exist) from its lines; "
+                       "the person approves its exact diff",
+        "arguments": {
+            "path": {**_PATH, "required": True},
+            "lines": {**_LINES, "min_items": 1, "required": True},
+        },
+    }),
+    "edit": ToolEntry.model_validate({
+        "operation": "write",
+        "description": "replace old_lines (found exactly once) by new_lines in a file read "
+                       "in this session; the person approves the diff",
+        "arguments": {
+            "path": {**_PATH, "required": True},
+            "old_lines": {**_LINES, "min_items": 1, "required": True},
+            "new_lines": {**_LINES, "required": True},
+        },
+    }),
 }
 
 
 def folder_hmac(key: bytes, root: Root) -> str:
-    """The folder as a keyed hash of its resolved path and its identity: what the consent
-    and the plan's entry hash bind, never the path itself (D7, D14)."""
+    """The folder as a keyed hash of its resolved path and its identity: what `/workspace
+    send off` (B2-12) and the plan's entry hash bind, never the path itself (D7)."""
     data = f"{root.path}\n{root.device}:{root.inode}".encode("utf-8", errors="surrogatepass")
     return hmac.new(key, FOLDER_DOMAIN + data, hashlib.sha256).hexdigest()
 
@@ -99,6 +127,9 @@ class Folder:
     def __init__(self, root: Root) -> None:
         self.root = root
         self.suspended = False
+        # What this session read of this folder (workspace-write D4): a new folder, a new
+        # (empty) record.
+        self.reads = Reads()
 
 
 @dataclass(frozen=True)
@@ -107,12 +138,16 @@ class Answer:
     text: str
     redactions: int = 0
     relative: str | None = None
+    # A successful `read`: (relative path, SHA-256 of the whole file, st_dev, st_ino).
+    mark: tuple[str, str, int, int] | None = None
 
 
 def run_tool(root: Root, tool: str, arguments: dict[str, Any]) -> Answer:
     """One call of the table, as text for a plan's result block. Raises nothing it expects:
     a refusal is an `Answer` with its code and the harness's reason."""
     relative = arguments.get("path")
+    if tool not in ("read", "list"):  # never: the policy denies every write before this
+        return Answer("not_found", f"refused: {tool} is not a read of the work folder")
     try:
         if tool == "read":
             result = read_file(root, relative, arguments.get("offset", 1),
@@ -125,7 +160,8 @@ def run_tool(root: Root, tool: str, arguments: dict[str, Any]) -> Answer:
             if result.output_cut:
                 lines.append(f"[output cut at {READ_MAX_OUTPUT_BYTES} bytes; continue with "
                              f"offset {result.last + 1}]")
-            return Answer(OK, "\n".join(lines), result.redactions, relative)
+            return Answer(OK, "\n".join(lines), result.redactions, relative,
+                          (result.relative, result.sha256, result.device, result.inode))
         listed = list_folder(root, relative, arguments.get("depth", 1))
         marks = ", ".join(f"{count} {name}" for name, count in sorted(listed.marks.items()))
         head = (f"list: {listed.relative}, {len(listed.rows)} entries"
@@ -157,10 +193,15 @@ class WorkspaceServer(InternalServer):
     """The `workspace` server of one session's work folder."""
 
     tools = TOOLS
+    writes_by_diff = True  # its writes go to `write_flow`, one box per file (workspace-write)
 
-    def __init__(self, folder: Folder, key: bytes) -> None:
+    def __init__(self, folder: Folder, key: bytes, *, writes: bool = True) -> None:
         self.state = folder
         self.folder = folder_hmac(key, folder.root)
+        if not writes:  # `/agent`'s view (workspace-write D6): the reads only
+            self.tools = {name: entry for name, entry in TOOLS.items()
+                          if name not in WRITE_TOOLS}
+            self.writes_by_diff = False
 
     def bound(self) -> dict[str, Any]:
         return {"internal": SERVER, "folder": self.folder}
@@ -206,6 +247,8 @@ class WorkspaceServer(InternalServer):
             return CallReport(TIMEOUT, allowed, outcome, "timeout", call_id=call_id)
         if answer.code == "workspace_changed":
             self.state.suspended = True
+        if answer.code == OK and answer.mark is not None:
+            self.state.reads.record(*answer.mark)
         data = answer.text.encode("utf-8")
         call_id = record_call(
             conn, key, tool=tool, canonical_args=parsed.canonical, code=answer.code,
