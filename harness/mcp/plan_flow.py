@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -138,6 +138,10 @@ class PlanSetting:
     # text they hold), or None. Asked before the turn is composed; a reason stops the loop
     # and nothing is sent. None: nothing is withheld.
     withhold: Callable[[PlanReport], str | None] | None = None
+    # workspace-write D6: what applies a plan of writes of the work folder, one box per file
+    # (`write_flow.run_write_plan`, bound by the conversation to its folder). None: a plan of
+    # writes writes nothing. Never called inside `/agent` (`loop_to` set).
+    run_writes: Callable[..., Awaitable[PlanOutcome]] | None = None
 
 
 AUTO_READ_ENV = "HARNESS_AUTO_READ"
@@ -173,13 +177,15 @@ async def run_plan(request: PlanRequest, *, service: SessionService, conn, view:
                    terminal: Terminal, setting: PlanSetting) -> PlanOutcome:
     """The whole of one `/plan` (see the module docstring)."""
     config = setting.load_config()
-    catalogue = build_catalogue(config)
+    catalogue = build_catalogue(config, writes=setting.run_writes is not None)
     nonce = new_nonce()
     instructions = plan_instructions(nonce, catalogue)
     left_out = (f"; {catalogue.write_tools} write tool(s) left out" if catalogue.write_tools
                 else "")
-    view.say(f"plan: catalogue of {len(catalogue.lines)} read tool(s) from "
-             f"{catalogue.servers} server(s){left_out}")
+    offered = (f" and {catalogue.offered_writes} write tool(s) of the work folder (one box "
+               "per file)" if catalogue.offered_writes else "")
+    view.say(f"plan: catalogue of {len(catalogue.lines) - catalogue.offered_writes} read "
+             f"tool(s) from {catalogue.servers} server(s){offered}{left_out}")
     async with view.waiting():
         response = await service.ask_plan(
             request.session_id, request.provider, request.question, instructions,
@@ -227,6 +233,16 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
                           config: LoadedConfig, conn, view: PlanView, terminal: Terminal,
                           setting: PlanSetting) -> PlanOutcome:
     """Approve one validated plan (by the rule, or by the person in the box) and run it."""
+    if plan.writes:
+        # workspace-write D6: never the rule, never `execute_plan`; one box per file, and
+        # only from `/plan`.
+        if setting.loop_to is not None or setting.run_writes is None:
+            where = "inside /agent" if setting.loop_to is not None else "here"
+            view.say(f"warning: plan refused: writes_only_in_plan: a plan of writes runs only "
+                     f"from /plan, one box per file; {where} nothing was written")
+            return PlanOutcome("refused")
+        return await setting.run_writes(plan, request, request_id, config, conn, view,
+                                        terminal, setting)
     plan_id = new_plan_id()
     deadline = deadline_s(plan, config)
     proposal = plan_proposal(plan, session_id=request.session_id, request_id=request_id,

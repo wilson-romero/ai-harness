@@ -25,6 +25,8 @@ from harness.mcp.config import (
     BooleanArgument,
     EnumArgument,
     IntegerArgument,
+    InternalServer,
+    LinesArgument,
     LoadedConfig,
     StringArgument,
     ToolEntry,
@@ -83,6 +85,9 @@ class Catalogue:
     lines: tuple[str, ...]
     servers: int  # servers with at least one read tool
     write_tools: int  # declared write tools, left out
+    # workspace-write D6: the write tools of the harness's own work folder that `/plan` offers
+    # (never `/agent`), one line each; they are in `lines` too.
+    offered_writes: int = 0
 
     @property
     def text(self) -> str:
@@ -113,21 +118,35 @@ def _argument(name: str, spec: object) -> str:
         return f"{name}: boolean, {need}"
     if isinstance(spec, EnumArgument):
         return f"{name}: one of {json.dumps(spec.values, ensure_ascii=False)}, {need}"
+    if isinstance(spec, LinesArgument):
+        return (f"{name}: list of {spec.min_items} to {spec.max_items} strings, one per line, "
+                f"max {spec.max_length} each, {need}")
     return f"{name}: unknown, {need}"  # never: the allowlist has four kinds
 
 
-def build_catalogue(config: LoadedConfig) -> Catalogue:
+def build_catalogue(config: LoadedConfig, *, writes: bool = False) -> Catalogue:
     """The read tools of the allowlist, one line each. Raises PlanUnavailable when there is
-    none or when the catalogue is over its bounds: nothing has been recorded or sent."""
+    none or when the catalogue is over its bounds: nothing has been recorded or sent.
+
+    `writes` (`/plan` only, workspace-write D6): also the write tools of an internal server
+    whose writes go through one diff box per file. A write tool of the local list is never
+    offered."""
     lines: list[str] = []
     servers = 0
-    writes = 0
+    left_out = 0
+    offered = 0
     for server in sorted(config.servers):
-        tools = config.servers[server].tools
+        entry = config.servers[server]
+        tools = entry.tools
         reads = [name for name in sorted(tools) if tools[name].operation == "read"]
-        writes += len(tools) - len(reads)
+        by_diff = writes and isinstance(entry, InternalServer) and entry.writes_by_diff
+        written = [name for name in sorted(tools)
+                   if tools[name].operation == "write" and by_diff]
+        left_out += len(tools) - len(reads) - len(written)
+        offered += len(written)
         servers += bool(reads)
         lines += [tool_line(server, name, tools[name]) for name in reads]
+        lines += [tool_line(server, name, tools[name]) for name in written]
     if not lines:
         raise PlanUnavailable("/plan needs at least one read tool in the MCP list "
                               "(HARNESS_MCP_CONFIG); nothing was sent")
@@ -138,7 +157,7 @@ def build_catalogue(config: LoadedConfig) -> Catalogue:
     if size > MAX_CATALOGUE_CHARS:
         raise PlanUnavailable(f"the catalogue of read tools has {size} characters; the limit "
                               f"is {MAX_CATALOGUE_CHARS}; nothing was sent")
-    return Catalogue(tuple(lines), servers, writes)
+    return Catalogue(tuple(lines), servers, left_out, offered)
 
 
 def plan_instructions(nonce: str, catalogue: Catalogue) -> str:
@@ -153,9 +172,17 @@ def shown_instructions(catalogue: Catalogue) -> str:
     return _fill(NONCE_SHOWN, catalogue)
 
 
+WRITE_RULE = """\
+Escrituras (workspace.write y workspace.edit): un plan con escrituras solo tiene escrituras, \
+nunca lecturas; el contenido va como lista de líneas, sin tabuladores; edit solo vale para un \
+fichero que ya leíste en esta sesión y old_lines tiene que aparecer una sola vez. Cada cambio \
+de fichero lo ve y lo aprueba la persona en su caja, uno a uno; tú solo recibes si se escribió."""
+
+
 def _fill(nonce: str, catalogue: Catalogue) -> str:
-    return PLAN_INSTRUCTIONS.format(format=PLAN_FORMAT, nonce=nonce, max_steps=MAX_STEPS,
+    text = PLAN_INSTRUCTIONS.format(format=PLAN_FORMAT, nonce=nonce, max_steps=MAX_STEPS,
                                     catalogue=catalogue.text)
+    return text + "\n" + WRITE_RULE if catalogue.offered_writes else text
 
 
 def loop_rules(nonce: str, catalogue: Catalogue) -> str:
