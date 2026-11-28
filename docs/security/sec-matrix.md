@@ -114,6 +114,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/integration/test_workspace_cli.py::test_every_call_is_audited_without_path_or_text`
 - `tests/unit/test_workspace_shell.py::test_by_default_agent_sends_the_folder_reads_without_a_box`
 - `tests/unit/test_workspace_shell.py::test_send_off_withholds_and_stops_the_loop`
+- `tests/unit/test_workspace_shell.py::test_send_off_withholds_a_turn_whose_reads_all_failed`
 - `tests/unit/test_workspace_shell.py::test_what_is_never_sent_still_is_not`
 - `tests/unit/test_workspace_shell.py::test_nothing_of_a_file_is_stored`
 - `tests/unit/test_workspace_launch.py::test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads`

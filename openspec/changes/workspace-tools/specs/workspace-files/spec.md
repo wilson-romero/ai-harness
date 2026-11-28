@@ -43,6 +43,10 @@ La línea del arranque SHALL decir en claro, sin jerga, lo que el modelo puede h
 - **WHEN** la base de datos rechaza la fila de auditoría de la carpeta de arranque
 - **THEN** la conversación arranca sin carpeta y una línea dice `could not be recorded in the audit`
 
+#### Scenario: Sin `/agent` habilitado
+- **WHEN** `HARNESS_LOOP_PROVIDERS` no nombra al proveedor y la persona fija una carpeta
+- **THEN** la línea dice `/agent is not enabled for <proveedor> (HARNESS_LOOP_PROVIDERS), so nothing of it is sent`, y `/workspace` y `/status` dicen `send: off: /agent is not enabled for <proveedor>`
+
 #### Scenario: La línea de la carpeta sale tras la de la sesión
 - **WHEN** la persona escribe `/new` o `/resume` con una carpeta de arranque aceptada
 - **THEN** la línea `workspace:` de la sesión nueva sale después de `new session …` o `resumed session …`
@@ -57,6 +61,13 @@ La carpeta aceptada SHALL verse, resuelta, en el panel lateral y en `/status`. S
 #### Scenario: No se cambia con una caja abierta
 - **WHEN** hay una caja de aprobación abierta y llega `/workspace <otra>`
 - **THEN** se rechaza con `workspace_busy` y la carpeta sigue siendo la anterior
+
+### Requirement: Una auditoría que falla no fija la carpeta
+Si la auditoría de `/workspace <ruta>` falla, la carpeta SHALL NOT fijarse. Si falla la de `/workspace off`, la carpeta SHALL quitarse igual. En los dos casos una línea SHALL decirlo y la conversación SHALL seguir.
+
+#### Scenario: Falla la auditoría de `/workspace <ruta>`
+- **WHEN** la base de datos rechaza la fila de auditoría de `/workspace <carpeta>`
+- **THEN** no hay carpeta, se ve `/workspace refused: the folder could not be recorded in the audit` y `/status` responde
 
 ### Requirement: Carpeta suspendida si cambia
 Si la carpeta aceptada deja de ser la misma (otra identidad, o ahora es un enlace), toda herramienta SHALL rechazarse sin leer nada hasta que la persona vuelva a elegir carpeta.
@@ -394,11 +405,23 @@ Con un proveedor distinto del Mock, lo que devuelve una lectura de una carpeta a
 - **THEN** la caja de envío del bucle se abre una vez, antes del primer turno que lleva el resultado de MCP
 
 ### Requirement: Apagar el envío
-`/workspace send off` SHALL dejar de enviar lo leído de esa carpeta a ese proveedor durante el resto de la ejecución, y `/workspace send on` SHALL volver a enviarlo, sin caja; los dos SHALL auditarse sin la ruta. Con el envío apagado, el bucle SHALL terminar en esa vuelta diciendo por qué.
+`/workspace send off` SHALL dejar de enviar a ese proveedor, durante el resto de la ejecución, todo paso de esa carpeta: lo leído y también un rechazo. Valdrá para la misma carpeta y para otra puesta en la misma ruta. `/workspace send on` SHALL volver a enviarlo, sin caja. Los dos SHALL auditarse sin la ruta; si la auditoría falla, el envío SHALL quedar apagado. Con el envío apagado, el bucle SHALL terminar en esa vuelta diciendo por qué.
 
 #### Scenario: Envío apagado y encendido
 - **WHEN** la persona escribe `/workspace send off`, pide un `/agent` que lee `app.py`, y después escribe `/workspace send on` y pide otro
 - **THEN** el primero para con `not sent: sending is off for this folder` sin enviar nada de la carpeta, y el segundo envía la lectura sin caja; la auditoría `workspace.send` dice `off` y `on` sin la ruta
+
+#### Scenario: Apagado, tampoco sale un rechazo
+- **WHEN** con el envío apagado, un plan del bucle lee `src/app.py` desde la línea 9999, lee `.env` o lee un fichero que no existe
+- **THEN** el bucle para con `not sent: sending is off for this folder` y el proveedor no recibe nada más que la primera pregunta
+
+#### Scenario: Apagado sigue a la ruta
+- **WHEN** tras `/workspace send off`, otro programa sustituye la carpeta por una nueva con el mismo nombre y la persona la vuelve a elegir
+- **THEN** `/workspace` dice `send: off for <proveedor> for this run`
+
+#### Scenario: La auditoría del envío falla
+- **WHEN** la base de datos rechaza la auditoría de `/workspace send off` y después la de `/workspace send on`
+- **THEN** el envío queda apagado, una línea lo dice en cada caso y la conversación sigue
 
 #### Scenario: El apagado dura la ejecución, por carpeta
 - **WHEN** tras `/workspace send off`, la persona abre otra sesión con `/new`, vuelve a elegir la misma carpeta y después otra
