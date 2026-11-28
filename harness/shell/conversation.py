@@ -107,6 +107,7 @@ from harness.storage import repositories as repo
 from harness.storage.database import transaction
 from harness.storage.locks import SessionLock
 from harness.workspace import session as workspace
+from harness.workspace import write_flow
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder, folder_hmac
@@ -981,6 +982,7 @@ class Conversation:
             ttl_s=self._deps.skills().approval_ttl_s, auto_read=auto_read,
             bounded_only=(IN_THIS_SESSION if holds_results(self._deps.conn, self._session_id)
                           else None),
+            run_writes=self._run_writes(),
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True
@@ -1013,7 +1015,7 @@ class Conversation:
                 f"/agent sends what the reads return back to the provider, and "
                 f"{PROVIDERS_ENV} does not name {provider.name}; nothing was sent. Set "
                 f"{PROVIDERS_ENV}={provider.name} to allow it, or ask with /plan")
-        load = self._plan_config()
+        load = self._plan_config(writes=False)
         auto_read = auto_read_setting(environ) and not box
         build_catalogue(load())
         context = self._context_for_question(question)
@@ -1044,15 +1046,33 @@ class Conversation:
 
     # -- /workspace (workspace-tools B2) ------------------------------------------------------
 
-    def _plan_config(self) -> Callable[[], LoadedConfig]:
+    def _plan_config(self, *, writes: bool = True) -> Callable[[], LoadedConfig]:
         """The policy view of `/plan` and `/agent`: the local list, plus the work folder's
-        internal server while one is set (D6). Read again each time, like the list."""
+        internal server while one is set (D6). Read again each time, like the list.
+        `writes=False` for `/agent`: its view has no write tool (workspace-write D6)."""
         load = self._mcp_config()
         folder = self._workspace
         if folder is None:
             return load
         key = args_key(self._deps.data_dir)
-        return lambda: workspace.with_workspace(load(), folder, key)
+        return lambda: workspace.with_workspace(load(), folder, key, writes=writes)
+
+    def _run_writes(self):
+        """workspace-write D6: the writer of `/plan`'s plans of writes, bound to this session's
+        work folder (its read record included); None without a folder. `/agent` never gets
+        it (and `approve_and_run` refuses a plan of writes inside a loop all the same)."""
+        folder = self._workspace
+        if folder is None:
+            return None
+        key = args_key(self._deps.data_dir)
+        hashed = folder_hmac(key, folder.root)
+
+        async def run(plan, request, request_id, config, conn, view, terminal, setting):
+            return write_flow.run_write_plan(plan, request, request_id, config, conn, view,
+                                             terminal, setting, folder_state=folder, key=key,
+                                             folder=hashed)
+
+        return run
 
     def _withhold(self, provider: str) -> Callable[[object], str | None]:
         """D14: results holding text of the work folder go to a provider outside the machine
@@ -1136,7 +1156,8 @@ class Conversation:
         self._workspace = Folder(root)
         self._audit_workspace("set", root)
         self._say(f"workspace: {self._workspace_shown()}; /plan and /agent can now read it "
-                  "with workspace.read and workspace.list (reads by rule); send: "
+                  "with workspace.read and workspace.list (reads by rule), and /plan can "
+                  "propose workspace.write and workspace.edit (one box per file); send: "
                   f"{self._consent_shown()}")
         self._refresh_panel()
 

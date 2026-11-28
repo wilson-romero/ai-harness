@@ -7,6 +7,7 @@ TABLES = {
     "plan_runs",  # code-mode slice 2
     "loop_runs", "loop_turns",  # code-mode A3
     "workspace_events", "workspace_consents",  # workspace-tools B1 and B2 (migration 011)
+    "workspace_writes",  # workspace-write (migration 012)
 }
 
 

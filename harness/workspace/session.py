@@ -47,11 +47,15 @@ def choose(raw: str, *, data_dir: Path, environ: Mapping[str, str],
     return check_root(raw, data_dir=data_dir, environ=environ)
 
 
-def with_workspace(config: LoadedConfig, folder: Folder | None, key: bytes) -> LoadedConfig:
-    """The policy view of a question: the local list, plus the work folder when one is set."""
+def with_workspace(config: LoadedConfig, folder: Folder | None, key: bytes, *,
+                   writes: bool = True) -> LoadedConfig:
+    """The policy view of a question: the local list, plus the work folder when one is set.
+    `writes=False` (`/agent`): the folder's reads only, so that a plan of the loop naming a
+    write is refused as an unknown tool (workspace-write D6)."""
     if folder is None:
         return config
-    return dataclasses.replace(config, internal={SERVER: WorkspaceServer(folder, key)})
+    server = WorkspaceServer(folder, key, writes=writes)
+    return dataclasses.replace(config, internal={SERVER: server})
 
 
 def content_steps(report: PlanReport | None) -> list[int]:
