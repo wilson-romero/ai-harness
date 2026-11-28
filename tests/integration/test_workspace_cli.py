@@ -11,6 +11,7 @@ import pytest
 
 from harness.cli import main
 from harness.storage.database import DATABASE_NAME
+from harness.workspace import root as root_module
 from harness.workspace.root import HARNESS_REPO
 from tests.mcp_support import conversation_environ
 from tests.workspace_support import built, builder  # noqa: F401 - fixtures
@@ -103,7 +104,8 @@ def test_an_undeterminable_home_folder_is_a_refusal_not_a_traceback(built, env, 
     for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(Path, "home", classmethod(no_home))
-    args = ["src/util.py"] if command == "read" else []
+    monkeypatch.setattr(root_module, "account_home", lambda: "")  # as on Windows: no `pwd`
+    args =["src/util.py"] if command == "read" else []
     status, out, err = run(capsys, command, *args, "--root", str(built.root))
     assert status == 1 and out == ""
     assert err.startswith("error: refused: home_unknown: the home folder cannot be determined")

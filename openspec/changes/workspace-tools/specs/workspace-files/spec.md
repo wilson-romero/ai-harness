@@ -59,10 +59,10 @@ Una carpeta SHALL rechazarse, con un motivo estable y antes de guardar nada, si:
 - **THEN** se rechaza con `link`
 
 ### Requirement: Las carpetas del sistema y una protección que no se puede comprobar
-Una carpeta que es o contiene una carpeta del sistema operativo que existe SHALL rechazarse con `system_folder`. La carpeta personal SHALL leerse del entorno que recibe la comprobación; si no nombra ninguna, toda carpeta SHALL rechazarse con `home_unknown`. La búsqueda de un segundo camino SHALL estar acotada en entradas y en tiempo, y al alcanzar su tope SHALL rechazar la carpeta con `too_large_to_check`, nunca aceptarla.
+Una carpeta que es o contiene una carpeta del sistema operativo que existe SHALL rechazarse con `system_folder`. La carpeta personal SHALL leerse del entorno dado y de lo que el sistema da para el usuario; si ninguna fuente la nombra, toda carpeta SHALL rechazarse con `home_unknown`. La búsqueda de un segundo camino SHALL estar acotada en entradas y en tiempo y, al pasar su tope, SHALL rechazar con `too_large_to_check`.
 
 #### Scenario: Sin carpeta personal en el entorno
-- **WHEN** el entorno no tiene `HOME`, `USERPROFILE` ni `HOMEDRIVE` + `HOMEPATH`
+- **WHEN** el entorno no tiene `HOME`, `USERPROFILE` ni `HOMEDRIVE` + `HOMEPATH`, y el sistema no da carpeta personal para el usuario
 - **THEN** cualquier carpeta se rechaza con `home_unknown` y una línea `error: refused: home_unknown: …`, sin traza
 
 #### Scenario: Una carpeta del sistema operativo
@@ -72,6 +72,14 @@ Una carpeta que es o contiene una carpeta del sistema operativo que existe SHALL
 #### Scenario: Una carpeta demasiado grande para comprobarla
 - **WHEN** la búsqueda de un segundo camino pasa su tope de entradas o de tiempo
 - **THEN** la carpeta se rechaza con `too_large_to_check`, y un proyecto con un `node_modules` de 3 000 paquetes se acepta en menos de 2 s
+
+#### Scenario: Un node_modules de 1 200 paquetes de 90 entradas
+- **WHEN** la carpeta elegida tiene un `node_modules` de 1 200 paquetes con 90 entradas cada uno
+- **THEN** se acepta; solo una carpeta con más de 1 000 000 de entradas listadas en tres niveles de carpetas se rechaza por el tope de entradas
+
+#### Scenario: La carpeta personal real con HOME cambiado
+- **WHEN** `HOME` nombra otra carpeta y el sistema da para el usuario una carpeta personal distinta
+- **THEN** esa carpeta personal del sistema, y una carpeta que la contiene, se rechazan con `home`
 
 ### Requirement: Forma de las rutas
 Toda ruta que recibe una herramienta SHALL ser relativa a la carpeta, con `/` como separador. SHALL rechazarse sin abrir nada, con la misma respuesta en cualquier plataforma, si es absoluta en cualquier sistema, si contiene `\`, `:`, NUL, `<>"|?*`, un componente vacío, `.` o `..`, si un componente acaba en punto o espacio o es un nombre reservado de Windows, si no está en NFC o tiene un carácter invisible, o si pasa de 1 024 caracteres o de 255 bytes por componente.
