@@ -182,3 +182,34 @@ def test_the_smallest_run_is_stated_in_the_help(speed, capsys):
     # argparse may break the line inside "--skip-headless"
     assert "--rounds 1 --questions 2 --skip-" in text and "10 sends, 12 with deep" in text
     assert "--skip-headless" in text and "--rounds" in text
+
+
+# -- valid when present (real-page runs of 2026-11-28) ------------------------------------------
+
+
+def test_speed_takes_a_rule_valid_when_present_and_refuses_an_early_one(speed, copilot_app):
+    """Prompts 5 and 6 show no end signal at all, as sends 5 and 6 of the owner's first run;
+    the done control of prompt 1 appears in a 1.5 s pause halfway, while the reply still has
+    text to come. The stop control is met on 4 of 6 sends and never early: it is written,
+    valid when present. The done control is early once: refused. The window is the real
+    page's 4 s: the fixture's 1 s would end the old rule itself inside the pause."""
+    probe, data, run = speed
+    write_ui(data, stability_window_ms=4000)
+    copilot_app.quiet_for = ("ZQX-END-5", "ZQX-END-6")
+    copilot_app.early_done_for = ("ZQX-END-1",)
+    code, out, result = run(copilot_app.url(pause_ms="1500"), extra=("--rounds", "1", "--skip-headless"))
+    assert code == 0, out
+    rules = result["fast_rules"]
+    for name in ("stop_hidden+500", "stop_hidden+1000"):
+        assert (rules[name]["met"], rules[name]["early"], rules[name]["valid"]) == (4, 0, True), rules
+    for name in ("done_control+500", "done_control+1000"):
+        assert rules[name]["early"] >= 1 and not rules[name]["valid"], rules
+    assert "fast end stop_hidden+500 ms: valid when present (met 4/6, early 0" in out
+    assert "fast end done_control+500 ms: not valid" in out
+    fast = load_measurement(data).fast_end
+    assert fast is not None and fast.signal != "done_control" and fast.sends == 6
+    assert f"fast end chosen: {fast.signal} + {fast.confirm_ms} ms" in out
+    assert all(r["whole"] for arm in result["arms"].values() for r in arm)
+    assert [r["end"] for r in result["arms"]["on"]] == ["signal", "signal"]
+    assert result["early_endings"] == 0
+    assert copilot_app.prompt_count == result["sends_used"] == 6 + 2 * QUESTIONS

@@ -189,6 +189,74 @@ def test_the_soonest_valid_rule_is_chosen(probe):
                                                                  "confirm_ms": 500}
 
 
+# -- fast end: valid when present (real-page runs of 2026-11-28) ------------------------------
+# A rule whose signal does not show in some replies is still taken when it was never early,
+# fired only where the end could be judged, and was met on at least half the planned sends.
+# Where the signal does not show, the provider keeps the stability window.
+
+MET_RULE = {"met": True, "early": False, "fired": True, "delay_ms": 300}
+ABSENT_RULE = {"met": False, "early": False, "fired": False, "delay_ms": None}
+
+
+def present_on(met: int, planned: int, **odd) -> list[dict]:
+    rows = [MET_RULE] * met + [ABSENT_RULE] * (planned - met)
+    for index, row in odd.items():
+        rows[int(index.lstrip("n"))] = row
+    return [{"rules": {"done_control+500": r}} for r in rows]
+
+
+@pytest.mark.parametrize("met, planned, valid", [
+    (6, 6, True), (4, 6, True), (3, 6, True), (2, 6, False), (1, 6, False), (0, 6, False),
+    (6, 12, True), (5, 12, False), (4, 8, True), (3, 8, False),
+])
+def test_a_rule_is_valid_when_present_on_at_least_half_the_sends(probe, met, planned, valid):
+    summary = probe.summarise_fast(present_on(met, planned), planned)["done_control+500"]
+    assert summary["valid"] is valid
+    assert (probe.choose_fast({"done_control+500": summary}) is not None) is valid
+
+
+def test_a_partial_rule_with_one_early_send_is_not_valid(probe):
+    early = MET_RULE | {"early": True}
+    summary = probe.summarise_fast(present_on(4, 6, n0=early), 6)["done_control+500"]
+    assert summary["early"] == 1 and summary["valid"] is False
+
+
+def test_a_rule_that_fired_where_the_end_could_not_be_judged_is_not_valid(probe):
+    """It fired on a send without a truth (no marker in the read turn): nobody can say it was
+    not early there, so it is not taken even if met on every other send."""
+    unjudged = {"met": False, "early": False, "fired": True, "delay_ms": None}
+    summary = probe.summarise_fast(present_on(5, 6, n5=unjudged), 6)["done_control+500"]
+    assert summary["unjudged"] == 1 and summary["valid"] is False
+    assert probe.summarise_fast(present_on(5, 6), 6)["done_control+500"]["valid"] is True  # control
+
+
+def test_analysis_tells_a_rule_that_fired_without_a_truth(probe):
+    s = samples(probe, [(0, True, "a"), (100, False, "a b"), (700, False, "a b"),
+                        (900, False, "a b")])
+    rule = probe.analyse_fast(s, probe.Locators.model_validate(
+        json.loads(SYNTHETIC.read_text(encoding="utf-8"))["locators"]))["rules"]["stop_hidden+500"]
+    assert rule["fired"] is True and rule["met"] is False and rule["early"] is False
+
+
+def test_on_an_equal_delay_the_rule_met_more_often_wins(probe):
+    sends = present_on(4, 6)
+    for n, send in enumerate(sends):
+        send["rules"]["stop_hidden+500"] = MET_RULE if n < 5 else ABSENT_RULE
+    assert probe.choose_fast(probe.summarise_fast(sends, 6))["signal"] == "stop_hidden"
+
+
+def test_the_summary_says_valid_when_present(probe):
+    result = {"end_sends": [], "end_sends_planned": 6, "sends_used": 6, "sends_planned": 6,
+              "only": [5], "arms": {},
+              "fast_rules": probe.summarise_fast(present_on(4, 6), 6)
+              | {"aria_busy+500": probe.summarise_fast(
+                  [{"rules": {"aria_busy+500": r}} for r in [MET_RULE] * 2 + [ABSENT_RULE] * 4], 6)["aria_busy+500"]}}
+    text = "\n".join(probe.speed_lines(result))
+    assert "fast end done_control+500 ms: valid when present (met 4/6, early 0, mean delay 300 ms)" in text
+    assert "fast end aria_busy+500 ms: not valid (met 2/6, early 0, mean delay 300 ms" in text
+    assert "met on fewer than half" in text
+
+
 def test_on_a_tie_the_signal_measure_chose_wins(probe):
     good = {"met": True, "early": False, "delay_ms": 520}
     sends = [{"rules": {"aria_busy+500": good, "stop_hidden+500": good}} for _ in range(8)]

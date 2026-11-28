@@ -239,7 +239,9 @@ class FastEnd(_Strict):
     """A positive end of reply, measured by the probe's `speed` step (change
     copilot-turn-speed, D3): the structural `signal` was seen busy after sending, then stayed
     done for `confirm_ms` while the reply's text did not change for `confirm_ms` either. The
-    probe writes it only when that rule was never early in `sends` timed sends.
+    probe writes it only when that rule was never early in `sends` timed sends and was met on
+    at least half of them (valid when present, 2026-11-28): in a reply where the signal does
+    not show, the provider ends by the stability window, as without the rule.
 
     `modes` are the response modes it was measured in (review 2026-11-28, finding 1a): a
     question in another mode ends by the old rule. `auto` covers a question without a mode."""

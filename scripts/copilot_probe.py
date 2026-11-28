@@ -1666,7 +1666,9 @@ def analyse_fast(samples: list[Sample], locators: Locators, *, late_digest: str 
                 or (late_digest is not None
                     and next(s.reply_digest for s in samples if s.t_ms == fired) != late_digest))
             rules[f"{signal}+{confirm}"] = {
-                "met": met, "early": early,
+                # `fired` without `met`: it fired on a send whose end cannot be judged (no
+                # marker in the read turn), so nobody can say it was not early there.
+                "met": met, "early": early, "fired": fired is not None,
                 "delay_ms": round(fired - truth) if met else None,
             }
     return {"truth_ms": round(truth) if truth is not None else None, "rules": rules,
@@ -1801,6 +1803,14 @@ def end_detail(samples: list[Sample], locators: Locators, *, prompt: int, mode: 
     }
 
 
+def fast_valid(met: int, early: int, unjudged: int, sends: int, planned: int) -> bool:
+    """A fast-end rule is valid when present (real-page runs of 2026-11-28): every planned
+    send was made, the rule was never early, it never fired where the end could not be
+    judged, and it was met on at least half the planned sends. Where its signal does not
+    show, the provider ends by the stability window, as without the rule."""
+    return sends == planned and early == 0 and unjudged == 0 and 2 * met >= planned > 0
+
+
 def summarise_fast(sends: list[dict], planned: int) -> dict:
     names = sorted({name for send in sends for name in send["rules"]})
     summary = {}
@@ -1809,22 +1819,42 @@ def summarise_fast(sends: list[dict], planned: int) -> dict:
                    for send in sends]
         delays = [r["delay_ms"] for r in results if r["met"] and not r["early"]]
         met, early = sum(r["met"] for r in results), sum(r["early"] for r in results)
-        summary[name] = {"met": met, "early": early, "sends": len(results),
-                         "valid": len(results) == planned and met == planned and early == 0,
+        unjudged = sum(bool(r.get("fired", r["met"])) and not r["met"] for r in results)
+        summary[name] = {"met": met, "early": early, "unjudged": unjudged, "sends": len(results),
+                         "planned": planned,
+                         "valid": fast_valid(met, early, unjudged, len(results), planned),
                          "mean_delay_ms": round(statistics.fmean(delays)) if delays else None}
     return summary
 
 
 def choose_fast(summary: dict, preferred: str | None = None) -> dict | None:
-    """The valid rule that ends soonest after the truth; on a tie the shorter window, then
-    the signal `measure` already chose (`preferred`)."""
+    """The valid rule that ends soonest after the truth; on a tie the one met on more sends,
+    then the shorter window, then the signal `measure` already chose (`preferred`)."""
     valid = [name for name, s in summary.items() if s["valid"]]
     if not valid:
         return None
-    best = min(valid, key=lambda n: (summary[n]["mean_delay_ms"] or 0, int(n.split("+")[1]),
-                                     n.split("+")[0] != preferred))
+    best = min(valid, key=lambda n: (summary[n]["mean_delay_ms"] or 0, -summary[n]["met"],
+                                     int(n.split("+")[1]), n.split("+")[0] != preferred))
     signal, confirm = best.split("+")
     return {"signal": signal, "confirm_ms": int(confirm)}
+
+
+def fast_verdict(s: dict) -> str:
+    """One rule of the summary, in fixed words."""
+    counts = (f"met {s['met']}/{s['sends']}, early {s['early']}, mean delay "
+              f"{s['mean_delay_ms']} ms")
+    if s["valid"]:
+        return f"valid when present ({counts})"
+    why = []
+    if s["early"]:
+        why.append("early")
+    if s.get("unjudged"):
+        why.append(f"fired {s['unjudged']} time(s) where the end could not be judged")
+    if 2 * s["met"] < s["sends"]:
+        why.append("met on fewer than half")
+    if s["sends"] < s.get("planned", s["sends"]):
+        why.append("not every planned send was made")
+    return f"not valid ({counts}" + (f"; {', '.join(why)}" if why else "") + ")"
 
 
 class _ArmEvents:
@@ -2187,8 +2217,7 @@ def speed_lines(result: dict) -> list[str]:
                  f"{LATE_READ_S:.0f} s later): "
                  f"{sum(bool(s.get('late_changed')) for s in result.get('end_sends') or [])}")
     for name, s in (result.get("fast_rules") or {}).items():
-        lines.append(f"  fast end {name} ms: {'VALID' if s['valid'] else 'not valid'} (met "
-                     f"{s['met']}/{s['sends']}, early {s['early']}, mean delay {s['mean_delay_ms']} ms)")
+        lines.append(f"  fast end {name} ms: {fast_verdict(s)}")
     chosen = result.get("fast_end_candidate")
     if only:
         lines.append("fast end chosen: none (--only never proposes one)")

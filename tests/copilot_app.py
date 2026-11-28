@@ -67,6 +67,16 @@ class SyntheticCopilot:
     # How a page served to a browser without a window behaves (change copilot-turn-speed):
     # None as any other; "login" sends it to sign in; "other" serves a page of another structure.
     headless_page: str | None = None
+    # Per reply, by a substring of the prompt (its fixed marker, say "ZQX-END-5"): a reply
+    # whose page shows none of the structural end signals (no stop control, no done control,
+    # never aria-busy), as the real page did on some sends of 2026-11-28; and one whose done
+    # control appears halfway, while the text still streams.
+    quiet_for: tuple[str, ...] = ()
+    early_done_for: tuple[str, ...] = ()
+
+    def reply_shape(self, prompt: str) -> dict[str, bool]:
+        return {"quiet": any(m in prompt for m in self.quiet_for),
+                "early_done": any(m in prompt for m in self.early_done_for)}
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -267,7 +277,7 @@ def _handler(app: SyntheticCopilot) -> type[BaseHTTPRequestHandler]:
                 conversation, reply = app.receive(data.get("conversation"), data["prompt"],
                                                   data.get("mode"), data.get("list_open"))
                 self._json({"conversation": conversation, "reply": reply,
-                            "html": rich_reply(data["prompt"])})
+                            "html": rich_reply(data["prompt"])} | app.reply_shape(data["prompt"]))
             elif path == "/api/mode":
                 with app._lock:
                     app.mode_events.append(str(json.loads(body).get("mode")))

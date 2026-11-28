@@ -356,6 +356,10 @@
     conversation = data.conversation;
     if (idDelay === null && !idNever) showConversation(data.conversation);
     if (startMs) await sleep(startMs);
+    // A reply without any structural end signal (the server says so per prompt).
+    const quiet = data.quiet === true;
+    const earlyDone = early === "done_control" || data.early_done === true;
+    if (quiet) { stop.hidden = true; send.hidden = false; }
     if (statusTurn) addTurn("assistant synthetic-status", "ZZ-STATUS-CARD searching");
     const turn = addTurn("assistant", "");
     if (staleStop) stop.hidden = true;
@@ -365,13 +369,13 @@
     label.textContent = "ZZ-SR-LABEL said:";
     const body = document.createTextNode("");
     turn.append(label, body);
-    turn.setAttribute("aria-busy", "true");
+    turn.setAttribute("aria-busy", quiet ? "false" : "true");
     const reply = data.reply;
     const half = Math.floor(reply.length / 2);
     const step = Math.max(5, Math.ceil(reply.length / steps));
     for (let i = 0; i < reply.length; i += step) {
       if (i >= half && i - step < half) {
-        if (early === "done_control" && !noDone) addDone(turn);
+        if (earlyDone && !noDone && !quiet) addDone(turn);
         if (neverFinish) return;
         if (pauseMs && flickerMs) {
           const before = Math.floor((pauseMs - flickerMs) / 2);
@@ -390,7 +394,7 @@
             send.before(again);
             stop = again;
           }
-          if (!noStop) stop.hidden = false;
+          if (!noStop && !quiet) stop.hidden = false;
           await sleep(Math.max(0, pauseMs - before - flickerMs));
         } else if (pauseMs) {
           await sleep(pauseMs);
@@ -401,7 +405,7 @@
     }
     if (data.html) { body.textContent = ""; renderRich(turn, data.html); }
     turn.setAttribute("aria-busy", "false");
-    if (!noDone) addDone(turn);
+    if (!noDone && !quiet) addDone(turn);
     if (chips) {
       const bar = document.createElement("div");
       bar.setAttribute("role", "toolbar");
