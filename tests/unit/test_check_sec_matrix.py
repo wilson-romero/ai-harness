@@ -100,7 +100,7 @@ def pin(project: Path, **states: str) -> None:
     """Pin every row to `cubierto`, except the ones given (SEC_11="BLOCKED")."""
     import json
 
-    pinned = {f"SEC-{n:02d}": "cubierto" for n in range(1, 16)}
+    pinned = {f"SEC-{n:02d}": "cubierto" for n in range(1, 17)}
     pinned.update({key.replace("_", "-"): value for key, value in states.items()})
     (project / "docs" / "security" / "sec-states.json").write_text(
         json.dumps(pinned), encoding="utf-8", newline="\n")
@@ -125,7 +125,7 @@ def section(sec: str, state: str = "cubierto", tests: tuple[str, ...] = (TEST_A,
 
 
 def matrix(sections: dict[str, str] | None = None, order: list[str] | None = None) -> str:
-    rows = {f"SEC-{n:02d}": section(f"SEC-{n:02d}") for n in range(1, 16)}
+    rows = {f"SEC-{n:02d}": section(f"SEC-{n:02d}") for n in range(1, 17)}
     rows.update(sections or {})
     ids = order or list(rows)
     return "# Matriz\n\nIntro.\n\n" + "\n".join(rows[i] for i in ids if rows[i]) + \
@@ -184,13 +184,13 @@ def test_a_missing_row(project, capsys):
 
 
 def test_a_sixteenth_row(project, capsys):
-    text = matrix().replace("## Deuda", section("SEC-16") + "\n## Deuda")
+    text = matrix().replace("## Deuda", section("SEC-17") + "\n## Deuda")
     code, out = check(project, text, capsys)
-    assert code == 1 and "SEC-16: not a row of the matrix" in out
+    assert code == 1 and "SEC-17: not a row of the matrix" in out
 
 
 def test_rows_out_of_order(project, capsys):
-    order = [f"SEC-{n:02d}" for n in (1, 2, 4, 3, *range(5, 16))]
+    order = [f"SEC-{n:02d}" for n in (1, 2, 4, 3, *range(5, 17))]
     code, out = check(project, matrix(order=order), capsys)
     assert code == 1 and "rows out of order" in out
 
