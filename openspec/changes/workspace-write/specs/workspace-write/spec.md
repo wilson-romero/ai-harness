@@ -26,7 +26,7 @@ Crear y editar ficheros de texto dentro de la carpeta de trabajo que la persona 
 
 ### Requirement: Editar por texto exacto y único
 
-`edit` SHALL sustituir el texto de `old_lines` unidas por LF, que tiene que aparecer exactamente una vez en el fichero visto con LF, por el de `new_lines`, y SHALL rechazarlo con `no_match` si no aparece, con `ambiguous_match` y el número si aparece más de una vez y con `no_change` si el texto viejo está vacío o es igual al nuevo.
+`edit` SHALL sustituir el bloque de líneas **completas** `old_lines`, que tiene que aparecer exactamente una vez en el fichero visto con LF (contando bloques que se solapan), por `new_lines`, nunca una parte de una línea, y SHALL rechazarlo con `no_match` si no aparece, con `ambiguous_match` y el número si aparece más de una vez y con `no_change` si el bloque viejo está vacío, es igual al nuevo o el diff queda vacío.
 
 #### Scenario: Una coincidencia única se sustituye
 - **WHEN** se aprueba `edit` de una línea que aparece una vez en un fichero leído
@@ -39,6 +39,14 @@ Crear y editar ficheros de texto dentro de la carpeta de trabajo que la persona 
 #### Scenario: Ninguna coincidencia se rechaza
 - **WHEN** se pide `edit` de un texto que no está en el fichero
 - **THEN** se rechaza con `no_match` y no se abre ninguna caja
+
+#### Scenario: Una parte de una línea no coincide
+- **WHEN** se pide `edit` de `check = Tr` en un fichero con la línea `password_check = True`
+- **THEN** se rechaza con `no_match` y el fichero no cambia
+
+#### Scenario: El salto final se ve en el diff
+- **WHEN** un `edit` añade el salto de línea final que el fichero no tenía
+- **THEN** el diff muestra la línea vieja seguida de `\ No newline at end of file` y la nueva, y la cabecera dice `final newline no -> yes`
 
 ### Requirement: Leer antes de editar
 

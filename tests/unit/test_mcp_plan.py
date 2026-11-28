@@ -288,7 +288,7 @@ def test_each_refusal_names_its_reason(case, text, reason, step_id):
 
 
 def test_every_reason_has_a_case():
-    # mixed_plan needs the work folder's server: tests/unit/test_workspace_write_plan.py
+    # mixed_plan needs the work folder's server: tests/unit/test_workspace_write_shell.py
     covered = {case[2] for case in CASES} | {"reply_not_completed", "reply_truncated",
                                              "mixed_plan"}
     assert covered == set(REFUSAL_REASONS)

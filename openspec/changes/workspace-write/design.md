@@ -180,3 +180,5 @@ Las que no eran derivables y se tomaron aquí con la opción más segura y fina 
 8. Sin `replace_all`.
 9. La fila nueva es la **SEC-16** (`code-run`, que también la propone, no está en `develop`).
 10. Sin bloqueo entre procesos: dos escrituras simultáneas al mismo fichero las separa el hash, con la ventana de D7.
+11. (Revisión de `1adfc1f`, hallazgo 7.) No se escriben los ficheros que Python ejecuta por sí solo: `*.pth`, `sitecustomize.py`, `usercustomize.py` y lo que esté bajo `site-packages/` o `dist-packages/` (`auto_run_target`). El resto de ficheros que otra herramienta puede ejecutar se permite y lo avisa la caja.
+12. (Revisión, hallazgo 6.) Una edición no conserva setuid, setgid ni sticky: solo los bits `rwx`, y la cabecera lo dice.
