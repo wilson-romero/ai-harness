@@ -3,11 +3,34 @@
 ## ADDED Requirements
 
 ### Requirement: Elegir la carpeta de trabajo
-La persona SHALL elegir la carpeta de trabajo de forma explícita: `/workspace <ruta>` en la conversación o `--root <ruta>` en cada orden `workspace` de la CLI. Sin esa elección, ninguna herramienta de ficheros SHALL existir. No SHALL haber valor por defecto ni variable de entorno que la fije.
+La persona SHALL elegir la carpeta de trabajo con `/workspace <ruta>` en la conversación, para la sesión en curso, o con `--root <ruta>` en cada orden `workspace` de la CLI; en la conversación, sin elegirla, SHALL valer la carpeta de arranque (requisito «La carpeta de arranque por defecto»). Sin carpeta, ninguna herramienta de ficheros SHALL existir. No SHALL haber variable de entorno que la fije.
 
 #### Scenario: Sin carpeta no hay herramientas
 - **WHEN** una sesión sin `/workspace` pide un `/plan`
 - **THEN** el catálogo enviado no nombra el servidor `workspace`, y un plan que lo nombra se rechaza con `server_not_allowed`
+
+### Requirement: La carpeta de arranque por defecto
+En la conversación, la carpeta en la que se arrancó `chat`, tomada una sola vez al arrancar, SHALL ser la carpeta de trabajo de todas las sesiones de esa ejecución cuando pasa las mismas comprobaciones que `/workspace <ruta>`, salvo tras `/workspace off`. Al arrancar, una línea SHALL decir la carpeta aceptada o por qué se rechazó. Un rechazo SHALL NOT impedir que la conversación arranque. La carpeta de arranque SHALL NOT dar consentimiento de envío.
+
+#### Scenario: Arrancar dentro de una carpeta aceptada
+- **WHEN** `chat` arranca en una carpeta que `check_root` acepta
+- **THEN** esa carpeta es la de la sesión, una línea visible lo dice con `the folder chat started in`, el panel y `/status` la muestran, y `/workspace` dice que viene de la carpeta de arranque
+
+#### Scenario: Arrancar dentro de una carpeta rechazada
+- **WHEN** `chat` arranca dentro del repo del harness, en la carpeta personal, en el directorio de datos o en una carpeta que ya no existe
+- **THEN** la conversación arranca sin carpeta, una línea dice el motivo (`harness_repo`, `home`, `data_dir`, `root_not_found`) y sugiere `/workspace PATH`, y nada se ha lanzado
+
+#### Scenario: `/workspace off` dura toda la ejecución
+- **WHEN** la persona escribe `/workspace off` y después `/new` y `/resume`
+- **THEN** ninguna sesión de esa ejecución recupera la carpeta de arranque, y `/workspace` dice que se quitó
+
+#### Scenario: Otra sesión recibe la carpeta de arranque
+- **WHEN** la persona elige otra carpeta con `/workspace <ruta>` y después escribe `/new`
+- **THEN** la sesión nueva tiene la carpeta de arranque, comprobada otra vez, y no la elegida
+
+#### Scenario: La carpeta de arranque no da consentimiento
+- **WHEN** con un proveedor que no es sintético y sin consentimiento, `chat` arranca en una carpeta aceptada y la persona pide un `/agent` que lee `app.py`
+- **THEN** se ve `not sent: no consent for this folder`, no se envía nada de la carpeta y no hay ninguna fila de consentimiento
 
 ### Requirement: Ver y cambiar la carpeta
 La carpeta aceptada SHALL verse, resuelta, en el panel lateral y en `/status`. SHALL poder cambiarse o quitarse (`/workspace off`) entre preguntas. SHALL NOT poder cambiarse con una caja de aprobación abierta ni con el bucle en marcha.
@@ -350,6 +373,10 @@ Con un proveedor distinto del Mock, el resultado de una lectura de la carpeta SH
 #### Scenario: Consentimiento dado y revocado
 - **WHEN** la persona aprueba `/workspace send on` en su caja, pide un `/agent` que lee `app.py`, y después escribe `/workspace send off` y pide otro
 - **THEN** el primero envía la lectura tras la caja de su primera vuelta con resultados, y el segundo para con `not sent: no consent for this folder`; el consentimiento se guarda sin la ruta
+
+#### Scenario: La caja dice qué se envía y qué nunca
+- **WHEN** la persona escribe `/workspace send on` en una pantalla de 80 columnas
+- **THEN** la caja pregunta `Allow SENDING the contents of files in this folder to <proveedor>?` y muestra, sin cortar ninguna línea salvo la ruta, la carpeta, a dónde va, qué se envía, qué no se envía nunca y hasta cuándo
 
 #### Scenario: Caja del consentimiento caducada o interrumpida
 - **WHEN** la persona responde a la caja de `/workspace send on` después de su plazo, o escribe el código tras pulsar Ctrl+C
