@@ -65,6 +65,28 @@ def test_a_write_left_applying_by_a_dead_process_becomes_uncertain(conn, data_di
         ("failed", "interrupted")
 
 
+def test_012_applies_on_a_database_that_already_has_014(tmp_path):
+    """`develop` ships 014 before this branch's 012: a database made there takes 012 after
+    014 and ends with the schema of a fresh database (which applies 012 before 014)."""
+    from harness.storage.database import connect, migrate
+    from tests.unit.test_workspace_audit import _migrations_without, _schema
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    earlier = migrate(conn, _migrations_without(tmp_path, "earlier", 12))
+    assert 12 not in earlier and earlier[-1] == 14
+    assert "workspace_writes" not in {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master")}
+    assert migrate(conn) == [12]
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    fresh = connect(fresh_dir)
+    migrate(fresh, MIGRATIONS_DIR)
+    assert _schema(conn) == _schema(fresh)
+    assert record_write(conn, KEY, CALL, kind="edit", code="home_unknown", state="refused")
+
+
 def test_finish_write_closes_an_applying_row(conn):
     call_id = record_write(conn, KEY, CALL, kind="edit", code="uncertain", state="applying",
                            approval="granted", means="code", approval_hash="a" * 64)

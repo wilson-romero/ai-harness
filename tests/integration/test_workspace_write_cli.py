@@ -151,3 +151,31 @@ def test_a_bad_read_sha_is_a_usage_error(built, env, capsys, tmp_path):
     code, _, err = run(capsys, "edit", "src/app.py", "--root", str(built.root), "--old",
                        str(old), "--new", str(old), "--read-sha256", "abc")
     assert code == 2 and "nothing was written" in err
+
+
+@pytest.mark.parametrize("command", ["write", "edit"])
+def test_the_root_rules_of_develop_refuse_a_write_too(built, env, capsys, tmp_path,
+                                                      monkeypatch, command):
+    # windows-parity-5: without a home folder the rule that protects it cannot be checked,
+    # so the folder is refused (`home_unknown`) before any box, and nothing is written.
+    from harness.workspace import root as root_module
+
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    source = tmp_path / "x.txt"
+    source.write_text("x\n", encoding="utf-8")
+    for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setattr(root_module, "account_home", lambda: "")
+    _terminal(monkeypatch, ["CODE"])
+    before = _sha(built.root / "src" / "app.py")
+    args = (["docs/x.md", "--from", str(source)] if command == "write" else
+            ["src/app.py", "--old", str(source), "--new", str(source), "--read-sha256",
+             before[:12]])
+    status, out, err = run(capsys, command, args[0], "--root", str(built.root), *args[1:])
+    assert status == 1 and out == "" and "approval requested" not in err
+    assert err.startswith("error: refused: home_unknown")
+    assert not (built.root / "docs" / "x.md").exists()
+    assert _sha(built.root / "src" / "app.py") == before
