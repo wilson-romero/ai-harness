@@ -700,7 +700,7 @@ class Conversation:
             mode=self._mode_shown(session),
             loop=self._loop_counter or last_loop(self._deps.conn, session.session_id),
             workspace=self._workspace_shown(),
-            workspace_send=(self._consent_shown(short=True) if self._workspace is not None
+            workspace_send=(self._send_shown(short=True) if self._workspace is not None
                             else "-"),
         )
 
@@ -835,7 +835,7 @@ class Conversation:
             f"sends: {panel.sends}",
             f"loop: {panel.loop}",
             f"workspace: {panel.workspace}"
-            + (f", send: {self._consent_shown()}" if self._workspace is not None else ""),
+            + (f", send: {self._send_shown()}" if self._workspace is not None else ""),
             *([f"results: {HOLDS_RESULTS}"]
               if holds_results(self._deps.conn, session.session_id) else []),
             f"memory: {len(panel.notes)} note(s) in the last question",
@@ -1137,7 +1137,7 @@ class Conversation:
         return f"{path} (suspended: replaced since it was chosen)" if self._workspace.suspended \
             else path
 
-    def _consent_shown(self, *, short: bool = False) -> str:
+    def _send_shown(self, *, short: bool = False) -> str:
         """What `/workspace`, `/status` (and, `short`, the side panel) say of sending."""
         provider = self._deps.provider
         name = terminal_safe(provider.name)
@@ -1240,7 +1240,7 @@ class Conversation:
                 origin = (f"from {LAUNCH_FOLDER}" if self._workspace_from == LAUNCH_FOLDER
                           else "set with /workspace PATH")
                 self._say(f"workspace: {self._workspace_shown()} ({origin}); send: "
-                          f"{self._consent_shown()}")
+                          f"{self._send_shown()}")
             elif self._launch_off and self._has_launch():
                 self._say("workspace: - (removed with /workspace off; it stays off for this "
                           "run; /workspace PATH sets one)")

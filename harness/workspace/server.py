@@ -113,8 +113,8 @@ TOOLS: dict[str, ToolEntry] = {
 
 
 def folder_hmac(key: bytes, root: Root) -> str:
-    """The folder as a keyed hash of its resolved path and its identity: what the consent
-    and the plan's entry hash bind, never the path itself (D7, D14)."""
+    """The folder as a keyed hash of its resolved path and its identity: what `/workspace
+    send off` (B2-12) and the plan's entry hash bind, never the path itself (D7)."""
     data = f"{root.path}\n{root.device}:{root.inode}".encode("utf-8", errors="surrogatepass")
     return hmac.new(key, FOLDER_DOMAIN + data, hashlib.sha256).hexdigest()
 

@@ -97,7 +97,7 @@ TABLE: tuple[CommandSpec, ...] = (
     # started in, when check_root accepts it (B2-10; no variable). Its reads appear in the
     # catalogue of /plan and /agent only while one is set.
     CommandSpec("workspace", 0, 2, "/workspace [PATH|off|send on|off]",
-                "the work folder /plan and /agent may read; send: consent for this provider",
+                "the work folder /plan and /agent may read; send on|off: what /agent reads goes",
                 positional=(WORKSPACE,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
