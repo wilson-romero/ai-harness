@@ -28,7 +28,10 @@ Se rechazan, con su motivo:
 - un fichero (`not_a_directory`);
 - un enlace o una unión (`link`);
 - el repo del harness, el directorio de datos o el vault: siendo ellos, estando dentro o conteniéndolos, también por un segundo camino a las mismas carpetas, como `/System/Volumes/Data` en macOS (`harness_repo`, `data_dir`, `vault`);
-- la carpeta personal misma o una que la contiene (`home`);
+- la carpeta personal misma o una que la contiene (`home`), leída del entorno (`HOME`, `USERPROFILE` o `HOMEDRIVE` + `HOMEPATH`) y de la que el sistema da para el usuario (`pwd`, donde existe; en Windows solo las variables): con `HOME` cambiado, la real sigue protegida;
+- cualquier carpeta si ni el entorno ni el sistema nombran ninguna carpeta personal: sin ella la regla anterior no se puede comprobar (`home_unknown`);
+- una carpeta del sistema operativo o una que la contiene: `C:\Windows` y las demás que nombran `SystemRoot`, `windir`, `ProgramFiles`, `ProgramFiles(x86)` y `ProgramData`, o `/usr`, `/etc`, `/System`, `/Library`… (`system_folder`). Una carpeta de dentro, como `/usr/local/src`, sí se acepta;
+- una carpeta demasiado grande para buscar en ella un segundo camino a las protegidas: más de 1 000 000 de entradas listadas en ella, sus subcarpetas y las de estas (tres niveles de carpetas, ficheros incluidos) o más de 5 s buscando (`too_large_to_check`). Un `node_modules` de 1 200 paquetes de 90 entradas se acepta en 0,066 a 0,074 s (macOS, Apple M5). Se elige la carpeta del proyecto;
 - la raíz del sistema (`filesystem_root`);
 - un punto de montaje: el disco o volumen mismo, no una carpeta de dentro (`mount_point`).
 
