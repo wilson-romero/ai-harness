@@ -1,4 +1,5 @@
-"""The work folder of a conversation and the consent to send its content (workspace-tools B2).
+"""The work folder of a conversation and whether what its reads return is sent (workspace-tools
+B2).
 
 - The folder lives in the conversation's memory only: it is never written to the database (a
   path is the person's content, design D7). By default it is the folder `chat` was started
@@ -6,38 +7,36 @@
   (design B2-10, which revises B2-1); `/workspace <path>` sets another for one session.
 - While it is set, `with_workspace` adds the internal server `workspace` (`server.TOOLS`) to
   the policy view every `/plan` and `/agent` reads; without it the tools do not exist.
-- The consent (D14, B2-3) is per folder and per provider: a row of `workspace_consents` keyed
-  by `server.folder_hmac`, never the path. It is off by default, given only through the box
-  (`approvals.decide` on a `Proposal` of its own scope) and revocable. A synthetic provider
-  (the Mock) needs none: its content never leaves the machine.
+- Sending (B2-12, owner decision of 2026-11-28, which replaces the consent of D14 and B2-3):
+  like OpenCode, a folder that passes `check_root` is read and what `/agent` reads of it goes
+  back to the provider without asking. `/workspace send off` stops that for one folder and
+  one provider for the rest of the run (in memory, keyed by `server.folder_hmac`); `/workspace
+  send on` undoes it. Both are audited (`workspace.send`), never with the path. What is never
+  read (D3) is never sent, and an MCP tool's results still ask the loop's own box (A3-14).
+  The table `workspace_consents` (migration 011) stays in the schema but is neither read nor
+  written any more: a row of an earlier version grants or stops nothing.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
-import sqlite3
+import hmac
 from collections.abc import Mapping
 from pathlib import Path
-from uuid import UUID
 
 from harness.mcp.config import LoadedConfig
 from harness.mcp.plan_run import PlanReport
-from harness.skills.approvals import Proposal
 from harness.storage import repositories as repo
-from harness.storage.database import transaction, utc_now
-from harness.text.safe_text import terminal_safe
+from harness.storage.database import transaction
 from harness.workspace.audit import SERVER
 from harness.workspace.paths import Root
 from harness.workspace.root import check_root
 from harness.workspace.server import Folder, WorkspaceServer, folder_hmac
 
-CONSENT_SCOPE = "workspace-tools.send-consent"
-# /2: the box's text in the owner's wording (2026-11-28). The version names the text the hash
-# binds; a consent granted under /1 stays granted (nothing compares the stored hash).
-CONSENT_FORMAT = "ai-harness/workspace-consent/2"
-CONSENT_BUTTON_QUESTION = "Approve = allow    Reject = send nothing"
-NO_CONSENT = "not sent: no consent for this folder"
+# B2-12: why `/agent` stops before a turn that would carry text of the folder.
+SEND_OFF = "not sent: sending is off for this folder"
+SEND_PATH_DOMAIN = b"ai-harness/workspace-send-path/v1\n"
 
 
 def choose(raw: str, *, data_dir: Path, environ: Mapping[str, str],
@@ -59,67 +58,30 @@ def with_workspace(config: LoadedConfig, folder: Folder | None, key: bytes, *,
     return dataclasses.replace(config, internal={SERVER: server})
 
 
-def content_steps(report: PlanReport | None) -> list[int]:
-    """The positions of the steps whose result holds text of the work folder: a completed
-    `workspace` call. A refusal holds only the harness's reason."""
+def workspace_steps(report: PlanReport | None) -> list[int]:
+    """The positions of the steps of the work folder, whatever their status: with sending
+    off, none of them leaves. A refusal says something of the folder too (that a file exists,
+    how many lines it has, that it is binary): review of #54, finding 1."""
     if report is None:
         return []
-    return [r.position for r in report.steps if r.server == SERVER and r.status == "completed"]
+    return [r.position for r in report.steps if r.server == SERVER]
 
 
-def consent_proposal(root: Root, key: bytes, provider: str, session_id: UUID) -> Proposal:
-    """What the box shows and binds for the consent: the folder (shown to the person only),
-    the provider, what is sent and what never is, and the folder's keyed hash. Short lines:
-    the box of an 80-column screen shows them uncut (`CONSENT_FORMAT` /2)."""
-    folder = folder_hmac(key, root)
-    content = "\n".join([
-        f"Allow SENDING the contents of files in this folder to {provider}?",
-        "",
-        f"  Folder:  {terminal_safe(str(root.path))}",
-        f"  To:      {provider} (leaves this machine)",
-        "",
-        "  Sent:",
-        "    what /agent reads from this folder,",
-        "    so the model can answer.",
-        "    Each send is shown first, and each",
-        "    loop asks once more before its first.",
-        "",
-        "  Never sent:",
-        "    .env, key files, .git, files with a",
-        "    known credential, anything outside",
-        "    the folder.",
-        "",
-        "  Until: /workspace send off",
-        f"  (folder key {folder[:16]}: a keyed hash;",
-        "   the path is never stored)",
-    ])
-    return Proposal(scope=CONSENT_SCOPE, session_id=str(session_id), run_id=folder,
-                    step=provider, skill_name=SERVER, skill_version=CONSENT_FORMAT,
-                    skill_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                    target=provider, content=content)
+def send_keys(key: bytes, root: Root, provider: str) -> tuple[str, str]:
+    """What `/workspace send off` is remembered by, for the run, never the path: the folder's
+    keyed hash of its path and identity, and a keyed hash of its path alone, so that off holds
+    for the same folder and for another one put at the same path (review of #54, finding 3)."""
+    path = str(root.path).encode("utf-8", errors="surrogatepass")
+    by_path = hmac.new(key, SEND_PATH_DOMAIN + path, hashlib.sha256).hexdigest()
+    return f"{folder_hmac(key, root)}:{provider[:64]}", f"path:{by_path}:{provider[:64]}"
 
 
-def has_consent(conn: sqlite3.Connection, key: bytes, root: Root, provider: str) -> bool:
-    row = conn.execute("SELECT state FROM workspace_consents WHERE folder_hmac = ? AND "
-                       "provider = ?", (folder_hmac(key, root), provider[:64])).fetchone()
-    return row is not None and row[0] == "granted"
-
-
-def record_consent(conn: sqlite3.Connection, key: bytes, root: Root, provider: str, *,
-                   state: str, session_id: UUID, approval_hash: str | None = None,
-                   means: str | None = None) -> None:
-    """Grant (`granted`), revoke (`revoked`) or audit an answer that grants nothing
-    (`rejected`, `undecided`, `expired`: the row, if any, is left as it was)."""
-    folder = folder_hmac(key, root)
+def record_send(conn, key: bytes, root: Root, provider: str, *, state: str,
+                session_id) -> None:
+    """The audit of `/workspace send on|off` (B2-12): the state and the folder's short keyed
+    hash. Nothing else is stored: the state itself lives in the conversation, for the run."""
+    assert state in ("on", "off"), state
     with transaction(conn):
-        if state in ("granted", "revoked"):
-            conn.execute(
-                "INSERT INTO workspace_consents (folder_hmac, provider, state, approval_hash, "
-                "decided_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (folder_hmac, provider) DO "
-                "UPDATE SET state = excluded.state, approval_hash = excluded.approval_hash, "
-                "decided_at = excluded.decided_at",
-                (folder, provider[:64], state, approval_hash, utc_now()))
-        repo.insert_audit(conn, event_type="workspace.send_consent", outcome=state, actor="cli",
+        repo.insert_audit(conn, event_type="workspace.send", outcome=state, actor="cli",
                           session_id=session_id,
-                          detail=f"folder={folder[:16]};means={means or '-'}"
-                                 + (f";hash={approval_hash[:16]}" if approval_hash else ""))
+                          detail=f"folder={folder_hmac(key, root)[:16]};provider={provider[:64]}")

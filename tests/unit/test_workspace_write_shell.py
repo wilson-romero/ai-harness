@@ -276,9 +276,10 @@ def test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer(conn, data
 # -- the launch folder as the default work folder (workspace-tools B2-10) -----------------------
 
 
-def _launched(conn, data_dir, launch, responses, lines, approvals=(), environ=None):
+def _launched(conn, data_dir, launch, responses, lines, approvals=(), environ=None,
+              synthetic=True):
     """`chat` started in `launch`, with no `/workspace` line: the default folder only."""
-    provider = Recording(responses)
+    provider = Recording(responses, synthetic)
     terminal = ScriptedTerminal(list(lines), list(approvals))
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
                                            environ=dict(environ or {}),
@@ -288,9 +289,27 @@ def _launched(conn, data_dir, launch, responses, lines, approvals=(), environ=No
 
 
 def test_the_launch_folder_says_plan_may_propose_writes(conn, data_dir, folder):
-    text, _ = _launched(conn, data_dir, folder.root, {}, [])
-    assert "(the folder chat started in); /plan and /agent can read it" in text
-    assert "/plan can propose workspace.write and workspace.edit (one box per file)" in text
+    text, _ = _launched(conn, data_dir, folder.root, {}, [], environ=ON)
+    assert "(the folder chat started in); the model may read files here and /agent sends " \
+           "what it reads to mock without asking" in text
+    assert "/plan can propose workspace.write and workspace.edit, each file in its own box " \
+           "for your approval; /workspace off removes it" in text
+
+
+def test_with_sending_on_by_default_a_write_still_asks_its_box(conn, data_dir, folder):
+    """workspace-tools B2-12 (no consent step for reads and sends) changes nothing for
+    writes: with a provider outside the machine, an edit of `/plan` still shows its exact
+    diff in its box, a rejection writes nothing, and `/agent` never writes."""
+    text, _ = _launched(conn, data_dir, folder.root, {
+        ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP),
+        turn(1): plan_reply(EDIT_APP), turn(2): "Respuesta final sintetica."},
+        [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}", f"/agent {ASK_EDIT}"],
+        approvals=["n", "reject"], environ=ON, synthetic=False)
+    assert "/workspace send off stops sending" in text  # sending is on
+    assert text.count("Edit approval requested") == 1
+    assert '-    return f"hello, {name}"' in text and '+    return f"hola, {name}"' in text
+    assert _app(folder) == APP_BEFORE
+    assert _writes(conn) == [("edit", "denied", "edit", "ok", "rejected", "not_approved")]
 
 
 def test_a_launch_folder_write_still_asks_one_exact_diff_box_per_file(conn, data_dir, folder):

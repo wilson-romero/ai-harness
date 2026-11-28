@@ -133,11 +133,15 @@ class PlanSetting:
     # bounded (`config.free_argument`), in the harness's words: inside `/agent`, or in a
     # session whose conversation already holds tool results (A3-13). None: `/plan` as in A2.
     bounded_only: str | None = None
-    # workspace-tools B2 (D14): inside `/agent`, with a provider whose content is not
-    # synthetic, why a plan's results must not be sent (no consent for the work folder whose
-    # text they hold), or None. Asked before the turn is composed; a reason stops the loop
-    # and nothing is sent. None: nothing is withheld.
+    # workspace-tools B2-12: inside `/agent`, with a provider whose content is not
+    # synthetic, why a plan's results must not be sent (`/workspace send off` for the work
+    # folder whose text they hold), or None. Asked before the turn is composed; a
+    # reason stops the loop and nothing is sent. None: nothing is withheld.
     withhold: Callable[[PlanReport], str | None] | None = None
+    # workspace-tools B2-12 (owner decision of 2026-11-28, like OpenCode): the servers whose
+    # results go back inside `/agent` without the loop's send box (A3-14): the work folder's
+    # own reads. A turn whose plan has any step of another server still asks the box.
+    unboxed_servers: frozenset[str] = frozenset()
     # workspace-write D6: what applies a plan of writes of the work folder, one box per file
     # (`write_flow.run_write_plan`, bound by the conversation to its folder). None: a plan of
     # writes writes nothing. Never called inside `/agent` (`loop_to` set).

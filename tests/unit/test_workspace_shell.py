@@ -1,7 +1,7 @@
 """`/workspace` and the work folder's reads in `/plan` and `/agent` (workspace-tools B2).
 
 The oracles: what the screen showed, the prompts the scripted Mock received (what was sent),
-the rows of `tool_calls`, `workspace_events`, `workspace_consents`, `loop_runs` and
+the rows of `tool_calls`, `workspace_events`, `loop_runs`, `loop_turns` and
 `audit_events`, and the bytes of the database. The work folder is the synthetic fixture of
 `tests/fixtures/workspace/`, built in `tmp_path`; nothing real is read.
 """
@@ -19,7 +19,7 @@ from harness.workspace import session as workspace
 from harness.workspace.root import HARNESS_REPO
 from tests.mcp_support import server_entry, write_config
 from tests.plan_support import plan_reply, rows
-from tests.shell_support import CODE, ScriptedTerminal, make_conversation
+from tests.shell_support import ScriptedTerminal, make_conversation
 from tests.workspace_support import HOME_ENVIRON, builder
 
 QUESTION = "¿qué hace el módulo de demo?"
@@ -80,10 +80,11 @@ def test_workspace_sets_shows_and_unsets_the_folder(conn, data_dir, folder):
     root = str(folder.root.resolve())
     terminal, conversation = _run(conn, data_dir, Recording({}), [
         "/workspace", f"/workspace {folder.root}", "/workspace", "/status", "/workspace off",
-        "/workspace"])
+        "/workspace"], environ=ON)
     text = terminal.text
     assert "workspace: - (none set" in text
-    assert f"workspace: {root}; /plan and /agent can now read it" in text
+    assert f"workspace: {root}; the model may read files here and /agent sends what it " \
+           "reads to mock without asking" in text
     assert f"workspace: {root} (set with /workspace PATH); send: not needed (mock is synthetic)" \
         in text
     assert f"workspace: {root}, send: not needed" in text  # the /status line
@@ -258,77 +259,253 @@ def test_nothing_of_a_file_is_stored(conn, data_dir, folder):
     assert builder.SENTINEL.encode() not in stored
 
 
-# -- the consent per folder (D14) --------------------------------------------------------------
+# -- sending what the reads return (B2-12: like OpenCode, no consent step) -------------------
 
 
-def test_without_consent_agent_sends_nothing_of_the_folder(conn, data_dir, folder):
+WRITES = ("/plan can propose workspace.write and workspace.edit, each file in its own box for "
+          "your approval")
+REAL_PROVIDER_REACH = ("the model may read files here and /agent sends what it reads to mock "
+                       f"without asking; {WRITES}; /workspace send off stops sending; "
+                       "/workspace off removes it")
+
+
+def test_by_default_agent_sends_the_folder_reads_without_a_box(conn, data_dir, folder):
+    """Owner decision of 2026-11-28 (B2-12): a folder that passes `check_root` is read and
+    what the reads return goes to the provider, with no consent box and no per-loop box."""
     text, provider = _agent(conn, data_dir, folder, {
-        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
-    assert "not sent: no consent for this folder" in text
+        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False, before=["/workspace"])
+    assert f"workspace: {folder.root.resolve()}; {REAL_PROVIDER_REACH}" in text
+    assert "send: on for mock (/agent sends what it reads without asking; /workspace send " \
+           "off stops it)" in text
+    assert "Send consent requested" not in text and "Send approval requested" not in text
+    assert len(provider.prompts) == 2 and "def greet(name: str) -> str:" in provider.prompts[1]
+    assert "each turn is shown here exactly as it is sent, before it goes" in text
+    assert _loop(conn) == ("completed", "answer", 2)
+    # Every read and every send leaves its row, as before.
+    assert _calls(conn) == [("read", "completed", "ok", 1, 1)]
+    assert rows(conn, "SELECT turn, plan_id IS NOT NULL FROM loop_turns ORDER BY turn") == [
+        (1, 0), (2, 1)]
+    assert rows(conn, "SELECT COUNT(*) FROM audit_events WHERE event_type = "
+                      "'loop.send_approval'") == [(0,)]
+
+
+def test_send_off_withholds_and_stops_the_loop(conn, data_dir, folder):
+    text, provider = _agent(conn, data_dir, folder, {
+        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False,
+        before=["/workspace send off", "/workspace", "/status"])
+    assert "workspace: send: off for mock for this run; /agent will not send what reads of " \
+           "this folder return; /workspace send on turns it back on" in text
+    assert "send: off for mock for this run (/workspace send on turns it back on)" in text
+    assert "not sent: sending is off for this folder (/workspace send on turns it back on)" \
+        in text
     assert len(provider.prompts) == 1 and "greet" not in provider.prompts[0]
     assert _loop(conn) == ("stopped", "send_not_approved", 1)
-    assert "Send approval requested" not in text  # stopped before the loop's own box
+    assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = 'workspace.send'"
+                ) == [("off",)]
 
 
-def test_with_consent_the_results_go_after_the_loop_s_own_box(conn, data_dir, folder):
-    text, provider = _agent(conn, data_dir, folder, {
-        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False,
-        before=["/workspace send on", "/workspace"], approvals=[CODE, CODE])
-    assert "Send consent requested" in text
-    assert "Allow SENDING the contents of files in this folder to mock?" in text
-    assert f"  Folder:  {folder.root.resolve()}" in text
-    assert "  To:      mock (leaves this machine)" in text
-    assert "  Until: /workspace send off" in text
-    assert "send: on for mock" in text
-    assert text.count("Send approval requested") == 1  # A3-14 still asks once per loop
-    assert len(provider.prompts) == 2 and "def greet(name: str) -> str:" in provider.prompts[1]
-    assert _loop(conn) == ("completed", "answer", 2)
-    stored = rows(conn, "SELECT folder_hmac, provider, state FROM workspace_consents")
-    assert [(len(h), p, s) for h, p, s in stored] == [(64, "mock", "granted")]
-    dump = "\n".join(str(r) for t in ("workspace_consents", "audit_events")
-                     for r in rows(conn, f"SELECT * FROM {t}"))  # noqa: S608
-    assert str(folder.root.resolve()) not in dump and "demo-alpha" not in dump
+def test_send_on_turns_it_back_on_without_a_box(conn, data_dir, folder):
+    provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
+    terminal, _ = _run(conn, data_dir, provider, [
+        f"/workspace {folder.root}", "/workspace send off", "/workspace send on",
+        f"/agent {QUESTION}"], environ=ON)
+    assert "workspace: send: on for mock; /agent sends what reads of this folder return " \
+           "without asking; each turn is still shown before it goes" in terminal.text
+    assert terminal.questions == []  # no box of any kind
+    assert len(provider.prompts) == 2 and "def greet" in provider.prompts[1]
+    assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = 'workspace.send' "
+                      "ORDER BY rowid") == [("off",), ("on",)]
 
 
-def test_a_revoked_consent_stops_sending_again(conn, data_dir, folder):
-    text, provider = _agent(conn, data_dir, folder, {
-        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False,
-        before=["/workspace send on", "/workspace send off"], approvals=[CODE])
-    assert "send: off for mock" in text and "not sent: no consent for this folder" in text
-    assert len(provider.prompts) == 1
+def test_send_off_lasts_for_the_run_and_belongs_to_the_folder(conn, data_dir, folder,
+                                                              tmp_path):
+    other = tmp_path / "otra"
+    other.mkdir()
+    provider = Recording({}, synthetic=False)
+    terminal, _ = _run(conn, data_dir, provider, [
+        f"/workspace {folder.root}", "/workspace send off", "/new otra",
+        f"/workspace {folder.root}", "/workspace", f"/workspace {other}", "/workspace"],
+        environ=ON)
+    text = terminal.text
+    root, second = folder.root.resolve(), other.resolve()
+    assert f"workspace: {root} (set with /workspace PATH); send: off for mock for this run" \
+        in text  # another session of the same run: still off for this folder
+    assert f"workspace: {second} (set with /workspace PATH); send: on for mock" in text
 
 
-def test_a_rejected_consent_grants_nothing(conn, data_dir, folder):
-    text, provider = _agent(conn, data_dir, folder, {
-        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False,
-        before=["/workspace send on"], approvals=[None])
-    assert "send: stays off (undecided)" in text
-    assert len(provider.prompts) == 1
-    assert rows(conn, "SELECT COUNT(*) FROM workspace_consents") == [(0,)]
-
-
-def test_a_refusal_is_sent_without_consent_it_holds_no_file_text(conn, data_dir, folder):
-    text, provider = _agent(conn, data_dir, folder, {
-        turn(1): plan_reply(READ_ENV), turn(2): FINAL}, synthetic=False, approvals=[CODE])
-    assert "refused: denied_name" in provider.prompts[1]
-    assert _loop(conn) == ("completed", "answer", 2)
-
-
-def test_the_consent_belongs_to_the_folder_not_to_its_name(conn, data_dir, folder, tmp_path):
+def test_a_send_off_of_an_earlier_run_does_not_hold(conn, data_dir, folder):
+    """`/workspace send off` lasts for the run. The rows that the consent of B2-3 wrote in
+    `workspace_consents` are neither read nor written any more: a `revoked` row of an earlier
+    version stops nothing."""
     from harness.mcp.audit import args_key
     from harness.workspace.root import check_root
+    from harness.workspace.server import folder_hmac
     root = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
-    key = args_key(data_dir)
-    workspace.record_consent(conn, key, root, "copilot", state="granted",
-                             session_id=None, approval_hash="0" * 64)
-    assert workspace.has_consent(conn, key, root, "copilot")
-    assert not workspace.has_consent(conn, key, root, "other")
-    moved = folder.root.parent / "moved"
-    folder.root.rename(moved)
-    moved.rename(folder.root.parent / "demo-alpha-2")
-    folder.root.mkdir()  # another folder with the same name: another identity
-    again = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
-    assert not workspace.has_consent(conn, key, again, "copilot")
+    conn.execute("INSERT INTO workspace_consents (folder_hmac, provider, state, approval_hash, "
+                 "decided_at) VALUES (?, 'mock', 'revoked', NULL, '2026-11-27T00:00:00Z')",
+                 (folder_hmac(args_key(data_dir), root),))
+    conn.commit()
+    text, provider = _agent(conn, data_dir, folder, {
+        turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
+    assert len(provider.prompts) == 2 and "def greet" in provider.prompts[1]
+    assert rows(conn, "SELECT state FROM workspace_consents") == [("revoked",)]  # untouched
+
+
+def test_with_the_mock_send_is_not_needed(conn, data_dir, folder):
+    terminal, _ = _run(conn, data_dir, Recording({}), [
+        f"/workspace {folder.root}", "/workspace send off", "/workspace"], environ=ON)
+    assert "workspace: send: not needed: mock is synthetic and its content never leaves " \
+           "this machine" in terminal.text
+    assert "the model may read files here and /agent sends what it reads to mock without " \
+           f"asking (mock is synthetic: nothing leaves this machine); {WRITES}; /workspace " \
+           "off removes it" in terminal.text
+
+
+@pytest.mark.parametrize("step", [
+    {"id": "o", "server": "workspace", "tool": "read",
+     "args": {"path": "src/app.py", "offset": 9999}},  # its refusal says how many lines
+    READ_ENV,  # its refusal says the file exists
+    {"id": "m", "server": "workspace", "tool": "read", "args": {"path": "missing.txt"}}])
+def test_send_off_withholds_a_turn_whose_reads_all_failed(conn, data_dir, folder, step):
+    """Independent review of #54, finding 1: with sending off, only completed reads were
+    withheld; a refusal (`offset_out_of_range: the file has 9 lines`, an existing `.env`)
+    still told the provider about the folder, with no box. Nothing of the folder leaves."""
+    text, provider = _agent(conn, data_dir, folder, {
+        turn(1): plan_reply(step), turn(2): FINAL}, synthetic=False,
+        before=["/workspace send off"])
+    assert len(provider.prompts) == 1
+    assert "not sent: sending is off for this folder" in text
+    assert _loop(conn) == ("stopped", "send_not_approved", 1)
+
+
+def test_without_the_loop_enabled_the_lines_say_nothing_is_sent(conn, data_dir, folder):
+    """Review of #54, finding 2: without `HARNESS_LOOP_PROVIDERS` naming the provider,
+    `/agent` is refused, so the lines must not say it sends."""
+    provider = Recording({}, synthetic=False)
+    terminal, conversation = _run(conn, data_dir, provider, [
+        f"/workspace {folder.root}", "/workspace", "/status"])
+    text = terminal.text
+    assert "the model may read files here without asking; /agent is not enabled for mock " \
+           "(HARNESS_LOOP_PROVIDERS), so nothing of it is sent;" in text
+    assert "send: off: /agent is not enabled for mock (HARNESS_LOOP_PROVIDERS)" in text
+    assert "sends what it reads" not in text
+    assert conversation._panel().workspace_send == "off, /agent not enabled for mock"
+
+
+def test_send_off_follows_the_path_when_the_folder_is_replaced(conn, data_dir, folder):
+    """Review of #54, finding 3: `send off` was keyed by path and identity, so a folder
+    replaced at the same path came back with sending on. Off now holds for either."""
+    provider = Recording({}, synthetic=False)
+    original = folder.root
+
+    terminal = ScriptedTerminal([f"/workspace {original}", "/workspace send off", "swap",
+                                 f"/workspace {original}", "/workspace"])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, environ=ON,
+                                           mcp_config=lambda: NO_LIST)
+    real = conversation._question
+
+    async def question(text):
+        if text == "swap":  # another program replaces the folder by a new one, same name
+            original.rename(original.parent / "aside")
+            original.mkdir()
+            (original / "x.txt").write_text("x\n", encoding="utf-8")
+        else:
+            await real(text)
+
+    conversation._question = question
+    asyncio.run(conversation.run())
+    assert f"workspace: {original.resolve()} (set with /workspace PATH); send: off for mock " \
+           "for this run" in terminal.text
+
+
+def _failing_audit(monkeypatch, event: str):
+    import sqlite3
+
+    from harness.shell import conversation as module
+    real = module.repo.insert_audit
+
+    def insert_audit(conn, *, event_type, **kwargs):
+        if event_type == event:
+            raise sqlite3.OperationalError("synthetic: database is locked")
+        return real(conn, event_type=event_type, **kwargs)
+
+    monkeypatch.setattr(module.repo, "insert_audit", insert_audit)
+    from harness.workspace import session as session_module
+    monkeypatch.setattr(session_module.repo, "insert_audit", insert_audit)
+
+
+def test_an_audit_that_fails_on_workspace_path_sets_no_folder(conn, data_dir, folder,
+                                                              monkeypatch):
+    """Review of #54, finding 4: the folder was set and then audited; a database error
+    ended the conversation. Now it is not set, a line says why and the conversation goes on."""
+    _failing_audit(monkeypatch, "workspace.folder")
+    terminal, conversation = _run(conn, data_dir, Recording({}), [
+        f"/workspace {folder.root}", "/status"])
+    assert conversation._workspace is None
+    assert "/workspace refused: the folder could not be recorded in the audit; no work " \
+           "folder is set" in terminal.text
+    assert "session:" in terminal.text.split("could not be recorded")[-1]  # /status ran
+
+
+def test_an_audit_that_fails_on_send_off_still_turns_it_off(conn, data_dir, folder,
+                                                            monkeypatch):
+    _failing_audit(monkeypatch, "workspace.send")
+    provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
+    terminal, _ = _run(conn, data_dir, provider, [
+        f"/workspace {folder.root}", "/workspace send off", "/workspace send on",
+        f"/agent {QUESTION}"], environ=ON)
+    text = terminal.text
+    assert "warning: /workspace send off could not be audited" in text
+    assert "/workspace send on refused: it could not be recorded in the audit; send stays " \
+           "off" in text
+    assert len(provider.prompts) == 1  # still off: nothing of the folder was sent
+
+
+def test_an_audit_that_fails_on_workspace_off_still_removes_it(conn, data_dir, folder,
+                                                               monkeypatch):
+    terminal = ScriptedTerminal([f"/workspace {folder.root}", "/workspace off", "/status"])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}))
+    original = conversation._audit_workspace
+
+    def audit(outcome, root, **kw):
+        if outcome == "off":
+            import sqlite3
+            raise sqlite3.OperationalError("synthetic: database is locked")
+        return original(outcome, root, **kw)
+
+    conversation._audit_workspace = audit
+    asyncio.run(conversation.run())
+    assert conversation._workspace is None
+    assert "warning: /workspace off could not be audited" in terminal.text
+    assert "session:" in terminal.text.split("could not be audited")[-1]
+
+
+def test_a_refusal_is_sent_it_holds_no_file_text(conn, data_dir, folder):
+    text, provider = _agent(conn, data_dir, folder, {
+        turn(1): plan_reply(READ_ENV), turn(2): FINAL}, synthetic=False)
+    assert "refused: denied_name" in provider.prompts[1]
+    assert "PLACEHOLDER" not in provider.prompts[1]
+    assert _loop(conn) == ("completed", "answer", 2)
+
+
+@pytest.mark.parametrize("path, code", [
+    (".env", "denied_name"), (".git/config", "denied_component"), ("deploy.pem", "denied_name"),
+    ("config/settings.py", "credential_in_file"), ("../outside.txt", None)])
+def test_what_is_never_sent_still_is_not(conn, data_dir, folder, path, code):
+    """Unchanged by B2-12: with send on by default, a forbidden file or a path outside the
+    folder goes back as its reason only, never as its text."""
+    (folder.root.parent / "outside.txt").write_text("OUTSIDE-SENTINEL\n", encoding="utf-8")
+    step = {"id": "f", "server": "workspace", "tool": "read", "args": {"path": path}}
+    text, provider = _agent(conn, data_dir, folder, {
+        turn(1): plan_reply(step), turn(2): FINAL}, synthetic=False)
+    sent = "\n".join(provider.prompts)
+    for secret in ("PLACEHOLDER", "bare = false", "only a name the rules refuse",
+                   "OUTSIDE-SENTINEL", builder.SENTINEL, builder.fake_aws_key()):
+        assert secret not in sent, secret
+    if code is None:  # refused by the reader before anything runs: the reason goes back
+        assert "argument_invalid" in sent
+    else:
+        assert f"refused: {code}" in sent
 
 
 # -- the side panel, completion, suspension and a hostile README -------------------------------
@@ -336,9 +513,21 @@ def test_the_consent_belongs_to_the_folder_not_to_its_name(conn, data_dir, folde
 
 def test_the_side_panel_shows_the_folder(conn, data_dir, folder):
     terminal = ScriptedTerminal([f"/workspace {folder.root}"])
-    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}))
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}),
+                                           environ=ON)
     asyncio.run(conversation.run())
     assert conversation._panel().workspace == str(folder.root.resolve())
+    assert conversation._panel().workspace_send == "not needed (mock is synthetic)"
+
+
+def test_the_side_panel_says_what_is_sent(conn, data_dir, folder):
+    terminal = ScriptedTerminal([f"/workspace {folder.root}"])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal,
+                                           Recording({}, synthetic=False), environ=ON)
+    asyncio.run(conversation.run())
+    assert conversation._panel().workspace_send == "on for mock, without asking"
+    conversation._cmd_workspace("send", "off")
+    assert conversation._panel().workspace_send == "off for mock for this run"
 
 
 def test_completion_offers_the_words_and_a_folder():
@@ -406,11 +595,12 @@ async def test_the_full_screen_shows_the_folder_and_the_reads(tmp_path, folder):
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
     provider = Recording({QUESTION: plan_reply(READ_APP, READ_UTIL)})
-    tui = Tui(data_dir, provider, environ={}, mcp_config=lambda: NO_LIST)
+    tui = Tui(data_dir, provider, environ=ON, mcp_config=lambda: NO_LIST)
     async with tui.app.run_test(size=(100, 30)) as pilot:
         await tui.send(pilot, f"/workspace {folder.root}")
         await tui.until(pilot, lambda: "Workspace" in tui.side()
-                        and "demo-alpha" in tui.side())
+                        and "demo-alpha" in tui.side()
+                        and "send: not needed (mock is synthetic)" in tui.side())
         await tui.send(pilot, f"/plan {QUESTION}")
         await tui.until(pilot, lambda: "nothing was sent to the provider" in tui.text())
         assert "def greet(name: str) -> str:" in tui.text()
@@ -586,128 +776,6 @@ def test_a_replaced_folder_is_audited_as_what_the_plan_saw(conn, data_dir, folde
     assert report.error_code == "tool_error"
     assert _last_call(conn) == ("allowed", "allowed", "failed", "tool_error",
                                 "workspace_changed")
-
-
-# -- independent review of d0a65d8: finding 4, the consent box expires and Ctrl+C grants nothing
-
-
-def _consent_run(conn, data_dir, folder, terminal, clock=None):
-    provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
-    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, environ=ON,
-                                           mcp_config=lambda: NO_LIST, clock=clock)
-    asyncio.run(conversation.run())
-    return terminal.text, provider
-
-
-def test_a_consent_answered_after_it_expired_grants_nothing(conn, data_dir, folder):
-    from datetime import UTC, datetime, timedelta
-    times = [datetime(2026, 11, 28, 12, 0, tzinfo=UTC)]
-
-    class Late(ScriptedTerminal):
-        def ask(self, question):
-            times.append(times[-1] + timedelta(seconds=901))  # the person answers late
-            return super().ask(question)
-
-    terminal = Late([f"/workspace {folder.root}", "/workspace send on", f"/agent {QUESTION}"],
-                    [CODE])
-    text, provider = _consent_run(conn, data_dir, folder, terminal, clock=lambda: times[-1])
-    assert "send: stays off (expired)" in text and "expires:" in text
-    assert rows(conn, "SELECT COUNT(*) FROM workspace_consents") == [(0,)]
-    assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = "
-                      "'workspace.send_consent'") == [("expired",)]
-    assert len(provider.prompts) == 1  # nothing of the folder was sent
-
-
-def test_a_code_typed_after_ctrl_c_at_the_consent_box_grants_nothing(conn, data_dir, folder):
-    class Interrupted(ScriptedTerminal):
-        def ask(self, question):
-            asyncio.current_task().cancel()  # what asyncio.run's handler does on SIGINT
-            return super().ask(question)
-
-    terminal = Interrupted([f"/workspace {folder.root}", "/workspace send on",
-                            f"/agent {QUESTION}"], [CODE])
-    text, provider = _consent_run(conn, data_dir, folder, terminal)
-    assert "send: stays off (undecided)" in text
-    assert rows(conn, "SELECT COUNT(*) FROM workspace_consents") == [(0,)]
-    assert len(provider.prompts) == 1
-
-
-def test_the_consent_box_says_what_is_sent_and_what_never_is(data_dir, folder):
-    """The owner's wording (2026-11-28): a question first, then the folder, where it goes,
-    what is sent, what never is and until when. Every line is bound by the hash."""
-    from uuid import UUID
-
-    from harness.mcp.audit import args_key
-    from harness.workspace.root import check_root
-    from harness.workspace.server import folder_hmac
-    root = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
-    key = args_key(data_dir)
-    proposal = workspace.consent_proposal(root, key, "copilot", UUID(int=1))
-    assert proposal.content.split("\n") == [
-        "Allow SENDING the contents of files in this folder to copilot?",
-        "",
-        f"  Folder:  {root.path}",
-        "  To:      copilot (leaves this machine)",
-        "",
-        "  Sent:",
-        "    what /agent reads from this folder,",
-        "    so the model can answer.",
-        "    Each send is shown first, and each",
-        "    loop asks once more before its first.",
-        "",
-        "  Never sent:",
-        "    .env, key files, .git, files with a",
-        "    known credential, anything outside",
-        "    the folder.",
-        "",
-        "  Until: /workspace send off",
-        f"  (folder key {folder_hmac(key, root)[:16]}: a keyed hash;",
-        "   the path is never stored)",
-    ]
-    assert workspace.CONSENT_BUTTON_QUESTION == "Approve = allow    Reject = send nothing"
-    assert proposal.skill_version == workspace.CONSENT_FORMAT == "ai-harness/workspace-consent/2"
-    # The content area of the box at 80 columns is 62 wide while it scrolls and 64 when it
-    # does not (measured with `Tui`, 2026-11-28): every line but the path fits either way.
-    assert all(len(line) <= 62 for line in proposal.content.split("\n")
-               if str(root.path) not in line)
-
-
-async def test_the_consent_box_reads_at_80_columns(tmp_path, folder):
-    from tests.tui_support import Tui
-
-    data_dir = tmp_path / "datos"
-    data_dir.mkdir()
-    tui = Tui(data_dir, Recording({}, synthetic=False), environ={},
-              mcp_config=lambda: NO_LIST)
-    async with tui.app.run_test(size=(80, 50)) as pilot:  # tall: the whole text shows
-        await tui.send(pilot, f"/workspace {folder.root}")
-        await tui.send(pilot, "/workspace send on")
-        await tui.approval_box(pilot)
-        await pilot.pause(0.2)
-        screen = tui.screen()
-        for line in ("Allow SENDING the contents of files in this folder to mock?",
-                     "To:      mock (leaves this machine)",
-                     "what /agent reads from this folder,", "so the model can answer.",
-                     "Each send is shown first, and each",
-                     "loop asks once more before its first.",
-                     ".env, key files, .git, files with a",
-                     "known credential, anything outside", "the folder.",
-                     "Until: /workspace send off", "the path is never stored)",
-                     "Approve = allow    Reject = send nothing"):
-            assert line in screen, f"{line!r} is cut or missing at 80 columns:\n{screen}"
-        await pilot.press("ctrl+c")
-        await tui.ready(pilot)
-        await tui.send(pilot, "/exit")
-    assert _query_consents(data_dir) == []
-
-
-def _query_consents(data_dir) -> list:
-    import sqlite3
-    conn = sqlite3.connect(data_dir / "harness.sqlite3")
-    try:
-        return conn.execute("SELECT state FROM workspace_consents").fetchall()
-    finally:
-        conn.close()
 
 
 def test_a_listing_says_how_many_entries_it_did_not_show(tmp_path, data_dir):

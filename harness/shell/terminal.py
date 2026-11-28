@@ -106,6 +106,8 @@ class PanelState:
     loop: str = "-"
     # workspace-tools B2: the work folder of this session (its resolved path), else "-"
     workspace: str = "-"
+    # workspace-tools B2-12: whether /agent sends what it reads of it, in plain words, else "-"
+    workspace_send: str = "-"
 
 
 @runtime_checkable

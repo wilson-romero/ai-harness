@@ -28,6 +28,9 @@ the person first (A3-14, owner decision of 2026-11-28): the approval box (button
 screen, the typed code elsewhere) shows that turn's exact text, bound to its hash; approved,
 the loop goes on without asking again; rejected, undecided or expired, nothing is sent and
 the loop stops (`send_not_approved`). A synthetic provider (the Mock) gets only the line.
+A turn whose plan has only steps of the work folder (`workspace`, B2-12, owner decision of
+2026-11-28: like OpenCode) goes without the box; the work folder's own `/workspace send off`
+withholds it instead (`PlanSetting.withhold`).
 Inside a loop a read runs by rule only when every argument it declares is bounded (A3-12);
 after a loop that sent results, the session's conversation holds them: a notice says so
 once, `/status` says it, and the same condition applies to `/plan` in that session (A3-13).
@@ -326,7 +329,8 @@ class _Loop:
             nxt = await self._next(turn, response)
             self._withhold(nxt[1])  # a `_Stop` when the results may not leave: nothing is sent
             text = self._compose(nxt)
-            if nxt[1] is not None and not self.synthetic and not self.consented:
+            if nxt[1] is not None and not self.synthetic and not self.consented \
+                    and self._asks_the_box(nxt[1]):
                 self._consent(nxt[0], text)  # a `_Stop` when not approved: nothing is sent
             elif not self.warned and not self.synthetic:
                 self.view.say(f"{self.tag}: from here on, what the reads return goes to "
@@ -338,10 +342,17 @@ class _Loop:
                              "text, nothing else:", text)
             turn = nxt[0]
 
+    def _asks_the_box(self, report) -> bool:
+        """Whether this turn's results need the send box (A3-14): yes unless every step of
+        the plan is of a server whose results go without it (`unboxed_servers`: the work
+        folder's reads, B2-12). A plan with no step at all asks too: nothing proves it."""
+        unboxed = self.setting.unboxed_servers
+        return not report.steps or any(step.server not in unboxed for step in report.steps)
+
     def _withhold(self, report) -> None:
-        """workspace-tools D14: with a provider outside the machine, results that hold text of
-        a work folder without its consent are never sent; the loop stops before the turn is
-        composed. Checked again at every turn: the consent may be revoked between them."""
+        """workspace-tools B2-12: with a provider outside the machine, results that hold text
+        of a work folder whose sending is off (`/workspace send off`) are never sent; the loop
+        stops before the turn is composed. Checked again at every turn."""
         if report is None or self.synthetic or self.setting.withhold is None:
             return
         why = self.setting.withhold(report)
