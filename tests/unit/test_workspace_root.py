@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -11,18 +12,19 @@ from harness.workspace import root as root_module
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.root import HARNESS_REPO, check_root
 from tests.conftest import make_symlink
+from tests.workspace_support import HOME_ENVIRON
 
 
 def refused(raw: str, data_dir: Path, environ=None) -> str:
     with pytest.raises(WorkspaceRefused) as caught:
-        check_root(raw, data_dir=data_dir, environ=environ or {})
+        check_root(raw, data_dir=data_dir, environ={**HOME_ENVIRON, **(environ or {})})
     return caught.value.code
 
 
 def test_an_ordinary_folder_is_accepted_resolved(tmp_path: Path):
     folder = tmp_path / "work"
     folder.mkdir()
-    root = check_root(str(folder), data_dir=tmp_path / "data", environ={})
+    root = check_root(str(folder), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
     assert root.path == folder.resolve()
     info = os.stat(folder)
     assert (root.device, root.inode) == (info.st_dev, info.st_ino)
@@ -60,7 +62,8 @@ def test_a_junction_as_the_folder_is_refused(tmp_path: Path, monkeypatch):
 def test_a_folder_under_a_system_link_is_accepted_resolved(tmp_path: Path):
     (tmp_path / "real" / "work").mkdir(parents=True)
     make_symlink(tmp_path / "alias", tmp_path / "real")
-    root = check_root(str(tmp_path / "alias" / "work"), data_dir=tmp_path / "data", environ={})
+    root = check_root(str(tmp_path / "alias" / "work"), data_dir=tmp_path / "data",
+                      environ=HOME_ENVIRON)
     assert root.path == (tmp_path / "real" / "work").resolve()
 
 
@@ -99,15 +102,14 @@ def test_the_vault_is_refused_both_ways(tmp_path: Path, where: str):
 def test_no_vault_configured_protects_nothing_more(tmp_path: Path):
     (tmp_path / "work").mkdir()
     check_root(str(tmp_path / "work"), data_dir=tmp_path / "data",
-               environ={"HARNESS_VAULT_ROOT": "  "})
+               environ={**HOME_ENVIRON, "HARNESS_VAULT_ROOT": "  "})
 
 
 def test_the_home_folder_itself_is_refused_but_not_inside_it(tmp_path: Path, monkeypatch):
     home = tmp_path / "home"
     (home / "code").mkdir(parents=True)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    assert refused(str(home), tmp_path / "data") == "home"
-    check_root(str(home / "code"), data_dir=tmp_path / "data", environ={})
+    assert refused(str(home), tmp_path / "data", {"HOME": str(home)}) == "home"
+    check_root(str(home / "code"), data_dir=tmp_path / "data", environ={"HOME": str(home)})
 
 
 def test_a_filesystem_root_is_refused(tmp_path: Path):
@@ -155,7 +157,7 @@ def test_a_vault_that_does_not_exist_yet_is_still_protected_by_name(tmp_path: Pa
     monkeypatch.setattr(root_module, "_identity", lambda path: None)
     parent = tmp_path / "projects"
     parent.mkdir()
-    env = {"HARNESS_VAULT_ROOT": str(parent / "vault-later")}
+    env = {**HOME_ENVIRON, "HARNESS_VAULT_ROOT": str(parent / "vault-later")}
     assert _refused(parent, data_dir=tmp_path / "data", environ=env) == "vault"
 
 
@@ -165,7 +167,7 @@ def test_the_name_rule_ignores_case(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(root_module, "_identity", lambda path: None)
     folder = tmp_path / "projects"
     folder.mkdir()
-    env = {"HARNESS_VAULT_ROOT": str(tmp_path / "PROJECTS" / "vault")}
+    env = {**HOME_ENVIRON, "HARNESS_VAULT_ROOT": str(tmp_path / "PROJECTS" / "vault")}
     assert _refused(folder, data_dir=tmp_path / "data", environ=env) == "vault"
 
 
@@ -209,17 +211,17 @@ def test_a_folder_beside_the_second_path_is_still_accepted(tmp_path: Path, monke
     (volume / "real" / "outer" / "data").mkdir(parents=True)
     (volume / "projects" / "work").mkdir(parents=True)
     _mirror(monkeypatch, tmp_path, volume)
-    check_root(str(volume / "projects" / "work"), data_dir=data, environ={})
+    check_root(str(volume / "projects" / "work"), data_dir=data, environ=HOME_ENVIRON)
 
 
 def test_a_folder_containing_the_home_folder_is_refused(tmp_path: Path, monkeypatch):
     home = tmp_path / "users" / "person"
     home.mkdir(parents=True)
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    assert refused(str(tmp_path / "users"), tmp_path / "data") == "home"
+    environ = {"HOME": str(home)}
+    assert refused(str(tmp_path / "users"), tmp_path / "data", environ) == "home"
     # Two layers: the containment rule alone, without the search for a second path.
     monkeypatch.setattr(root_module, "_second_path", lambda candidate, protected: None)
-    assert refused(str(tmp_path / "users"), tmp_path / "data") == "home"
+    assert refused(str(tmp_path / "users"), tmp_path / "data", environ) == "home"
 
 
 def test_a_mount_point_is_refused(tmp_path: Path, monkeypatch):
@@ -281,4 +283,181 @@ def test_the_real_data_volume_is_refused_where_the_machine_has_one(tmp_path: Pat
     data.mkdir()
     if not _data_volume_mirrors(HARNESS_REPO) and not _data_volume_mirrors(data):
         pytest.skip("no second path to the repository or the data dir on this machine")
-    assert refused(raw, data) in ("harness_repo", "data_dir", "home")
+    assert refused(raw, data) in ("harness_repo", "data_dir", "home", "system_folder")
+
+
+# -- windows-parity-5 (G, H, I): the home folder, the system's folders, a bounded search -------
+
+
+def test_an_undeterminable_home_folder_refuses_every_folder(tmp_path: Path, monkeypatch):
+    # Windows without USERPROFILE: `Path.home()` raises. The home rule cannot be checked, so
+    # nothing is accepted, with a closed reason and not a traceback.
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    (tmp_path / "work").mkdir()
+    with pytest.raises(WorkspaceRefused) as caught:
+        check_root(str(tmp_path / "work"), data_dir=tmp_path / "data", environ={})
+    assert caught.value.code == "home_unknown"
+    assert "cannot be determined" in caught.value.detail
+
+
+@pytest.mark.parametrize("names", [("HOME",), ("USERPROFILE",), ("userprofile",),
+                                   ("HOMEDRIVE", "HOMEPATH")])
+def test_the_home_folder_is_read_from_the_environment_given(tmp_path: Path, monkeypatch,
+                                                            names: tuple[str, ...]):
+    # One source: the `environ` handed to `check_root`, never this process's environment.
+    home = tmp_path / "users" / "person"
+    (home / "code").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: elsewhere))
+    if names == ("HOMEDRIVE", "HOMEPATH"):
+        environ = {"HOMEDRIVE": str(tmp_path), "HOMEPATH": "/users/person"}
+    else:
+        environ = {names[0]: str(home)}
+    assert _refused(home, data_dir=tmp_path / "data", environ=environ) == "home"
+    assert _refused(tmp_path / "users", data_dir=tmp_path / "data", environ=environ) == "home"
+    check_root(str(home / "code"), data_dir=tmp_path / "data", environ=environ)
+
+
+def test_every_home_folder_the_environment_names_is_protected(tmp_path: Path):
+    one, other = tmp_path / "one", tmp_path / "other"
+    one.mkdir()
+    other.mkdir()
+    environ = {"HOME": str(one), "USERPROFILE": str(other)}
+    assert _refused(one, data_dir=tmp_path / "data", environ=environ) == "home"
+    assert _refused(other, data_dir=tmp_path / "data", environ=environ) == "home"
+
+
+def test_a_relative_home_variable_is_no_home(tmp_path: Path):
+    (tmp_path / "work").mkdir()
+    environ = {"HOME": "relative/home", "USERPROFILE": " "}
+    assert _refused(tmp_path / "work", data_dir=tmp_path / "data",
+                    environ=environ) == "home_unknown"
+
+
+@pytest.mark.parametrize("name", ["SystemRoot", "SYSTEMROOT", "windir", "ProgramFiles",
+                                  "ProgramFiles(x86)", "ProgramData"])
+def test_a_folder_of_the_operating_system_is_refused(tmp_path: Path, monkeypatch, name: str):
+    # As `C:\Windows` (SystemRoot), simulated with a temporary folder on every platform.
+    drive = tmp_path / "drive"
+    system = drive / "Windows"
+    (system / "Temp").mkdir(parents=True)
+    environ = {**HOME_ENVIRON, name: str(system)}
+    data = tmp_path / "data"
+    assert _refused(system, data_dir=data, environ=environ) == "system_folder"
+    assert _refused(drive, data_dir=data, environ=environ) == "system_folder"
+    # Inside it this rule refuses nothing (as `C:\ProgramData\x` or `/usr/local/src`).
+    check_root(str(system / "Temp"), data_dir=data, environ=environ)
+    # Two layers: the containment rule alone, without the search for a second path.
+    monkeypatch.setattr(root_module, "_second_path", lambda candidate, protected: None)
+    assert _refused(drive, data_dir=data, environ=environ) == "system_folder"
+
+
+def test_a_system_folder_that_does_not_exist_protects_nothing(tmp_path: Path):
+    (tmp_path / "drive").mkdir()
+    environ = {**HOME_ENVIRON, "SystemRoot": str(tmp_path / "drive" / "Windows")}
+    check_root(str(tmp_path / "drive"), data_dir=tmp_path / "data", environ=environ)
+
+
+def test_the_fixed_system_paths_are_refused(tmp_path: Path, monkeypatch):
+    usr = tmp_path / "usr"
+    (usr / "local" / "src").mkdir(parents=True)
+    monkeypatch.setattr(root_module, "SYSTEM_PATHS", (str(usr),))
+    assert refused(str(usr), tmp_path / "data") == "system_folder"
+    check_root(str(usr / "local" / "src"), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+
+
+@pytest.mark.parametrize("raw", ["/usr", "/bin", "/sbin", "/Library", "/private/etc", "/etc"])
+def test_the_real_system_folders_are_refused_where_the_machine_has_them(tmp_path: Path,
+                                                                         raw: str):
+    # Skipped by capability: only where the folder exists as a real folder (not a link).
+    folder = Path(raw)
+    if not folder.is_dir() or folder.is_symlink():
+        pytest.skip(f"no real folder {raw} on this machine")
+    assert refused(raw, tmp_path / "data") == "system_folder"
+
+
+def test_a_folder_reaching_a_system_folder_by_a_second_path_is_refused(tmp_path: Path,
+                                                                         monkeypatch):
+    system = tmp_path / "real" / "Windows"
+    system.mkdir(parents=True)
+    volume = tmp_path / "system" / "volumes" / "data-volume"
+    (volume / "real" / "Windows").mkdir(parents=True)
+    _mirror(monkeypatch, tmp_path, volume)
+    environ = {**HOME_ENVIRON, "SystemRoot": str(system)}
+    assert _refused(volume, data_dir=tmp_path / "data", environ=environ) == "system_folder"
+
+
+def test_a_folder_with_more_entries_than_the_search_lists_is_refused(tmp_path: Path,
+                                                                       monkeypatch):
+    # The search is a protection: what it did not list it cannot vouch for (fail safe).
+    big = tmp_path / "big"
+    for index in range(30):
+        (big / f"d{index:02}").mkdir(parents=True)
+    monkeypatch.setattr(root_module, "MIRROR_SEARCH_ENTRIES", 29)
+    assert refused(str(big), tmp_path / "data") == "too_large_to_check"
+    monkeypatch.setattr(root_module, "MIRROR_SEARCH_ENTRIES", 30)
+    check_root(str(big), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+
+
+def test_entries_deeper_than_the_first_level_count_too(tmp_path: Path, monkeypatch):
+    big = tmp_path / "big"
+    for index in range(5):
+        for inner in range(5):
+            (big / f"d{index}" / f"e{inner}").mkdir(parents=True)
+    monkeypatch.setattr(root_module, "MIRROR_SEARCH_ENTRIES", 29)  # 5 + 25 entries
+    assert refused(str(big), tmp_path / "data") == "too_large_to_check"
+
+
+def test_a_search_that_runs_out_of_time_refuses(tmp_path: Path, monkeypatch):
+    big = tmp_path / "big"
+    for index in range(3):
+        (big / f"d{index}").mkdir(parents=True)
+    ticks = iter(range(0, 10_000, 2))  # two seconds pass at every look at the clock
+    monkeypatch.setattr(root_module, "clock", lambda: float(next(ticks)))
+    monkeypatch.setattr(root_module, "MIRROR_SEARCH_SECONDS", 3.0)
+    assert refused(str(big), tmp_path / "data") == "too_large_to_check"
+    monkeypatch.setattr(root_module, "clock", lambda: 0.0)
+    check_root(str(big), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+
+
+def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path):
+    # 3 000 packages of 3 folders each: 12 000 folders, all within the search's two levels.
+    project = tmp_path / "project"
+    for index in range(3000):
+        package = project / "node_modules" / f"package-{index:04}"
+        for inner in ("lib", "dist", "types"):
+            (package / inner).mkdir(parents=True)
+    (project / "src").mkdir()
+    started = time.monotonic()
+    check_root(str(project), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+    assert time.monotonic() - started < 2.0
+
+
+def test_a_link_inside_the_folder_is_no_second_path(tmp_path: Path):
+    # Review note: `<name>/Code -> <the protected folder's parent>` used to be followed and
+    # refused as a mirror. The tools never follow a link, so it reaches nothing.
+    data = tmp_path / "users" / "person" / "Code" / "data"
+    data.mkdir(parents=True)
+    project = tmp_path / "project"
+    (project / "person").mkdir(parents=True)
+    make_symlink(project / "person" / "Code", tmp_path / "users" / "person" / "Code")
+    check_root(str(project), data_dir=data, environ=HOME_ENVIRON)
+
+
+def test_a_second_path_past_two_thousand_folders_is_still_found(tmp_path: Path, monkeypatch):
+    # The old bound (2 000 folders listed, then silence) accepted this folder: the second path
+    # sits after 2 100 sibling folders. Now it is found, and with a bound it cannot reach the
+    # folder is refused instead of accepted.
+    data = tmp_path / "real" / "outer" / "data"
+    data.mkdir(parents=True)
+    volume = tmp_path / "volume"
+    for index in range(2100):
+        (volume / f"a{index:04}").mkdir(parents=True)
+    (volume / "zz" / "real" / "outer" / "data").mkdir(parents=True)
+    _mirror(monkeypatch, tmp_path, volume / "zz")
+    assert refused(str(volume), data) == "data_dir"
+    monkeypatch.setattr(root_module, "MIRROR_SEARCH_ENTRIES", 1000)
+    assert refused(str(volume), data) == "too_large_to_check"

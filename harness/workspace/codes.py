@@ -1,7 +1,8 @@
 """Every reason a work-folder tool can refuse with (workspace-tools design D1-D4, B1-5).
 
 Stable strings: they are printed, tested and stored in `workspace_events.code`, whose CHECK
-lists exactly `CODES` (tests/unit/test_workspace_audit.py compares the two).
+(migration 014, which rebuilds 011's table) lists exactly `CODES`
+(tests/unit/test_workspace_audit.py compares the two).
 """
 
 from __future__ import annotations
@@ -25,6 +26,11 @@ ROOT_CODES = (
     "filesystem_root",
     "mount_point",
     "workspace_changed",
+    # windows-parity-5 (migration 014): no home folder named, a folder of the operating system,
+    # a folder too large for the search of a second path.
+    "home_unknown",
+    "system_folder",
+    "too_large_to_check",
 )
 # The shape of a relative path, decided on the string alone (D2, phase 1).
 FORM_CODES = (

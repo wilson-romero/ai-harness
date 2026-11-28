@@ -20,7 +20,7 @@ from harness.workspace.root import HARNESS_REPO
 from tests.mcp_support import server_entry, write_config
 from tests.plan_support import plan_reply, rows
 from tests.shell_support import CODE, ScriptedTerminal, make_conversation
-from tests.workspace_support import builder
+from tests.workspace_support import HOME_ENVIRON, builder
 
 QUESTION = "¿qué hace el módulo de demo?"
 READ_APP = {"id": "a", "server": "workspace", "tool": "read", "args": {"path": "src/app.py"}}
@@ -312,7 +312,7 @@ def test_a_refusal_is_sent_without_consent_it_holds_no_file_text(conn, data_dir,
 def test_the_consent_belongs_to_the_folder_not_to_its_name(conn, data_dir, folder, tmp_path):
     from harness.mcp.audit import args_key
     from harness.workspace.root import check_root
-    root = check_root(str(folder.root), data_dir=data_dir, environ={})
+    root = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
     key = args_key(data_dir)
     workspace.record_consent(conn, key, root, "copilot", state="granted",
                              session_id=None, approval_hash="0" * 64)
@@ -322,7 +322,7 @@ def test_the_consent_belongs_to_the_folder_not_to_its_name(conn, data_dir, folde
     folder.root.rename(moved)
     moved.rename(folder.root.parent / "demo-alpha-2")
     folder.root.mkdir()  # another folder with the same name: another identity
-    again = check_root(str(folder.root), data_dir=data_dir, environ={})
+    again = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
     assert not workspace.has_consent(conn, key, again, "copilot")
 
 
@@ -420,7 +420,7 @@ def _view(built, data_dir):
     from harness.mcp.audit import args_key
     from harness.workspace.root import check_root
     from harness.workspace.server import Folder
-    root = check_root(str(built.root), data_dir=data_dir, environ={})
+    root = check_root(str(built.root), data_dir=data_dir, environ=HOME_ENVIRON)
     return workspace.with_workspace(NO_LIST, Folder(root), args_key(data_dir))
 
 
@@ -463,7 +463,7 @@ def test_a_long_listing_is_cut_at_its_bound(tmp_path, data_dir):
     base.mkdir()
     for n in range(300):
         (base / f"{n:03d}-{'x' * 100}.txt").write_text("x\n", encoding="utf-8")
-    root = check_root(str(base), data_dir=data_dir, environ={})
+    root = check_root(str(base), data_dir=data_dir, environ=HOME_ENVIRON)
     answer = run_tool(root, "list", {})
     assert answer.code == "ok" and "[listing cut at 16384 bytes after" in answer.text
     assert len(answer.text.encode("utf-8")) <= 16384 + 200
@@ -489,7 +489,7 @@ def _server_and_args(folder, data_dir, args='{"path": "src/app.py"}'):
     from harness.mcp.policy import parse_arguments
     from harness.workspace.root import check_root
     from harness.workspace.server import Folder, WorkspaceServer
-    root = check_root(str(folder.root), data_dir=data_dir, environ={})
+    root = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
     key = args_key(data_dir)
     return WorkspaceServer(Folder(root), key), key, parse_arguments(args)
 
@@ -634,7 +634,7 @@ def test_a_listing_says_how_many_entries_it_did_not_show(tmp_path, data_dir):
     base.mkdir()
     for n in range(300):
         (base / f"{n:03d}-{'x' * 100}.txt").write_text("x\n", encoding="utf-8")
-    root = check_root(str(base), data_dir=data_dir, environ={})
+    root = check_root(str(base), data_dir=data_dir, environ=HOME_ENVIRON)
     text = run_tool(root, "list", {}).text
     shown = sum(1 for line in text.split("\n") if line.startswith("| "))
     assert f"after {shown} entries; {300 - shown} more not shown; list a subfolder]" in text

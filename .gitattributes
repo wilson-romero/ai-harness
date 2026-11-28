@@ -1,2 +1,5 @@
 # Reference renders are compared byte for byte: never convert their line ends on checkout.
 tests/fixtures/decision-notes/** -text
+# The work-folder fixture tree is read as committed (its newline style is part of what the
+# tests check): never convert its line ends on checkout either.
+tests/fixtures/workspace/** -text

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -12,14 +13,46 @@ from harness.workspace import audit as audit_module
 from harness.workspace.audit import path_hmac, record_call
 from harness.workspace.codes import CODES
 
-MIGRATION = (Path(audit_module.__file__).resolve().parent.parent / "storage" / "migrations"
-             / "011_workspace_events.sql")
+MIGRATIONS = Path(audit_module.__file__).resolve().parent.parent / "storage" / "migrations"
+MIGRATION = MIGRATIONS / "014_workspace_codes.sql"  # the last one to set the CHECK
+
+
+def _listed(path: Path) -> tuple[str, ...]:
+    sql = path.read_text(encoding="utf-8")
+    listed = re.search(r"code IN\s*\((.*?)\)\)", sql, re.S).group(1)
+    return tuple(re.findall(r"'([a-z_]+)'", listed))
 
 
 def test_the_migration_lists_exactly_the_codes():
-    sql = MIGRATION.read_text(encoding="utf-8")
-    listed = re.search(r"code IN\s*\((.*?)\)\)", sql, re.S).group(1)
-    assert tuple(re.findall(r"'([a-z_]+)'", listed)) == CODES
+    assert _listed(MIGRATION) == CODES
+    # 014 only adds to 011's list (windows-parity-5): no stored code becomes invalid.
+    first = _listed(MIGRATIONS / "011_workspace_events.sql")
+    assert set(first) < set(CODES)
+
+
+def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
+    from harness.storage.database import connect, migrate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14))
+
+    def call(code: str) -> str:
+        return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
+                           code=code, relative="a", result_bytes=None, duration_ms=1,
+                           root_refused=True)
+
+    kept = call("home")
+    with pytest.raises(sqlite3.IntegrityError):
+        call("home_unknown")
+    assert migrate(conn) == [14]
+    rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
+    assert [tuple(row) for row in rows] == [(kept, "home")]
+    for code in ("home_unknown", "system_folder", "too_large_to_check"):
+        call(code)
+    assert conn.execute("SELECT COUNT(*) FROM workspace_events").fetchone()[0] == 4
+    conn.close()
 
 
 def _rows(conn):
@@ -90,7 +123,8 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13), [11, 13]), ((11,), [11])])
+@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14), [11, 13, 14]),
+                                               ((11, 14), [11, 14])])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with

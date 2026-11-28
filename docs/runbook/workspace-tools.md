@@ -28,7 +28,10 @@ Se rechazan, con su motivo:
 - un fichero (`not_a_directory`);
 - un enlace o una unión (`link`);
 - el repo del harness, el directorio de datos o el vault: siendo ellos, estando dentro o conteniéndolos, también por un segundo camino a las mismas carpetas, como `/System/Volumes/Data` en macOS (`harness_repo`, `data_dir`, `vault`);
-- la carpeta personal misma o una que la contiene (`home`);
+- la carpeta personal misma o una que la contiene (`home`), leída del entorno: `HOME`, `USERPROFILE` o `HOMEDRIVE` + `HOMEPATH`;
+- cualquier carpeta si el entorno no nombra ninguna carpeta personal: sin ella la regla anterior no se puede comprobar (`home_unknown`);
+- una carpeta del sistema operativo o una que la contiene: `C:\Windows` y las demás que nombran `SystemRoot`, `windir`, `ProgramFiles`, `ProgramFiles(x86)` y `ProgramData`, o `/usr`, `/etc`, `/System`, `/Library`… (`system_folder`). Una carpeta de dentro, como `/usr/local/src`, sí se acepta;
+- una carpeta demasiado grande para buscar en ella un segundo camino a las protegidas: más de 100 000 entradas en sus dos primeros niveles o más de 5 s buscando (`too_large_to_check`). Se elige la carpeta del proyecto;
 - la raíz del sistema (`filesystem_root`);
 - un punto de montaje: el disco o volumen mismo, no una carpeta de dentro (`mount_point`).
 

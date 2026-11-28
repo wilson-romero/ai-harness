@@ -58,6 +58,21 @@ Una carpeta SHALL rechazarse, con un motivo estable y antes de guardar nada, si:
 - **WHEN** la ruta elegida es un enlace simbólico a una carpeta válida
 - **THEN** se rechaza con `link`
 
+### Requirement: Las carpetas del sistema y una protección que no se puede comprobar
+Una carpeta que es o contiene una carpeta del sistema operativo que existe SHALL rechazarse con `system_folder`. La carpeta personal SHALL leerse del entorno que recibe la comprobación; si no nombra ninguna, toda carpeta SHALL rechazarse con `home_unknown`. La búsqueda de un segundo camino SHALL estar acotada en entradas y en tiempo, y al alcanzar su tope SHALL rechazar la carpeta con `too_large_to_check`, nunca aceptarla.
+
+#### Scenario: Sin carpeta personal en el entorno
+- **WHEN** el entorno no tiene `HOME`, `USERPROFILE` ni `HOMEDRIVE` + `HOMEPATH`
+- **THEN** cualquier carpeta se rechaza con `home_unknown` y una línea `error: refused: home_unknown: …`, sin traza
+
+#### Scenario: Una carpeta del sistema operativo
+- **WHEN** la persona elige `C:\Windows` (lo que nombra `SystemRoot`), `/usr` o una carpeta que contiene una de ellas
+- **THEN** se rechaza con `system_folder`, y una carpeta de dentro, como `/usr/local/src`, no se rechaza por esta regla
+
+#### Scenario: Una carpeta demasiado grande para comprobarla
+- **WHEN** la búsqueda de un segundo camino pasa su tope de entradas o de tiempo
+- **THEN** la carpeta se rechaza con `too_large_to_check`, y un proyecto con un `node_modules` de 3 000 paquetes se acepta en menos de 2 s
+
 ### Requirement: Forma de las rutas
 Toda ruta que recibe una herramienta SHALL ser relativa a la carpeta, con `/` como separador. SHALL rechazarse sin abrir nada, con la misma respuesta en cualquier plataforma, si es absoluta en cualquier sistema, si contiene `\`, `:`, NUL, `<>"|?*`, un componente vacío, `.` o `..`, si un componente acaba en punto o espacio o es un nombre reservado de Windows, si no está en NFC o tiene un carácter invisible, o si pasa de 1 024 caracteres o de 255 bytes por componente.
 
