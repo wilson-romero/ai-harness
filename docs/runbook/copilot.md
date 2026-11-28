@@ -231,6 +231,14 @@ uv run python scripts/copilot_probe.py speed --rounds 1 --questions 2 --skip-hea
 
 Qué guarda (`probe-speed-<fecha>.json`): duraciones por fase, camino, fin, recuentos y hashes; nunca texto, URL ni nombres. El resumen imprime la tabla por fases (mediana de las preguntas 2..N) de `off`, `on` y `headless`, `sends: X used of Y planned`, `early endings in the questions: N`, cuántos envíos cambiaron en la lectura de 5 s, y `headless: usable`, `headless: not usable (…)` o `headless: skipped`, con `n/a` en la tabla si no hay tiempo. En `ui.json` escribe solo lo confirmado (`to ui.json: fast_end, tab_reuse`) y quita lo que no. Un `measure` posterior conserva las dos entradas si los localizadores no cambiaron.
 
+**Por qué un envío de las reglas no se asentó (`speed --only`, 2026-11-28).** Cada envío de las reglas imprime una línea `end send N (prompt P, modo): <fin> at T s` con el marcador (en el turno leído, en otro turno nuevo, con otros guiones), los turnos de asistente antes y después y qué turno leería el proveedor. El fin es `settled` (como siempre), `decoration` (el texto hasta el marcador lleva 20 s sin cambiar y solo cambia lo de después), `quiet` (el turno leído no tiene el marcador y en 30 s no cambió ni creció nada ni hay nada ocupado) o `deadline` (300 s). Si no fue `settled` o alguna regla no se cumplió, debajo salen cuándo cambió por última vez el texto del turno, su parte hasta el marcador y la lectura del proveedor, dónde fue el último cambio (antes o después del marcador, cuántos caracteres por segundo, y la ruta de etiquetas y roles del elemento, nunca su texto), el estado final de cada señal y cuándo cambió, y por qué no se cumplió cada regla. Para repetir solo los envíos que fallaron, sin variantes y sin tocar `ui.json`:
+
+```sh
+uv run python scripts/copilot_probe.py speed --only 5,6   # 2 envíos: los prompts fijos 5 y 6, en un chat nuevo, en auto
+```
+
+`--only` admite números del 1 al 6 de la lista fija (nunca un texto), una vez cada uno por cada `--rounds` (1 por defecto con `--only`); dice el número de envíos y espera Enter igual que `speed`. Guarda `probe-speed-only-<fecha>.json`, que ningún paso lee como medida.
+
 Variables (todas `on`/`off`):
 
 | Variable | Por defecto | Qué hace |

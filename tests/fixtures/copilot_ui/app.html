@@ -40,6 +40,16 @@
     live=1              the page follows the server every 300 ms: turns added elsewhere are
                         shown, a conversation deleted elsewhere empties the chat and goes to
                         the new-chat address, and a session that ended shows a sign-in banner
+  Why an end-signal send never settles (copilot-turn-speed, tasks section 11):
+    tick_ms=N           once the reply ended, a counter after it (after the copy control)
+                        changes every N ms, forever: ZZ-TICK-<n>
+    tick_in=control     with tick_ms, the counter is the label of a button (default: a span)
+    status_turn=1       an element that matches the assistant turn (a "searching" card,
+                        ZZ-STATUS-CARD) shows before the reply, which comes in its own turn
+    keep_pairs=N        the thread keeps at most N questions and answers in the page while
+                        replying: older ones are removed, as a virtualized list does
+    nodone=1            the done (copy) control never shows
+    stop_stays=1        the stop control stays visible after the reply ended
   A response-mode selector, only with modes=... (change response-mode). Invented labels: the
   options are "Synthetic automatic", "Synthetic brisk" and "Synthetic pondering" (auto, quick,
   deep). The page posts the mode it is in with each prompt and every mode it switches to.
@@ -118,6 +128,12 @@
   const lateBlockMs = params.has("late_block_ms") ? Number(params.get("late_block_ms")) : null;
   const lateChunks = Number(params.get("late_chunks") || 1);
   const live = params.get("live") === "1";
+  const tickMs = Number(params.get("tick_ms") || 0);
+  const tickIn = params.get("tick_in") || "text";
+  const statusTurn = params.get("status_turn") === "1";
+  const keepPairs = Number(params.get("keep_pairs") || 0);
+  const noDone = params.get("nodone") === "1";
+  const stopStays = params.get("stop_stays") === "1";
   let shownTurns = 0;  // turns of the server's conversation shown here (live=1)
   let replying = false;
   const modesShape = params.get("modes") || "";
@@ -326,6 +342,9 @@
     composer.value = "";
     send.disabled = true;
     addTurn("user", prompt);
+    if (keepPairs) {
+      while (thread.children.length > 2 * keepPairs - 1) thread.firstChild.remove();
+    }
     send.hidden = true;
     if (!noStop) stop.hidden = false;
     const response = await fetch("/api/send", {
@@ -337,6 +356,7 @@
     conversation = data.conversation;
     if (idDelay === null && !idNever) showConversation(data.conversation);
     if (startMs) await sleep(startMs);
+    if (statusTurn) addTurn("assistant synthetic-status", "ZZ-STATUS-CARD searching");
     const turn = addTurn("assistant", "");
     if (staleStop) stop.hidden = true;
     // A screen-reader label, visually hidden, before the reply (as real chat pages have).
@@ -351,7 +371,7 @@
     const step = Math.max(5, Math.ceil(reply.length / steps));
     for (let i = 0; i < reply.length; i += step) {
       if (i >= half && i - step < half) {
-        if (early === "done_control") addDone(turn);
+        if (early === "done_control" && !noDone) addDone(turn);
         if (neverFinish) return;
         if (pauseMs && flickerMs) {
           const before = Math.floor((pauseMs - flickerMs) / 2);
@@ -381,7 +401,7 @@
     }
     if (data.html) { body.textContent = ""; renderRich(turn, data.html); }
     turn.setAttribute("aria-busy", "false");
-    addDone(turn);
+    if (!noDone) addDone(turn);
     if (chips) {
       const bar = document.createElement("div");
       bar.setAttribute("role", "toolbar");
@@ -396,7 +416,16 @@
     }
     if (modeFallback && modeTrigger) setMode(modeFallback);
     if (modeRereadFail && modeTrigger) modeTrigger.after(modeTrigger.cloneNode(true));
-    stop.hidden = true;
+    if (tickMs) {
+      const tick = document.createElement(tickIn === "control" ? "button" : "span");
+      if (tickIn === "control") tick.type = "button";
+      tick.className = "synthetic-tick";
+      let ticks = 0;
+      tick.textContent = "ZZ-TICK-0";
+      turn.appendChild(tick);
+      setInterval(() => { ticks += 1; tick.textContent = "ZZ-TICK-" + ticks; }, tickMs);
+    }
+    if (!stopStays) stop.hidden = true;
     send.hidden = false;
     if (idDelay !== null && !idNever) {
       const id = data.conversation;

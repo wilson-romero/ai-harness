@@ -185,3 +185,14 @@ El paso `speed` SHALL medir en un comando las reglas de fin rápido y las pregun
 #### Scenario: Sin medida previa no envía
 - **WHEN** no hay `ui.json`
 - **THEN** el paso termina con error sin enviar nada
+
+### Requirement: Por qué un envío de las reglas terminó así
+Cada envío de las reglas de `speed` SHALL decir cómo terminó y, si no se asentó o una regla no se cumplió, qué siguió cambiando y en qué estado quedó cada señal, sin texto de la página. Con `--only` SHALL enviar solo los prompts fijos elegidos por número, sin variantes, y SHALL dejar `ui.json` sin cambios.
+
+#### Scenario: Un envío que no se asienta dice por qué
+- **WHEN** tras la respuesta, un texto después del marcador cambia cada 300 ms sin parar
+- **THEN** el envío termina como `decoration` en lugar de esperar su plazo, y su línea dice que el cambio está después del marcador, la ruta de etiquetas del elemento y por qué no se cumplió cada regla, sin texto de la página
+
+#### Scenario: Solo los prompts elegidos
+- **WHEN** el coordinador ejecuta `speed --only 5,6` y pulsa Enter
+- **THEN** la página recibe exactamente los prompts fijos 5 y 6, el anuncio dice 2 envíos y `ui.json` queda igual
