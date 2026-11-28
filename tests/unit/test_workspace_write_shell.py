@@ -121,7 +121,8 @@ def test_a_local_list_cannot_declare_a_lines_argument(tmp_path):
     from tests.mcp_support import server_entry, write_config
     state = tmp_path / "state"
     state.mkdir()
-    entry = server_entry(state)
+    import copy
+    entry = copy.deepcopy(server_entry(state))  # its tools are a shared table: never mutated
     first = next(iter(entry["tools"]))
     entry["tools"][first]["arguments"] = {"text": {"type": "lines", "max_items": 3,
                                                    "max_length": 10}}
