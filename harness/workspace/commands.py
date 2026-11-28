@@ -1,19 +1,24 @@
-"""`workspace check|read|list --root <folder>` (workspace-tools slice B1).
+"""`workspace check|read|list|write|edit --root <folder>` (workspace-tools B1, workspace-write).
 
-The only way to reach the work-folder tools in this slice: no conversation command, no plan
-catalogue, no loop. Like `mcp call`, the file's own text goes to stdout, every line after
-`| `; the harness's lines (summary, refusal, warning) go to stderr and never hold file text.
-Exit codes: 0 done, 1 refused, 2 misuse of the command line.
+Like `mcp call`, the file's own text goes to stdout, every line after `| `; the harness's lines
+(summary, refusal, warning) go to stderr and never hold file text. `write` and `edit` show
+their box (the exact diff) on stderr and ask the typed code on the terminal: without an
+interactive terminal nothing is written. Exit codes: 0 done, 1 refused or not approved,
+2 misuse of the command line.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 import time
+import uuid
 from collections.abc import Mapping
+from pathlib import Path
 
 from harness.config import Settings
 from harness.mcp.audit import args_key
@@ -24,6 +29,7 @@ from harness.workspace.audit import record_call
 from harness.workspace.codes import OK, WorkspaceRefused
 from harness.workspace.render import prefixed
 from harness.workspace.root import check_root
+from harness.workspace.rules import FILE_MAX_BYTES
 from harness.workspace.tools import (
     LIST_DEFAULT_DEPTH,
     LIST_MAX_DEPTH,
@@ -57,6 +63,20 @@ def add_workspace_parser(commands: argparse._SubParsersAction) -> None:
     listing.add_argument("--root", required=True, help="the work folder (an absolute path)")
     listing.add_argument("--depth", type=int, default=LIST_DEFAULT_DEPTH,
                          help=f"levels to list, at most {LIST_MAX_DEPTH}")
+    write = sub.add_parser("write", help="create one NEW file, after you approve its content")
+    write.add_argument("path", help="relative to the work folder; its folder must exist")
+    write.add_argument("--root", required=True, help="the work folder (an absolute path)")
+    write.add_argument("--from", dest="source", required=True,
+                       help="a UTF-8 text file with the new content (LF lines, no tabs)")
+    edit = sub.add_parser("edit", help="replace one exact block of a file, after you approve "
+                                       "its diff")
+    edit.add_argument("path", help="relative to the work folder")
+    edit.add_argument("--root", required=True, help="the work folder (an absolute path)")
+    edit.add_argument("--old", required=True, help="a text file with the lines to replace "
+                                                   "(they must appear exactly once)")
+    edit.add_argument("--new", required=True, help="a text file with the new lines")
+    edit.add_argument("--read-sha256", dest="read_sha256", required=True,
+                      help="at least 12 characters of the sha256 that `workspace read` printed")
 
 
 def _refused(refusal: WorkspaceRefused) -> int:
@@ -72,6 +92,8 @@ def _shown_path(text: str | None) -> str:
 def run_workspace_command(args: argparse.Namespace,
                           environ: Mapping[str, str] | None = None) -> int:
     environ = os.environ if environ is None else environ
+    if args.workspace_command in ("write", "edit"):
+        return run_write_command(args, environ)
     if args.workspace_command == "read" and (
         args.offset < 1 or not 1 <= args.limit <= READ_MAX_LINES
     ):
@@ -153,5 +175,109 @@ def run_workspace_command(args: argparse.Namespace,
             print(f"warning: listing stopped at 500 entries; {more} more not listed",
                   file=sys.stderr)
         return EXIT_OK
+    finally:
+        conn.close()
+
+
+# -- write and edit (workspace-write D10) --------------------------------------------------------
+
+
+READ_SHA_PATTERN = r"[0-9a-fA-F]{12,64}"
+
+
+class _StderrTerminal:
+    """The typed code on the terminal, the box on stderr (stdout never holds the diff)."""
+
+    def is_interactive(self) -> bool:
+        return sys.stdin.isatty() and sys.stderr.isatty()
+
+    def show(self, text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
+    def ask(self, question: str) -> str | None:
+        print(question, end="", file=sys.stderr, flush=True)
+        try:
+            return sys.stdin.readline().rstrip("\n") or None
+        except KeyboardInterrupt:  # Ctrl+C at the prompt: undecided, nothing is written
+            print("", file=sys.stderr)
+            return None
+
+    def identity(self) -> str:
+        import getpass
+        return getpass.getuser()
+
+
+def _lines_of(path: str) -> list[str]:
+    """The lines of a text file the person names (outside the work folder: their own input)."""
+    from harness.workspace.write import view_lines
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        raise _Usage(f"the file {terminal_safe(path)[:200]} cannot be read") from None
+    if len(raw) > FILE_MAX_BYTES:
+        raise _Usage(f"the file {terminal_safe(path)[:200]} is over {FILE_MAX_BYTES} bytes")
+    try:
+        return view_lines(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise _Usage(f"the file {terminal_safe(path)[:200]} is not UTF-8") from None
+
+
+class _Usage(Exception):
+    pass
+
+
+def run_write_command(args: argparse.Namespace, environ: Mapping[str, str],
+                      terminal=None) -> int:
+    from harness.skills.config import load_skill_settings
+    from harness.workspace.audit import WriteCall
+    from harness.workspace.server import folder_hmac
+    from harness.workspace.write import CitedRead, Reads
+    from harness.workspace.write_flow import Asker, outcome_line, run_change
+
+    tool = args.workspace_command
+    try:
+        if tool == "write":
+            arguments = {"path": args.path, "lines": _lines_of(args.source)}
+        else:
+            if not re.fullmatch(READ_SHA_PATTERN, args.read_sha256):
+                raise _Usage("--read-sha256 takes 12 to 64 hexadecimal characters, from what "
+                             "`workspace read` printed")
+            arguments = {"path": args.path, "old_lines": _lines_of(args.old),
+                         "new_lines": _lines_of(args.new)}
+    except _Usage as usage:
+        print(f"error: {usage}; nothing was written", file=sys.stderr)
+        return EXIT_USAGE
+    terminal = terminal if terminal is not None else _StderrTerminal()
+    settings = Settings.from_env(environ)
+    ttl_s = load_skill_settings(environ).approval_ttl_s
+    conn = open_database(settings.data_dir)
+    try:
+        key = args_key(settings.data_dir)
+        digest = hashlib.sha256(json.dumps(arguments, sort_keys=True, ensure_ascii=True)
+                                .encode("ascii")).hexdigest()
+        try:
+            canonical = canonical_json({"path": args.path, "content_sha256": digest})
+        except UnicodeEncodeError:
+            canonical = json.dumps({"path": "?", "content_sha256": digest}).encode("ascii")
+        call = WriteCall(tool, canonical, args.path)
+        try:
+            root = check_root(args.root, data_dir=settings.data_dir, environ=environ)
+        except WorkspaceRefused as refusal:
+            return _refused(refusal)
+        reads: Reads = (CitedRead(args.path, args.read_sha256) if tool == "edit" else Reads())
+        if not terminal.is_interactive():
+            print("warning: no interactive terminal to type the code; the box is shown and "
+                  "nothing is written", file=sys.stderr)
+        asker = Asker(terminal=terminal, show=lambda header, rows: "\n".join(
+            [*header, "-" * 60, *(f"| {row}" for row in rows), "-" * 60]),
+            say=lambda line: print(line, file=sys.stderr), ttl_s=ttl_s)
+        outcome = run_change(tool, arguments, call, conn=conn, key=key,
+                             data_dir=settings.data_dir, root=root,
+                             folder=folder_hmac(key, root), reads=reads,
+                             session=f"cli:{uuid.uuid4()}", source="the command line",
+                             asker=asker)
+        print(outcome_line(f"workspace.{tool} {_shown_path(args.path)}", outcome),
+              file=sys.stderr)
+        return EXIT_OK if outcome.status == "applied" else EXIT_REFUSED
     finally:
         conn.close()
