@@ -1,6 +1,6 @@
-# Runbook: herramientas de la carpeta de trabajo (tramos B1 y B2)
+# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2 y B3)
 
-El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Todavía no hay escrituras. Diseño: `openspec/changes/workspace-tools/design.md`.
+El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Desde B3, `/plan` y `main.py workspace write|edit` crean y editan ficheros con una caja por fichero («Probar escribir y editar»). Diseño: `openspec/changes/workspace-tools/design.md` y `openspec/changes/workspace-write/design.md`.
 
 ## Las órdenes
 
@@ -120,6 +120,52 @@ uv run python scripts/demo_workspace.py --prepare "$d"
 #   /status
 ```
 
+## Probar escribir y editar (tramo B3)
+
+`write` crea un fichero **nuevo**; `edit` cambia un bloque de líneas que aparece **una sola vez** en un fichero que leíste antes. Cada cambio de fichero se ve como su diff exacto en una caja y se aprueba escribiendo el código (o con el botón en la pantalla completa). Nunca desde `/agent`; nunca por regla; no se borra ni se mueve nada.
+
+Con la orden (zsh, carpeta sintética, sin red):
+
+```sh
+w="$(mktemp -d)"
+uv run python -c 'import importlib.util,sys; s=importlib.util.spec_from_file_location("b","tests/fixtures/workspace/build.py"); m=importlib.util.module_from_spec(s); sys.modules["b"]=m; s.loader.exec_module(m); print(m.build(__import__("pathlib").Path(sys.argv[1])/"base").root)' "$w"
+export HARNESS_DATA_DIR="$w/data"
+root="$w/base/demo-alpha"
+printf '# Pendiente\n- probar\n' > "$w/nota.txt"
+uv run python main.py workspace write docs/todo.md --root "$root" --from "$w/nota.txt"
+#   la caja sale por stderr con todo el contenido; escribe el código para escribirlo
+uv run python main.py workspace read src/app.py --root "$root"
+#   copia los 12 primeros caracteres de «sha256 …» de la última línea
+printf '    return f"hello, {name}"\n' > "$w/old.txt"
+printf '    return f"hola, {name}"\n' > "$w/new.txt"
+uv run python main.py workspace edit src/app.py --root "$root" --old "$w/old.txt" --new "$w/new.txt" --read-sha256 <los 12 caracteres>
+uv run python main.py workspace write README.md --root "$root" --from "$w/nota.txt"; echo "código $?"   # exists
+uv run python main.py workspace write ../fuera.txt --root "$root" --from "$w/nota.txt"; echo "código $?" # dot_component
+```
+
+Sin un terminal interactivo (una tubería, un script) la caja se muestra y no se escribe nada (`undecided`). Códigos de salida: 0 escrito, 1 rechazado o no aprobado, 2 orden mal escrita.
+
+En la conversación, con el Mock:
+
+```sh
+d="$(mktemp -d)"
+uv run python scripts/demo_workspace_write.py --prepare "$d"
+# copia y ejecuta la línea `HARNESS_DATA_DIR=… uv run python main.py chat` que imprime, y escribe:
+#   /workspace <la ruta que imprime>
+#   /plan lee el modulo de demo
+#   /plan cambia el saludo          (la caja muestra el diff; escribe el código)
+#   /plan crea una nota
+```
+
+Qué mirar:
+- la cabecera de la caja: fichero, bytes antes y después, líneas `+`/`-`, formato (newline, BOM, modo), de dónde viene (plan y paso, o la orden), el aviso de que se escribe con tu cuenta y sin aislamiento, el hash y `expires:`;
+- `n` y después `reject` rechaza; no contestar o Ctrl+C deja la caja sin decidir; en los dos casos no se escribe nada;
+- un plan con lecturas y escrituras a la vez se rechaza (`mixed_plan`): primero un `/plan` que lea, luego otro que edite;
+- `/agent` nunca ofrece ni ejecuta escrituras;
+- la copia previa de cada cambio queda en `$HARNESS_DATA_DIR/workspace-undo/` (las 20 últimas); `/undo` llegará en el tramo B4.
+
+La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_write.py` y termina en `demo: PASS`.
+
 ## Windows
 
 Es el mismo código, sin ramas por plataforma. En Windows queda **NOT RUN** hasta ejecutarlo en el PC de pruebas (`openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2). Las órdenes, en PowerShell:
@@ -127,6 +173,8 @@ Es el mismo código, sin ramas por plataforma. En Windows queda **NOT RUN** hast
 ```powershell
 uv run pytest tests/unit/test_workspace_paths.py tests/unit/test_workspace_root.py tests/unit/test_workspace_rules.py tests/unit/test_workspace_output.py tests/unit/test_workspace_audit.py tests/security/test_workspace_confinement.py tests/integration/test_workspace_cli.py tests/unit/test_workspace_shell.py -rs
 uv run python scripts/demo_workspace.py
+uv run pytest tests/unit/test_workspace_write.py tests/security/test_workspace_write_confinement.py tests/unit/test_workspace_write_shell.py tests/unit/test_workspace_write_audit.py tests/integration/test_workspace_write_cli.py -rs
+uv run python scripts/demo_workspace_write.py
 ```
 
 Qué hay que mirar allí:
@@ -135,5 +183,8 @@ Qué hay que mirar allí:
 - un `a.txt:x` y un `NUL` reales: se rechazan por la forma antes de tocar el disco;
 - un nombre corto 8.3: `dir /x` lo muestra, y tiene que dar `not_found`;
 - una raíz de más de 240 caracteres.
+
+- (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
+- (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
 
 Los tests de enlaces simbólicos se omiten si la cuenta no puede crearlos.

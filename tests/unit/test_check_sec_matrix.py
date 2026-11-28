@@ -165,7 +165,7 @@ def check(project: Path, text: str, capsys, newline: str = "\n") -> tuple[int, s
 def test_a_valid_matrix_passes(project, capsys):
     code, out = check(project, matrix(), capsys)
     assert code == 0, out
-    assert "sec-matrix: PASS (15 rows, 1 tests)" in out
+    assert "sec-matrix: PASS (16 rows, 1 tests)" in out
 
 
 def test_a_parametrised_test_is_cited_by_its_function(project, capsys):
@@ -451,7 +451,7 @@ def test_a_missing_or_incomplete_pin(project, capsys):
     (project / "docs" / "security" / "sec-states.json").write_text('{"SEC-01": "cubierto"}',
                                                                   encoding="utf-8")
     code, out = check(project, matrix(), capsys)
-    assert code == 1 and "must map exactly SEC-01 to SEC-15" in out
+    assert code == 1 and "must map exactly SEC-01 to SEC-16" in out
 
 
 def test_the_same_test_cited_twice_in_a_row(project, capsys):

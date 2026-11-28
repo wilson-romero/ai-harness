@@ -7,7 +7,7 @@ Usage:
 
 It fails (exit code 1) unless `docs/security/sec-matrix.md`:
 
-- has exactly the sections SEC-01 to SEC-15, in order, each with every field;
+- has exactly the sections SEC-01 to SEC-16, in order, each with every field;
 - gives each one a state from the closed list, at least one test when the state is `cubierto`
   or `parcial`, and a reason when it is `pendiente de merge`, `no cubierto` or `BLOCKED`;
 - gives each row the state pinned for it in `docs/security/sec-states.json`, so that a state
@@ -65,7 +65,7 @@ LINKED_DOCS = (
     Path("docs") / "security" / "known-debt.md",
 )
 
-ROW_IDS = tuple(f"SEC-{n:02d}" for n in range(1, 16))
+ROW_IDS = tuple(f"SEC-{n:02d}" for n in range(1, 17))
 STATES = ("cubierto", "parcial", "pendiente de merge", "no cubierto", "BLOCKED")
 NEEDS_TESTS = ("cubierto", "parcial")
 NEEDS_REASON = ("pendiente de merge", "no cubierto", "BLOCKED")
@@ -164,7 +164,7 @@ def check_rows(rows: list[Row]) -> list[str]:
             problems.append(f"{sec}: row missing")
     for sec in found:
         if sec not in ROW_IDS:
-            problems.append(f"{sec}: not a row of the matrix (SEC-01 to SEC-15 only)")
+            problems.append(f"{sec}: not a row of the matrix (SEC-01 to SEC-16 only)")
     duplicates = sorted({sec for sec in found if found.count(sec) > 1})
     for sec in duplicates:
         problems.append(f"{sec}: row appears more than once")
@@ -203,7 +203,7 @@ def check_pinned_states(rows: list[Row], pin: Path) -> list[str]:
     except ValueError as exc:
         return [f"{STATES_PIN.as_posix()}: not valid JSON: {exc}"]
     if not isinstance(pinned, dict) or sorted(pinned) != list(ROW_IDS):
-        return [f"{STATES_PIN.as_posix()}: must map exactly SEC-01 to SEC-15 to a state"]
+        return [f"{STATES_PIN.as_posix()}: must map exactly SEC-01 to SEC-16 to a state"]
     problems = []
     for row in rows:
         state = row.fields.get("Estado")

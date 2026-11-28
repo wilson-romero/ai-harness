@@ -150,7 +150,7 @@ Lo que **no** garantiza:
 
 ## Carpeta de trabajo (`main.py workspace` y `/workspace`, rama `feature/workspace-tools`, tramos B1 y B2)
 
-El harness lee ficheros de una carpeta que tú eliges: con `--root` en cada orden `main.py workspace` (B1) o con `/workspace <ruta>` en la conversación (B2), que la ofrece a `/plan` y `/agent` como las herramientas `workspace.read` y `workspace.list`. Solo para leer: no hay escrituras. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md).
+El harness lee ficheros de una carpeta que tú eliges: con `--root` en cada orden `main.py workspace` (B1) o con `/workspace <ruta>` en la conversación (B2), que la ofrece a `/plan` y `/agent` como las herramientas `workspace.read` y `workspace.list`. Este apartado es el de las lecturas; las escrituras (tramo B3) tienen el suyo, abajo. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md).
 
 Lo que el harness garantiza:
 
@@ -198,6 +198,29 @@ Lo que **no** garantiza:
 - **Lo ya enviado.** `/workspace send off` evita los envíos siguientes; lo que ya se envió queda en la conversación del proveedor.
 - **Lo que no se acota en el tiempo.** El plazo corta la espera, no la llamada al sistema: una lectura sobre un disco de red que no contesta sigue bloqueada en un hilo hasta que el sistema responde. `main.py workspace` y la elección de la carpeta (`/workspace`, `--root`) no tienen plazo (deuda conocida 16).
 - **Windows.** Ahí no se ha ejecutado (NOT RUN), ni B1 ni B2 ni la revisión de `d0a65d8`. Las uniones, los enlaces duros de NTFS, los nombres cortos y los flujos alternativos se rechazan por regla y se prueban simulados en macOS.
+
+## Escribir y editar en la carpeta de trabajo (`workspace.write` y `workspace.edit`, rama `feature/workspace-write`, tramo B3)
+
+El modelo propone; el harness escribe, y solo después de que apruebes en su caja el diff exacto de **cada fichero**. Desde `/plan` (nunca desde `/agent`) o con `main.py workspace write|edit`. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md) («Probar escribir y editar»).
+
+Lo que el harness garantiza:
+
+- **Solo dos operaciones.** `write` crea un fichero **nuevo** (si el nombre existe, o existe en otra forma de mayúsculas, se rechaza: `exists`, `name_collision`; no crea carpetas: `parent_missing`). `edit` sustituye un bloque de líneas que aparece **exactamente una vez** (`no_match`, `ambiguous_match`). No hay borrado, ni mover, ni renombrar, ni «sustituir todas».
+- **El mismo confinamiento que las lecturas,** con las mismas funciones (no una copia): forma de la ruta, nombres prohibidos (`.env`, claves, `.git/`…), paseo componente a componente sin enlaces, un solo enlace duro, UTF-8 y los topes de tamaño. Además, nada se escribe en un fichero o carpeta oculta (`.github/workflows/…`: `hidden_target`).
+- **Leer antes de editar.** Solo se edita un fichero leído en esta sesión (`not_read`) y que no ha cambiado desde esa lectura, ni en contenido ni en identidad (`changed_since_read`): se guarda su SHA-256, `st_dev` y `st_ino` al leerlo. En la orden `main.py workspace edit` la prueba de lectura es `--read-sha256` con al menos 12 caracteres del hash que imprimió `workspace read`.
+- **Lo mostrado es lo escrito.** La caja muestra el diff unificado exacto (para `write`, todo el contenido), con cada invisible de una línea vieja como `<U+XXXX>`. Una línea nueva que no se podría mostrar tal cual (tabulador, `\r`, controles, U+2028/2029, bidi, no NFC) se rechaza antes de la caja (`invisible_in_content`, `not_nfc_content`). La aprobación se ata a un hash que cubre la sesión, el plan y el paso (o la orden), la carpeta, la ruta, el SHA-256 de antes y de después, el modo, los finales de línea, el BOM y el SHA-256 del diff mostrado. Al escribir se vuelve a leer el fichero, se recalcula el diff y, si no es el mostrado, no se escribe (`changed_since_prepare`).
+- **Sin credenciales.** Un contenido nuevo con una credencial de forma conocida se rechaza (`credential_in_content`); nunca se escribe enmascarado.
+- **Una caja por fichero.** Un plan de escrituras solo tiene escrituras (`mixed_plan`), se pide fichero a fichero en orden y para en el primero que no se escribe. Rechazar, no contestar, Ctrl+C o contestar después de que caduque (`expires:`) no escribe nada. La regla de lecturas por regla (`auto_read`) nunca aprueba una escritura.
+- **`/agent` no escribe.** Su catálogo no tiene herramientas de escritura y un plan de escrituras dentro del bucle se rechaza (`writes_only_in_plan`): dos capas.
+- **Escritura atómica.** Un temporal en la misma carpeta (`O_CREAT|O_EXCL|O_NOFOLLOW`), `fsync`, y justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero. `write` publica con `os.link` (nunca sobrescribe); `edit`, con `os.replace`. Se conservan los finales de línea (LF o CRLF), el BOM, la falta de salto final y los bits de permiso. Después se lee de vuelta; si no coincide con lo aprobado, `uncertain`, que nunca se reintenta solo.
+- **Copia previa.** Antes de publicar, los bytes anteriores se guardan en `HARNESS_DATA_DIR/workspace-undo/<call_id>.json` (carpeta 0700, fichero 0600 donde hay permisos POSIX; se guardan los 20 últimos). Si no se puede guardar, no se escribe. `/undo` es el tramo siguiente (B4).
+- **Qué se guarda en SQLite.** Nada del fichero: `tool_calls` y `workspace_writes` (migración 012) guardan el código, la decisión, el hash aprobado, los tamaños y la ruta como HMAC.
+
+Lo que **no** garantiza:
+
+- **Lo que haga después otra herramienta.** El fichero se escribe con tu cuenta y sin aislamiento: `make`, `npm` o `pytest` pueden ejecutarlo más tarde. La caja lo avisa; el harness no lo impide.
+- **Carreras con otro proceso.** Entre la última comprobación de identidad y la publicación quedan milisegundos en los que un proceso con tu cuenta puede cambiar la carpeta; no hay `openat` portable. No hay cerrojo entre dos harness: un cambio concurrente se detecta por hash, no se impide (deuda conocida 17).
+- **Windows.** NOT RUN. En Windows `os.replace` sobre un fichero abierto por otro programa falla: se informa `target_busy` y no se escribe nada (simulado en macOS).
 
 ## Matriz SEC y deuda conocida
 

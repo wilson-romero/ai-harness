@@ -95,6 +95,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B3 de `w
   - **`mixed_plan`**, motivo nuevo de la lista cerrada: un plan con escrituras no puede tener lecturas.
   - **`approve_and_run`**: un plan con escrituras nunca llega a la regla `auto_read` ni a `execute_plan`. Va a `PlanSetting.run_writes`, que da la conversación; sin él, o con `loop_to` puesto (`/agent`), no se escribe nada (`writes_only_in_plan`).
   - **El catálogo** de `/plan` lista `workspace.write` y `workspace.edit` cuando hay carpeta, con una regla más en las instrucciones; el de `/agent`, no.
+  - **Dos capas en `/agent`** (añadido al implementar): la vista de la política del bucle (`with_workspace(..., writes=False)`) no tiene las herramientas de escritura, así que un plan del bucle que las nombra se rechaza como `tool_not_allowed` antes de `approve_and_run`; y `approve_and_run` las rechaza igualmente con `loop_to` puesto. Cada capa tiene su test y su mutación (`tasks.md` 7.1).
 - **Por qué.** La pasarela sigue sin poder escribir: un error en el lector del plan no basta para escribir, porque solo `run_writes` escribe y solo tras su caja. `/agent` con escrituras necesitaría decidir qué vuelve al modelo y cómo se para el bucle en cada caja; para la primera versión basta con que no escriba.
 - **Alternativas rechazadas.**
   - Que `decide_before_start` permita las escrituras del servidor interno: `mcp call` y `execute_plan` pasan por ella, y bastaría un fallo en otro sitio para escribir sin caja.

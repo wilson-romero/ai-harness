@@ -154,6 +154,17 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado. El atacante de este diseño es el contenido de la carpeta, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2.
 - **Dueño:** Wilson.
 
+## 17. Escribir en la carpeta de trabajo: la ventana antes de publicar, sin cerrojo y Windows sin ejecutar (rama `feature/workspace-write`)
+
+- **Qué:**
+  - **La ventana.** Justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero (y, en una edición, su SHA-256), pero entre esa comprobación y `os.link`/`os.replace` quedan milisegundos en los que otro proceso con la cuenta de la persona puede cambiar la carpeta por un enlace. Lo mismo que en la deuda 16: no hay `openat` portable.
+  - **Sin cerrojo entre procesos.** Dos harness que escriban el mismo fichero se detectan por hash (`changed_since_prepare`), no se excluyen.
+  - **Windows.** NOT RUN: `os.replace` sobre un fichero abierto por otro programa (`target_busy`), `os.link` en NTFS y FAT (en un sistema sin enlaces duros, `write` falla con `write_failed`), los bits de permiso y la copia previa con los permisos heredados.
+  - **El contenido aprobado.** Lo que la persona aprueba puede ser ejecutado después por otra herramienta; el harness no lo examina más allá de credenciales e invisibles.
+- **Riesgo:** un proceso local con la cuenta de la persona podría hacer que el harness publique en otra carpeta durante esos milisegundos; ese proceso podría escribir ahí igualmente sin el harness.
+- **Decisión:** aceptado, como la deuda 16: el atacante del diseño es el contenido de la carpeta y lo que propone el modelo, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-write/tasks.md` 7.5.
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:
