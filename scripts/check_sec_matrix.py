@@ -195,7 +195,7 @@ def check_rows(rows: list[Row]) -> list[str]:
 
 def check_pinned_states(rows: list[Row], pin: Path) -> list[str]:
     """Each row's state must be the one pinned in the data file, and the file must pin
-    exactly the 15 rows."""
+    exactly the 16 rows."""
     if not pin.is_file():
         return [f"state pin not found: {STATES_PIN.as_posix()}"]
     try:
