@@ -89,7 +89,12 @@ class Tui:
         return self.app.screen  # type: ignore[return-value]
 
     async def ready(self, pilot) -> None:
-        await self.until(pilot, self.terminal.waiting_for_line)
+        """The core waits for a line and the screen has handled what it posted before that.
+
+        The core posts the side panel, then waits, then posts `set_ready`: the screen's own
+        `ready` is set only once everything posted before it is handled. The core's flag
+        alone can be up while the panel is still queued (a loaded machine, 2026-11-28)."""
+        await self.until(pilot, lambda: self.terminal.waiting_for_line() and self.app.ready)
 
     async def send(self, pilot, line: str) -> None:
         """Type a line at the conversation input and press Enter, once the core waits."""
