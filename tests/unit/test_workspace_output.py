@@ -15,7 +15,7 @@ from harness.workspace.tools import (
     newline_style,
     read_file,
 )
-from tests.workspace_support import built, root  # noqa: F401 - fixtures
+from tests.workspace_support import built, builder, root  # noqa: F401 - fixtures
 
 
 def test_a_long_file_gives_the_first_200_lines(root):
@@ -39,6 +39,17 @@ def test_an_offset_past_the_end_is_refused(root):
 def test_a_bad_range_is_a_programming_error(root, offset: int, limit: int):
     with pytest.raises(ValueError):
         read_file(root, "long.txt", offset=offset, limit=limit)
+
+
+def test_the_fixture_tree_is_checked_out_byte_exact():
+    # windows-parity-5, F: Git for Windows (`core.autocrlf`) checked the tree out with CRLF and
+    # `src/app.py` read as `crlf`. `.gitattributes` keeps it as committed (`-text`); the CRLF
+    # and BOM files are written by `build.py`, never checked out.
+    tree = builder.TREE
+    files = sorted(path for path in tree.rglob("*") if path.is_file())
+    assert files, tree
+    converted = [str(path.relative_to(tree)) for path in files if b"\r" in path.read_bytes()]
+    assert converted == []
 
 
 def test_newline_and_bom_are_reported(root):

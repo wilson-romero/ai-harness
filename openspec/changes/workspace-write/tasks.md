@@ -49,7 +49,7 @@ Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con l
     6. Copia previa en `HARNESS_DATA_DIR/workspace-undo/<call_id>.json`, privada, las 20 últimas.
     7. Sin tabuladores ni `\r` en lo que se escribe, también desde la CLI (un Makefile no se puede editar en sus líneas con tabulador).
     8. Sin `replace_all`.
-    9. Fila nueva SEC-16 (estado `parcial`: Windows NOT RUN y la ventana de la deuda 17).
+    9. Fila nueva SEC-16 (estado `parcial`: Windows NOT RUN y la ventana de la deuda 18).
     10. Sin cerrojo entre procesos.
 
 ## 7. Verificación, documentación y demo
@@ -75,7 +75,7 @@ Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con l
 - [x] 7.2 Portabilidad: `tests/unit/test_portability.py` pasa (sin `sys.platform` ni `os.name` en `harness/workspace`, todo `os.open` con `O_BINARY`).
   - Recibo: `grep -rn "sys.platform\|os.name" harness/workspace/` vacío; `tests/unit/test_portability.py` en verde (con los tests de escritura, `89 passed`). `write.py` y `undo.py` abren con `getattr(os, "O_BINARY", 0)` y `O_NOFOLLOW` por capacidad.
 - [x] 7.3 Documentación: `SECURITY.md`, fila SEC-16 en `sec-matrix.md` y `sec-states.json`, `scripts/check_sec_matrix.py`, `known-debt.md`, runbook «Probar escribir y editar», plan por cortes y plan por hitos. Oráculo: `check_sec_matrix.py` y `check_public_safety.py` pasan.
-  - Recibo: `sec-matrix: PASS (16 rows, 284 tests)`; `ROW_IDS` hasta SEC-16 y sus dos tests ajustados; deuda conocida 17; runbook «Probar escribir y editar (tramo B3)» y dos casos más para Windows; `SECURITY.md` con su apartado; el Corte 12 y el paso 2.2 dicen «en rama, sin fusionar».
+  - Recibo: `sec-matrix: PASS (16 rows, 284 tests)`; `ROW_IDS` hasta SEC-16 y sus dos tests ajustados; deuda conocida 18; runbook «Probar escribir y editar (tramo B3)» y dos casos más para Windows; `SECURITY.md` con su apartado; el Corte 12 y el paso 2.2 dicen «en rama, sin fusionar».
 - [x] 7.4 Tanda sin Edge sobre el SHA final, `openspec validate --all --strict` y las comprobaciones de `scripts/verify.sh` salvo la batería de Edge. Recibo: las líneas de resultado.
   - Recibo (macOS, 2026-11-28): la primera tanda dio 12 fallos de tests que contaban 15 filas SEC o las migraciones sin la 012 (`tests/unit/test_check_sec_matrix.py`, `tests/unit/test_response_mode.py`), corregidos en `54fc84f`. Sobre `54fc84f`: `caffeinate -i uv run pytest -m "not edge and not copilot" -q -p no:cacheprovider` → `3087 passed, 247 deselected in 463.16s`. Después solo cambian `scripts/demo_hardening.py` (16 filas), un docstring de `scripts/check_sec_matrix.py` y este fichero. Sobre `e29130a`: `sec-matrix: PASS (16 rows, 284 tests)`; `openspec validate --all --strict --no-interactive` → `32 passed, 0 failed`; `public-safety: PASS`; `uv lock --check` sin cambios; demos `demo: PASS` (workspace_write, workspace, code_mode, code_mode_loop, mcp_gateway, interactive_shell, session_core, hardening, skill_engine, project_memory, architecture_skills, mvp_without_ea). No se ejecutó la batería de Edge ni `demo_copilot_provider.py` (Edge).
 - [ ] 7.5 Windows (confirmación opcional, no puerta). Estado: NOT RUN. Órdenes en `docs/runbook/workspace-tools.md` («Windows»).

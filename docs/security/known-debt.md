@@ -145,7 +145,7 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
     Pero no puede cerrar la ventana de las carpetas intermedias: `os.open` no admite `dir_fd` en Windows, así que no hay `openat` portable.
   - **Windows.** En Windows no se ha ejecutado nada de los tramos B1 y B2 (NOT RUN). Las uniones reales, `st_nlink` en NTFS, los nombres cortos 8.3, los flujos alternativos y las rutas largas se rechazan por regla y se prueban simulados en macOS.
   - **El plazo de una llamada (revisión de `d0a65d8`, hallazgo 5).** Una llamada de `/plan` o `/agent` espera como mucho `call_timeout_s` (10 s) y Ctrl+C o el plazo del plan la cortan, pero lo que se acota es la **espera**: un `read` o un `list` sobre un disco de red que no contesta queda bloqueado dentro del sistema en un hilo aparte, que no se puede cancelar, hasta que el sistema responde (después su resultado se descarta). `main.py workspace` y la elección de la carpeta (`--root`, `/workspace`, con su búsqueda de un segundo camino) no tienen plazo: sobre un disco así, se quedan esperando.
-  - **El segundo camino a una carpeta protegida (hallazgo 1).** Se busca hasta dos niveles de subcarpetas y 2 000 carpetas listadas; uno más profundo o más allá no se ve. Los puntos de montaje **dentro** de la carpeta se atraviesan sin aviso. Las rutas de red y de dispositivo de Windows (`\\?\GLOBALROOT\…`, `\\localhost\C$\…`) se rechazan por su forma; que no haya otra en Windows no se ha comprobado (NOT RUN).
+  - **El segundo camino a una carpeta protegida (hallazgo 1).** Se listan tres niveles de carpetas (la elegida, sus subcarpetas y las de estas); un segundo camino más profundo no se ve. Desde `bugfix/windows-parity-5` la búsqueda tiene tope de entradas y de tiempo, y al alcanzarlo **rechaza** la carpeta (`too_large_to_check`); antes paraba a las 2 000 carpetas y aceptaba sin decir nada. Desde `bugfix/workspace-root-bound` el tope es de 1 000 000 de entradas (antes 100 000, que rechazaba un `node_modules` de 1 200 paquetes de 90 entradas; ese se acepta ahora en 0,066 a 0,074 s en macOS, Apple M5) y sigue en 5 s. Una carpeta con más entradas en esos tres niveles se rechaza aunque sea un proyecto legítimo. El tope de tiempo depende de la carga de la máquina: en una máquina muy cargada, una carpeta grande puede rechazarse una vez y aceptarse la siguiente. Los puntos de montaje **dentro** de la carpeta se atraviesan sin aviso. Las rutas de red y de dispositivo de Windows (`\\?\GLOBALROOT\…`, `\\localhost\C$\…`) se rechazan por su forma; que no haya otra en Windows no se ha comprobado (NOT RUN).
   - **Lo que vuelve al proveedor con el consentimiento dado (tramo B2).** Dentro de `/agent`, un fichero hostil de la carpeta puede convencer al modelo de leer otro fichero normal de ella y de mandar su contenido en la vuelta siguiente. Lo acotan el consentimiento por carpeta, las reglas fijas, el tope de 4 KiB por paso y que cada vuelta se muestra antes de salir, pero no se impide.
 - **Riesgo:**
   - un proceso local que ya tiene la cuenta de la persona podría hacer leer al harness un fichero de fuera de la carpeta. Ese proceso podría leerlo igualmente sin el harness;
@@ -154,7 +154,16 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado. El atacante de este diseño es el contenido de la carpeta, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2.
 - **Dueño:** Wilson.
 
-## 17. Escribir en la carpeta de trabajo: la ventana antes de publicar, sin cerrojo y Windows sin ejecutar (rama `feature/workspace-write`)
+## 17. La batería de Edge en Windows: temporales que se acumulan y un coste que se dobló
+
+- **Qué** (medido por Wilson en Windows sobre `develop` = `1f8b275`, 2026-11-28; anotado en `bugfix/windows-parity-5`, sin arreglar):
+  - Edge deja sus propias carpetas temporales (`edge_DO_*`, `msedge_*`, `Importer_*`) en el temporal del sistema y se acumulan entre ejecuciones: 317 carpetas, 0,26 GB;
+  - la batería de Edge tardó en Windows el doble tras `tests/integration/test_copilot_turn_speed.py`: 3 781 s frente a 1 904 s, con un `basetemp` de 7,7 GB frente a 3,7 GB. No se ha medido qué tests se llevan el aumento.
+- **Riesgo:** disco que se llena en el PC de pruebas y una batería de Edge que tarda más de una hora; ninguno toca la seguridad del producto.
+- **Decisión:** pendiente de Wilson. Primero medir (`--durations` y el tamaño de cada carpeta de `basetemp`) antes de cambiar nada.
+- **Dueño:** Wilson.
+
+## 18. Escribir en la carpeta de trabajo: la ventana antes de publicar, sin cerrojo y Windows sin ejecutar (rama `feature/workspace-write`)
 
 - **Qué:**
   - **La ventana.** Justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero (y, en una edición, su SHA-256), pero entre esa comprobación y `os.link`/`os.replace` quedan milisegundos en los que otro proceso con la cuenta de la persona puede cambiar la carpeta por un enlace. Lo mismo que en la deuda 16: no hay `openat` portable.

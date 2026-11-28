@@ -1,7 +1,8 @@
 -- Writes and edits of the work folder (workspace-write design D8). Number 012: the comments of
 -- 011 and 013 kept it for the speed branch, which never used it (no remote branch has a 012 on
 -- 2026-11-28); `migrate` applies every missing version, so it enters a database at 011 or at
--- 013 alike.
+-- 013 alike. Its code list is the work folder's, with the three reasons 014 added
+-- (`home_unknown`, `system_folder`, `too_large_to_check`), and the write codes.
 --
 -- One row per `write` or `edit` call, next to its `tool_calls` row (operation `write`): the
 -- exact code of the outcome, the person's decision on its box, the hash that decision was
@@ -16,15 +17,15 @@ CREATE TABLE workspace_writes (
     code           TEXT NOT NULL CHECK (code IN
                    ('ok', 'device_path', 'not_absolute', 'root_not_found', 'link',
                     'not_a_directory', 'harness_repo', 'data_dir', 'vault', 'code_run_root',
-                    'home', 'filesystem_root', 'mount_point', 'workspace_changed', 'empty_path',
-                    'path_too_long', 'absolute', 'backslash', 'colon', 'forbidden_character',
-                    'invisible_character', 'not_nfc', 'empty_component', 'dot_component',
-                    'component_too_long', 'trailing_dot_or_space', 'reserved_name',
-                    'not_found', 'name_not_exact', 'not_regular', 'hard_link', 'changed',
-                    'outside_root', 'unreadable', 'denied_component', 'denied_name',
-                    'credential_in_file', 'binary', 'too_large', 'offset_out_of_range',
-                    'timeout', 'interrupted', 'hidden_target', 'exists', 'name_collision',
-                    'parent_missing', 'no_match', 'ambiguous_match', 'no_change',
+                    'home', 'filesystem_root', 'mount_point', 'workspace_changed', 'home_unknown',
+                    'system_folder', 'too_large_to_check', 'empty_path', 'path_too_long',
+                    'absolute', 'backslash', 'colon', 'forbidden_character', 'invisible_character',
+                    'not_nfc', 'empty_component', 'dot_component', 'component_too_long',
+                    'trailing_dot_or_space', 'reserved_name', 'not_found', 'name_not_exact',
+                    'not_regular', 'hard_link', 'changed', 'outside_root', 'unreadable',
+                    'denied_component', 'denied_name', 'credential_in_file', 'binary', 'too_large',
+                    'offset_out_of_range', 'timeout', 'interrupted', 'hidden_target', 'exists',
+                    'name_collision', 'parent_missing', 'no_match', 'ambiguous_match', 'no_change',
                     'mixed_newlines', 'read_only', 'not_read', 'changed_since_read',
                     'changed_since_prepare', 'invisible_in_content', 'not_nfc_content',
                     'credential_in_content', 'diff_too_large', 'target_busy', 'write_failed',

@@ -11,7 +11,9 @@ import pytest
 
 from harness.cli import main
 from harness.storage.database import DATABASE_NAME
+from harness.workspace import root as root_module
 from harness.workspace.root import HARNESS_REPO
+from tests.mcp_support import conversation_environ
 from tests.workspace_support import built, builder  # noqa: F401 - fixtures
 
 
@@ -91,6 +93,25 @@ def test_check_accepts_and_refuses(built, env, capsys):
     assert status == 1 and err.startswith("error: refused: not_absolute")
 
 
+@pytest.mark.parametrize("command", ["check", "read"])
+def test_an_undeterminable_home_folder_is_a_refusal_not_a_traceback(built, env, capsys,
+                                                                    monkeypatch, command):
+    # Measured on Windows (windows-parity-5, G): without USERPROFILE `Path.home()` raised
+    # `RuntimeError: Could not determine home directory.` out of `check_root`.
+    def no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setattr(root_module, "account_home", lambda: "")  # as on Windows: no `pwd`
+    args =["src/util.py"] if command == "read" else []
+    status, out, err = run(capsys, command, *args, "--root", str(built.root))
+    assert status == 1 and out == ""
+    assert err.startswith("error: refused: home_unknown: the home folder cannot be determined")
+    assert "Traceback" not in err
+
+
 def test_list_prints_entries_and_marks(built, env, capsys):
     status, out, err = run(capsys, "list", "--root", str(built.root))
     assert status == 0
@@ -136,8 +157,10 @@ def test_the_command_runs_as_a_separate_process(built, tmp_path: Path):
     result = subprocess.run(
         [sys.executable, "main.py", "workspace", "read", "src/util.py", "--root", str(built.root)],
         cwd=HARNESS_REPO, capture_output=True, text=True, encoding="utf-8", timeout=60,
-        env={"HARNESS_DATA_DIR": str(tmp_path / "data"), "PYTHONUTF8": "1",
-             "PATH": "", "SYSTEMROOT": __import__("os").environ.get("SYSTEMROOT", "")},
+        # The base environment of this process (HOME or USERPROFILE among it), without any
+        # harness setting: on Windows a child without USERPROFILE has no home folder.
+        env=conversation_environ({"HARNESS_DATA_DIR": str(tmp_path / "data"),
+                                  "PYTHONUTF8": "1"}),
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["|      1  def add(a: int, b: int) -> int:",
