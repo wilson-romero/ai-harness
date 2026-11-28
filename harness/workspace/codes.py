@@ -70,12 +70,40 @@ CODES = tuple(dict.fromkeys((OK, *ROOT_CODES, *FORM_CODES, *WALK_CODES, *RULE_CO
 # call (`argument_invalid`), not as a failed one.
 STRING_CODES = frozenset(FORM_CODES) | {"denied_component", "denied_name"}
 
+# What only a write or an edit can end with (workspace-write D2-D8). Kept apart from CODES:
+# `workspace_events` (011) lists exactly CODES; a write's code goes to `workspace_writes` (012),
+# whose CHECK lists exactly WRITE_RESULT_CODES (tests/unit/test_workspace_write_audit.py).
+WRITE_CODES = (
+    "hidden_target",
+    "exists",
+    "name_collision",
+    "parent_missing",
+    "no_match",
+    "ambiguous_match",
+    "no_change",
+    "mixed_newlines",
+    "read_only",
+    "not_read",
+    "changed_since_read",
+    "changed_since_prepare",
+    "invisible_in_content",
+    "not_nfc_content",
+    "credential_in_content",
+    "diff_too_large",
+    "target_busy",
+    "write_failed",
+    "list_changed",
+    "uncertain",  # never a refusal: the outcome of a write that cannot be confirmed
+    "auto_run_target",  # review of 1adfc1f, finding 7: .pth, sitecustomize, site-packages
+)
+WRITE_RESULT_CODES = tuple(dict.fromkeys((*CODES, *WRITE_CODES)))
+
 
 class WorkspaceRefused(HarnessError):
     """A controlled refusal. `detail` is written by the harness and never holds file text."""
 
     def __init__(self, code: str, detail: str = "") -> None:
-        assert code in CODES and code != OK, code
+        assert code in WRITE_RESULT_CODES and code not in (OK, "uncertain"), code
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail

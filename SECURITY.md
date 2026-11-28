@@ -150,7 +150,7 @@ Lo que **no** garantiza:
 
 ## Carpeta de trabajo (`main.py workspace` y `/workspace`, rama `feature/workspace-tools`, tramos B1 y B2)
 
-El harness lee ficheros de una carpeta que tú eliges: con `--root` en cada orden `main.py workspace` (B1) o con `/workspace <ruta>` en la conversación (B2), que la ofrece a `/plan` y `/agent` como las herramientas `workspace.read` y `workspace.list`. Solo para leer: no hay escrituras. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md).
+El harness lee ficheros de una carpeta que tú eliges: con `--root` en cada orden `main.py workspace` (B1) o con `/workspace <ruta>` en la conversación (B2), que la ofrece a `/plan` y `/agent` como las herramientas `workspace.read` y `workspace.list`. Este apartado es el de las lecturas; las escrituras (tramo B3) tienen el suyo, abajo. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md).
 
 Lo que el harness garantiza:
 
@@ -200,6 +200,29 @@ Lo que **no** garantiza:
 - **Lo ya enviado.** `/workspace send off` evita los envíos siguientes; lo que ya se envió queda en la conversación del proveedor.
 - **Lo que no se acota en el tiempo.** El plazo corta la espera, no la llamada al sistema: una lectura sobre un disco de red que no contesta sigue bloqueada en un hilo hasta que el sistema responde. `main.py workspace` y la elección de la carpeta (`/workspace`, `--root`) no tienen plazo (deuda conocida 16).
 - **Windows.** Ahí no se ha ejecutado (NOT RUN), ni B1 ni B2 ni la revisión de `d0a65d8`. Las uniones, los enlaces duros de NTFS, los nombres cortos y los flujos alternativos se rechazan por regla y se prueban simulados en macOS.
+
+## Escribir y editar en la carpeta de trabajo (`workspace.write` y `workspace.edit`, rama `feature/workspace-write`, tramo B3)
+
+El modelo propone; el harness escribe, y solo después de que apruebes en su caja el diff exacto de **cada fichero**. Desde `/plan` (nunca desde `/agent`) o con `main.py workspace write|edit`. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md) («Probar escribir y editar»).
+
+Lo que el harness garantiza:
+
+- **Solo dos operaciones.** `write` crea un fichero **nuevo** (si el nombre existe, o existe en otra forma de mayúsculas, se rechaza: `exists`, `name_collision`; no crea carpetas: `parent_missing`). `edit` sustituye un bloque de **líneas completas** que aparece **exactamente una vez**, contando bloques que se solapan (`no_match`, `ambiguous_match`); nunca una parte de una línea. No hay borrado, ni mover, ni renombrar, ni «sustituir todas».
+- **El mismo confinamiento que las lecturas,** con las mismas funciones (no una copia): forma de la ruta, nombres prohibidos (`.env`, claves, `.git/`…), paseo componente a componente sin enlaces, un solo enlace duro, UTF-8 y los topes de tamaño. Además, nada se escribe en un fichero o carpeta oculta (`.github/workflows/…`: `hidden_target`) ni donde Python lo ejecuta por sí solo al arrancar: `*.pth`, `sitecustomize.py`, `usercustomize.py` y cualquier cosa bajo `site-packages/` o `dist-packages/` (`auto_run_target`).
+- **Leer antes de editar.** Solo se edita un fichero leído en esta sesión (`not_read`) y que no ha cambiado desde esa lectura, ni en contenido ni en identidad (`changed_since_read`): se guarda su SHA-256, `st_dev` y `st_ino` al leerlo. En la orden `main.py workspace edit` se pide `--read-sha256` con al menos 12 caracteres del hash que imprimió `workspace read`: es un **bloqueo optimista** (el fichero no cambió desde ese hash), no una prueba de que alguien lo leyera.
+- **Lo mostrado es lo escrito.** La caja muestra el diff unificado exacto (para `write`, todo el contenido), como lo escribe git: una línea sin salto final va seguida de `\ No newline at end of file`, la cabecera dice el salto final de antes y de después, y un diff vacío no abre caja (`no_change`). Solo las dos primeras líneas y las `@@` de cada bloque son cabecera: toda línea del cuerpo, empiece por lo que empiece (`-- comentario`, `+++ b/…`), se cuenta y pasa por `<U+XXXX>`. Una línea nueva que no se podría mostrar tal cual (tabulador, `\r`, controles, U+2028/2029, bidi, no NFC) se rechaza antes de la caja (`invisible_in_content`, `not_nfc_content`). La aprobación se ata a un hash que cubre la sesión, el plan y el paso (o la orden), la carpeta, la ruta, el SHA-256 de antes y de después, el modo, los finales de línea, el BOM y el SHA-256 del diff mostrado. Al escribir se vuelve a leer el fichero, se recalcula el diff y, si no es el mostrado, no se escribe (`changed_since_prepare`).
+- **Sin credenciales.** Un contenido nuevo con una credencial de forma conocida se rechaza (`credential_in_content`); nunca se escribe enmascarado.
+- **Una caja por fichero.** Un plan de escrituras solo tiene escrituras (`mixed_plan`), se pide fichero a fichero en orden y para en el primero que no se escribe. Rechazar, no contestar, Ctrl+C o contestar después de que caduque (`expires:`) no escribe nada. La regla de lecturas por regla (`auto_read`) nunca aprueba una escritura.
+- **`/agent` no escribe.** Su catálogo no tiene herramientas de escritura y un plan de escrituras dentro del bucle se rechaza (`writes_only_in_plan`): dos capas.
+- **Escritura atómica.** Un temporal en la misma carpeta (`O_CREAT|O_EXCL|O_NOFOLLOW`), `fsync`, y justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero. `write` publica con `os.link` (nunca sobrescribe); `edit`, con `os.replace`. Se conservan los finales de línea (LF o CRLF), el BOM, la falta de salto final y los bits de permiso `rwx`; los bits setuid, setgid y sticky no se conservan. Un temporal que dejó un proceso matado (`.<nombre>.ai-harness-<16 hex>.tmp`, de más de 60 s) se borra en la siguiente escritura de ese fichero. Un error que el harness no prevé deja la escritura `write_failed` (o `uncertain` si ya estaba publicando) y la conversación sigue. Después se lee de vuelta; si no coincide con lo aprobado, `uncertain`, que nunca se reintenta solo.
+- **Copia previa.** Antes de publicar, los bytes anteriores se guardan en `HARNESS_DATA_DIR/workspace-undo/<call_id>.json` (carpeta 0700, fichero 0600 donde hay permisos POSIX; se guardan los 20 últimos). Si no se puede guardar, no se escribe. La copia se guarda también cuando la publicación se rechaza después (`changed_since_prepare`, `target_busy`): el `/undo` del tramo B4 tiene que mirar el estado de la fila (`applied`) antes de usarla.
+- **Qué se guarda en SQLite.** Nada del fichero: `tool_calls` y `workspace_writes` (migración 012) guardan el código, la decisión, el hash aprobado, los tamaños y la ruta como HMAC.
+
+Lo que **no** garantiza:
+
+- **Lo que haga después otra herramienta.** El fichero se escribe con tu cuenta y sin aislamiento: `make`, `npm`, `pytest` o el Python de un entorno virtual no oculto (`venv/`, `env/`) pueden ejecutarlo más tarde. La caja lo avisa; el harness solo impide los ficheros que Python ejecuta por sí solo (arriba).
+- **Carreras con otro proceso.** Entre la última comprobación de identidad y la publicación quedan milisegundos en los que un proceso con tu cuenta puede cambiar la carpeta; no hay `openat` portable. No hay cerrojo entre dos harness: un cambio concurrente se detecta por hash, no se impide (deuda conocida 18).
+- **Windows.** NOT RUN. En Windows `os.replace` sobre un fichero abierto por otro programa falla: se informa `target_busy` y no se escribe nada (simulado en macOS).
 
 ## Matriz SEC y deuda conocida
 

@@ -36,6 +36,7 @@ from harness.mcp.config import (
     BooleanArgument,
     EnumArgument,
     IntegerArgument,
+    LinesArgument,
     LoadedConfig,
     StringArgument,
     ToolEntry,
@@ -184,6 +185,10 @@ def _valid(spec: Any, value: Any) -> bool:
         return type(value) is bool
     if isinstance(spec, EnumArgument):
         return isinstance(value, str) and value in spec.values
+    if isinstance(spec, LinesArgument):
+        return (isinstance(value, list) and spec.min_items <= len(value) <= spec.max_items
+                and all(isinstance(line, str) and len(line) <= spec.max_length
+                        for line in value))
     return False
 
 

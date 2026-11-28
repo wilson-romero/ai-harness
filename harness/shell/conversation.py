@@ -107,6 +107,7 @@ from harness.storage.database import transaction
 from harness.storage.locks import SessionLock
 from harness.workspace import session as workspace
 from harness.workspace.audit import SERVER as WORKSPACE_SERVER
+from harness.workspace import write_flow
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder, folder_hmac
@@ -137,6 +138,9 @@ FILE_NOTICE = (
 # workspace-tools B2-10: where the work folder set now came from.
 LAUNCH_FOLDER = "the folder chat started in"
 COMMAND_FOLDER = "/workspace PATH"
+# workspace-write D6, on the line that sets a work folder: writes never go without a box.
+WRITES_SAID = ("/plan can propose workspace.write and workspace.edit, each file in its own "
+               "box for your approval")
 FILE_OPEN = "<<<FICHERO {nonce}"
 FILE_CLOSE = "FICHERO {nonce}>>>"
 
@@ -1012,6 +1016,7 @@ class Conversation:
             ttl_s=self._deps.skills().approval_ttl_s, auto_read=auto_read,
             bounded_only=(IN_THIS_SESSION if holds_results(self._deps.conn, self._session_id)
                           else None),
+            run_writes=self._run_writes(),
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True
@@ -1044,7 +1049,7 @@ class Conversation:
                 f"/agent sends what the reads return back to the provider, and "
                 f"{PROVIDERS_ENV} does not name {provider.name}; nothing was sent. Set "
                 f"{PROVIDERS_ENV}={provider.name} to allow it, or ask with /plan")
-        load = self._plan_config()
+        load = self._plan_config(writes=False)
         auto_read = auto_read_setting(environ) and not box
         build_catalogue(load())
         context = self._context_for_question(question)
@@ -1076,15 +1081,33 @@ class Conversation:
 
     # -- /workspace (workspace-tools B2) ------------------------------------------------------
 
-    def _plan_config(self) -> Callable[[], LoadedConfig]:
+    def _plan_config(self, *, writes: bool = True) -> Callable[[], LoadedConfig]:
         """The policy view of `/plan` and `/agent`: the local list, plus the work folder's
-        internal server while one is set (D6). Read again each time, like the list."""
+        internal server while one is set (D6). Read again each time, like the list.
+        `writes=False` for `/agent`: its view has no write tool (workspace-write D6)."""
         load = self._mcp_config()
         folder = self._workspace
         if folder is None:
             return load
         key = args_key(self._deps.data_dir)
-        return lambda: workspace.with_workspace(load(), folder, key)
+        return lambda: workspace.with_workspace(load(), folder, key, writes=writes)
+
+    def _run_writes(self):
+        """workspace-write D6: the writer of `/plan`'s plans of writes, bound to this session's
+        work folder (its read record included); None without a folder. `/agent` never gets
+        it (and `approve_and_run` refuses a plan of writes inside a loop all the same)."""
+        folder = self._workspace
+        if folder is None:
+            return None
+        key = args_key(self._deps.data_dir)
+        hashed = folder_hmac(key, folder.root)
+
+        async def run(plan, request, request_id, config, conn, view, terminal, setting):
+            return write_flow.run_write_plan(plan, request, request_id, config, conn, view,
+                                             terminal, setting, folder_state=folder, key=key,
+                                             folder=hashed)
+
+        return run
 
     def _withhold(self, provider: str) -> Callable[[object], str | None]:
         """B2-12: results holding text of the work folder go to a provider outside the
@@ -1130,21 +1153,23 @@ class Conversation:
 
     def _reach(self) -> str:
         """What the line that sets a work folder says the model may do with it, in plain
-        words (owner decisions of 2026-11-28: no jargon, and B2-12)."""
+        words (owner decisions of 2026-11-28: no jargon, and B2-12): reads and sends without
+        asking, writes only from /plan with a box per file (workspace-write D6)."""
         provider = self._deps.provider
         name = terminal_safe(provider.name)
+        writes = WRITES_SAID
         if provider.synthetic_content:
             return (f"the model may read files here and /agent sends what it reads to {name} "
                     f"without asking ({name} is synthetic: nothing leaves this machine); "
-                    "/workspace off removes it")
+                    f"{writes}; /workspace off removes it")
         assert self._workspace is not None
         if self._sending(self._workspace.root, provider.name):
             return (f"the model may read files here and /agent sends what it reads to {name} "
-                    "without asking; /workspace send off stops sending; /workspace off "
-                    "removes it")
+                    f"without asking; {writes}; /workspace send off stops sending; "
+                    "/workspace off removes it")
         return ("the model may read files here without asking; /agent sends nothing of it to "
                 f"{name} (send is off for this run; /workspace send on turns it back on); "
-                "/workspace off removes it")
+                f"{writes}; /workspace off removes it")
 
     def _audit_workspace(self, outcome: str, root: Root | None, *, launch: bool = False) -> None:
         detail = (f"folder={folder_hmac(args_key(self._deps.data_dir), root)[:16]}"

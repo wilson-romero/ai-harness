@@ -31,6 +31,8 @@ from tests.unit.test_workspace_shell import (
 )
 
 LAUNCH = "the folder chat started in"
+WRITES = ("/plan can propose workspace.write and workspace.edit, each file in its own box for "
+          "your approval")
 
 
 def _start(conn, data_dir, launch, lines=(), *, provider=None, approvals=(), environ=None):
@@ -57,7 +59,7 @@ def test_chat_started_in_an_accepted_folder_takes_it_and_says_so(conn, data_dir,
     assert conversation._workspace is not None and conversation._workspace.root.path == root
     assert f"workspace: {root} ({LAUNCH}); the model may read files here and /agent sends " \
            "what it reads to mock without asking (mock is synthetic: nothing leaves this " \
-           "machine); /workspace off removes it" in text
+           f"machine); {WRITES}; /workspace off removes it" in text
     assert f"workspace: {root} (from {LAUNCH}); send: not needed" in text  # /workspace
     assert f"workspace: {root}, send: not needed" in text  # /status
     assert conversation._panel().workspace == str(root)
@@ -248,8 +250,8 @@ def test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads(conn, dat
     text, _, _ = _start(conn, data_dir, folder.root, [f"/agent {QUESTION}"],
                         provider=provider, environ=ON)
     assert f"workspace: {folder.root.resolve()} ({LAUNCH}); the model may read files here and " \
-           "/agent sends what it reads to mock without asking; /workspace send off stops " \
-           "sending; /workspace off removes it" in text
+           f"/agent sends what it reads to mock without asking; {WRITES}; /workspace send " \
+           "off stops sending; /workspace off removes it" in text
     assert "Send consent requested" not in text and "Send approval requested" not in text
     assert len(provider.prompts) == 2 and "def greet(name: str) -> str:" in provider.prompts[1]
 
@@ -260,7 +262,7 @@ def test_after_send_off_the_launch_line_of_a_new_session_says_it_is_off(conn, da
                         provider=provider, environ=ON)
     assert f"workspace: {folder.root.resolve()} ({LAUNCH}); the model may read files here " \
            "without asking; /agent sends nothing of it to mock (send is off for this run; " \
-           "/workspace send on turns it back on); /workspace off removes it" in text
+           f"/workspace send on turns it back on); {WRITES}; /workspace off removes it" in text
 
 
 def test_with_the_mock_the_launch_folder_is_read_and_nothing_else_is_sent(

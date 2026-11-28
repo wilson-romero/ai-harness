@@ -306,7 +306,9 @@ def demo_b2(base: Path, built) -> None:
                                                        _turn(2): FINAL},
                               synthetic=False, launch=Path(folder))
     check(f"({launched}); the model may read files here and /agent sends what it reads to mock "
-          "without asking; /workspace send off stops sending; /workspace off removes it" in text
+          "without asking; /plan can propose workspace.write and workspace.edit, each file in "
+          "its own box for your approval; /workspace send off stops sending; /workspace off "
+          "removes it" in text
           and len(provider.prompts) == 2, "the launch line did not say it, or nothing went")
 
     step("(B2-f) what is stored: no path and no file text")

@@ -36,7 +36,13 @@ for one stated reason:
 7. each step in order, naming it (D6): `reference_not_supported`, then the gateway's own
    checks without a server (`decide_before_start`): `server_not_allowed`, `tool_not_allowed`,
    `argument_not_allowed`, `argument_missing`, `argument_invalid`, and `write_not_allowed`
-   for a tool the allowlist declares `write`.
+   for a tool the allowlist declares `write`; then `mixed_plan` (workspace-write D6).
+
+A write step exists only for an internal server whose writes go through one diff box per file
+(`InternalServer.writes_by_diff`, the work folder): the policy still denies it
+(`write_requires_approval`, so neither the gateway nor `execute_plan` can run it), and only
+the plan flow's own writer applies it after its box. A plan with a write step holds only write
+steps.
 
 `read_plan_reply` adds, before all of them, `reply_not_completed` and `reply_truncated`: an
 uncertain, failed or truncated reply is never read, even when its text holds a plan.
@@ -57,7 +63,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from harness.core.contracts import LLMResponse, RequestStatus
 from harness.core.strict_json import StrictJsonError, loads_strict
-from harness.mcp.config import LoadedConfig, free_argument
+from harness.mcp.config import InternalServer, LoadedConfig, free_argument
 from harness.mcp.policy import (
     MAX_ARGS_BYTES,
     canonical_json,
@@ -116,6 +122,7 @@ REFUSAL_REASONS = (
     "argument_missing",
     "argument_invalid",
     "write_not_allowed",
+    "mixed_plan",
 )
 # The gateway's `args_too_large` cannot happen inside a plan: the arguments of a step are a
 # part of the plan, and the whole plan is already held to a bound no larger than theirs.
@@ -158,7 +165,7 @@ class PlanStep:
     id: str
     server: str
     tool: str
-    operation: str  # what the allowlist declares: always "read" in a plan of version 1
+    operation: str  # what the allowlist declares: "read", or "write" for the work folder
     arguments: Mapping[str, Any]  # read-only; every value a JSON scalar
     canonical_arguments: bytes  # what the gateway would receive, byte for byte
     # The policy's own decision when the plan was read (`Decision.reason`, "allowed"), what
@@ -191,7 +198,12 @@ class Plan:
     @property
     def by_rule(self) -> bool:
         """Every step is a read the local list allows by rule (`auto_read`)."""
-        return all(step.auto_read for step in self.steps)
+        return all(step.auto_read and step.operation == "read" for step in self.steps)
+
+    @property
+    def writes(self) -> bool:
+        """A plan of writes of the work folder (workspace-write D6): every step a write."""
+        return any(step.operation == "write" for step in self.steps)
 
     @property
     def first_free(self) -> PlanStep | None:
@@ -384,14 +396,20 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         canonical = canonical_json(item.args)
         decision = decide_before_start(config, item.server, item.tool,
                                        parse_arguments(canonical.decode("utf-8")))
-        if not decision.allowed:
+        server = config.servers.get(item.server)
+        by_diff = (decision.reason == "write_requires_approval"
+                   and isinstance(server, InternalServer) and server.writes_by_diff)
+        if not decision.allowed and not by_diff:
             return Refusal(_POLICY_REASONS[decision.reason], _clean(decision.detail), item.id)
         tool = config.servers[item.server].tools[item.tool]
         entry = entry_sha256(config, item.server, item.tool)
         assert entry is not None  # the policy allowed it: the server and the tool are listed
         steps.append(PlanStep(item.id, item.server, item.tool, str(decision.operation),
                               MappingProxyType(dict(item.args)), canonical, decision.reason,
-                              tool.auto_read, entry, free_argument(tool)))
+                              tool.auto_read and not by_diff, entry, free_argument(tool)))
+    if len({step.operation for step in steps}) > 1:
+        return Refusal("mixed_plan", "a plan with writes holds only writes; ask for the reads "
+                                     "in another plan first")
     whole = canonical_json(model.model_dump(mode="python"))
     return Plan(model.nonce, tuple(steps), whole, plan_hash(whole))
 

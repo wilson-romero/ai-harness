@@ -163,6 +163,20 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** pendiente de Wilson. Primero medir (`--durations` y el tamaño de cada carpeta de `basetemp`) antes de cambiar nada.
 - **Dueño:** Wilson.
 
+## 18. Escribir en la carpeta de trabajo: la ventana antes de publicar, sin cerrojo y Windows sin ejecutar (rama `feature/workspace-write`)
+
+- **Qué:**
+  - **La ventana.** Justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero (y, en una edición, su SHA-256), pero entre esa comprobación y `os.link`/`os.replace` quedan milisegundos en los que otro proceso con la cuenta de la persona puede cambiar la carpeta por un enlace. Lo mismo que en la deuda 16: no hay `openat` portable.
+  - **Sin cerrojo entre procesos.** Dos harness que escriban el mismo fichero se detectan por hash (`changed_since_prepare`), no se excluyen.
+  - **Windows.** NOT RUN: `os.replace` sobre un fichero abierto por otro programa (`target_busy`), `os.link` en NTFS y FAT (en un sistema sin enlaces duros, `write` falla con `write_failed`), los bits de permiso y la copia previa con los permisos heredados.
+  - **El contenido aprobado.** Lo que la persona aprueba puede ser ejecutado después por otra herramienta; el harness no lo examina más allá de credenciales e invisibles, y solo rechaza los ficheros que Python ejecuta por sí solo (`*.pth`, `sitecustomize.py`, `usercustomize.py`, `site-packages/`).
+  - **`--read-sha256` es un bloqueo optimista.** En la CLI, citar el hash prueba que el fichero no cambió desde ese hash, no que la persona lo leyera.
+  - **La copia previa de una escritura rechazada.** Se guarda antes de publicar, así que también existe para una publicación que luego se rechaza; el `/undo` de B4 tiene que mirar `workspace_writes.state`.
+  - **Temporales de un proceso matado.** Si el harness muere entre crear el temporal y publicar, `.<nombre>.ai-harness-<hex>.tmp` queda en la carpeta y `list`/`read` lo muestran hasta la siguiente escritura de ese fichero, que lo borra si tiene más de 60 s.
+- **Riesgo:** un proceso local con la cuenta de la persona podría hacer que el harness publique en otra carpeta durante esos milisegundos; ese proceso podría escribir ahí igualmente sin el harness.
+- **Decisión:** aceptado, como la deuda 16: el atacante del diseño es el contenido de la carpeta y lo que propone el modelo, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-write/tasks.md` 7.5.
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:

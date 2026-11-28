@@ -262,9 +262,11 @@ def test_nothing_of_a_file_is_stored(conn, data_dir, folder):
 # -- sending what the reads return (B2-12: like OpenCode, no consent step) -------------------
 
 
+WRITES = ("/plan can propose workspace.write and workspace.edit, each file in its own box for "
+          "your approval")
 REAL_PROVIDER_REACH = ("the model may read files here and /agent sends what it reads to mock "
-                       "without asking; /workspace send off stops sending; /workspace off "
-                       "removes it")
+                       f"without asking; {WRITES}; /workspace send off stops sending; "
+                       "/workspace off removes it")
 
 
 def test_by_default_agent_sends_the_folder_reads_without_a_box(conn, data_dir, folder):
@@ -355,8 +357,8 @@ def test_with_the_mock_send_is_not_needed(conn, data_dir, folder):
     assert "workspace: send: not needed: mock is synthetic and its content never leaves " \
            "this machine" in terminal.text
     assert "the model may read files here and /agent sends what it reads to mock without " \
-           "asking (mock is synthetic: nothing leaves this machine); /workspace off removes " \
-           "it" in terminal.text
+           f"asking (mock is synthetic: nothing leaves this machine); {WRITES}; /workspace " \
+           "off removes it" in terminal.text
 
 
 def test_a_refusal_is_sent_it_holds_no_file_text(conn, data_dir, folder):
