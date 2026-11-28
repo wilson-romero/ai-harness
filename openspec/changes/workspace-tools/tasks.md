@@ -320,6 +320,81 @@ Cada arreglo tiene una prueba que se vio fallar sobre el código revisado, antes
     - `scripts/demo_workspace.py` → `demo: PASS`, código 0.
   - Sin la batería de Edge: esta ronda no cambia código del proveedor ni del navegador. Windows: **NOT RUN**.
 
+## 3c. Ejecución en Windows (`develop` = `1f8b275`)
+
+Wilson ejecutó `develop` = `1f8b275` en Windows. Era la primera vez que el código de la carpeta de trabajo corría allí. Fallaron 2 tests (F, G) y se vieron dos fallos del producto (H, I); el resto pasó. Rama `bugfix/windows-parity-5`. Las pruebas son de macOS: cada arreglo tiene un test que se vio fallar antes del arreglo, y sus mutaciones están en 3c.5. Las mutaciones se corrieron con `PYTHONDONTWRITEBYTECODE=1`.
+
+- [x] 3c.1 F, el árbol del fixture salía con CRLF. `tests/unit/test_workspace_output.py::test_newline_and_bom_are_reported` → `assert 'crlf' == 'lf'`.
+  - Causa: Git for Windows (`core.autocrlf`) convierte al sacar `tests/fixtures/workspace/tree/**`, así que `src/app.py` se leía `crlf`.
+  - Arreglo: `.gitattributes` con `tests/fixtures/workspace/** -text`, como ya tenía `tests/fixtures/decision-notes/**`. Los blobs guardados son LF (`git ls-files --eol`: los 6 ficheros `i/lf w/lf attr/-text`). Los ficheros CRLF y BOM no se guardan en git: los escribe `build.py` con `write_bytes`, así que no cambian.
+  - Otros árboles de fixtures: solo `decision-notes` y este se comparan byte a byte, y en Windows pasó todo lo demás, así que no se tocan.
+  - Test nuevo: `test_the_fixture_tree_is_checked_out_byte_exact`, que exige que ningún fichero del árbol tenga `\r`.
+  - Recibo (2026-11-28, macOS): `git -c core.autocrlf=true archive` de `src/app.py` da `\r\n` sobre `origin/develop` y `\n` sobre la rama (`8acb4f1`). Es el fallo de Windows reproducido sin Windows, y su control negativo: el mismo `archive` sin el atributo convierte.
+- [x] 3c.2 G, `main.py workspace` acababa en una traza sin carpeta personal. `tests/integration/test_workspace_cli.py::test_the_command_runs_as_a_separate_process` → `RuntimeError: Could not determine home directory.` en `Path.home()` (`root.py`). El hijo arrancaba sin `USERPROFILE`, y en Windows `HOME` no cuenta (design B1-7, 1).
+  - Test: el hijo recibe el entorno base de este proceso (`tests/mcp_support.py::conversation_environ`, de windows-parity-4), sin ajustes del harness.
+  - Producto, un solo origen: `check_root` lee la carpeta personal del `environ` que recibe (`HOME`, `USERPROFILE` y `HOMEDRIVE` + `HOMEPATH`; se protegen todas las que nombre) y ya no llama a `Path.home()`. Si el entorno no nombra ninguna, la regla no se puede comprobar y la carpeta se rechaza con `home_unknown`: sale la línea `error: refused: home_unknown: the home folder cannot be determined …`, no una traza.
+  - Quien llama no cambia: `commands.py` y la conversación pasan `os.environ`. Los tests que pasaban `environ={}` pasan `tests/workspace_support.py::HOME_ENVIRON`.
+  - Oráculo: `test_an_undeterminable_home_folder_refuses_every_folder` (`Path.home` lanza como en Windows), `test_the_home_folder_is_read_from_the_environment_given` (4 formas), `test_every_home_folder_the_environment_names_is_protected`, `test_a_relative_home_variable_is_no_home` y `test_an_undeterminable_home_folder_is_a_refusal_not_a_traceback[check|read]` (CLI).
+  - Recibo (2026-11-28, macOS) antes del arreglo:
+    - los tests de raíz fallan con `DID NOT RAISE` o con `RuntimeError: Could not determine home directory.`;
+    - los dos de la CLI, con `RuntimeError`;
+    - `env -i` sin `HOME` aceptaba la carpeta (en macOS, `Path.home()` cae en la base de cuentas).
+
+    Después: pasan, y `env -i … main.py workspace check --root <carpeta>` → `error: refused: home_unknown: …`, código 1. Con el código nuevo y el entorno viejo del test (mutante N14), el test del proceso aparte falla en macOS con `home_unknown`: es el fallo de Windows.
+- [x] 3c.3 H, `C:\Windows` se aceptaba como carpeta (design B1-7, 2).
+  - Medido en macOS con el código de `develop` (2026-11-28): se aceptaban `/usr`, `/bin`, `/sbin`, `/Library`, `/private/etc` y `/System/Library`. `/System` se rechazaba solo por el segundo camino (`harness_repo`), y `/etc`, `/var` y `/tmp` por ser enlaces.
+  - Ahora `system_folder` rechaza la carpeta que **es o contiene** una carpeta del sistema que existe:
+    - las que nombra el entorno: `SystemRoot`, `windir`, `ProgramFiles`, `ProgramFiles(x86)` y `ProgramData`, sin distinguir mayúsculas en el nombre;
+    - las de `SYSTEM_PATHS`: `/bin`, `/sbin`, `/usr`, `/etc`, `/var`, `/lib`, `/lib32`, `/lib64`, `/libx32`, `/boot`, `/dev`, `/proc`, `/sys`, `/System` y `/Library`.
+
+    Entran también en la búsqueda del segundo camino. Sin `sys.platform` ni `os.name`: `test_portability.py` pasa.
+  - Recibo después (macOS):
+    - `system_folder` para `/System`, `/usr`, `/bin`, `/sbin`, `/Library`, `/private/etc`, `/System/Volumes/Data` y `/System/Volumes`;
+    - se siguen aceptando `/usr/local`, `/Applications`, `/opt` y `/private/tmp`, y `/System/Library` (está **dentro**, véase 3c.6).
+  - Oráculo: `test_a_folder_of_the_operating_system_is_refused` (6 variables, con un entorno falso y carpetas temporales, y también con `_second_path` anulado: son dos capas), `test_a_system_folder_that_does_not_exist_protects_nothing`, `test_the_fixed_system_paths_are_refused`, `test_the_real_system_folders_are_refused_where_the_machine_has_them` (se omite por capacidad) y `test_a_folder_reaching_a_system_folder_by_a_second_path_is_refused`. Antes → `DID NOT RAISE`.
+- [x] 3c.4 I, elegir `C:\Windows` tardaba de 19 a 29 s, y el tope fallaba abierto (design B1-7, 3).
+  - Causa: `_second_path` contaba carpetas listadas (2 000), no entradas ni tiempo. Una carpeta enorme se listaba entera, y al llegar al tope se aceptaba sin decir nada. Medido en macOS: un segundo camino tras 2 100 carpetas hermanas se aceptaba.
+  - Ahora cuenta cada entrada listada y mira un reloj inyectable (`root.clock`). Pasadas `MIRROR_SEARCH_ENTRIES` = 100 000 entradas o `MIRROR_SEARCH_SECONDS` = 5 s, rechaza con `too_large_to_check`. `C:\Windows` cae antes, en `system_folder`, sin buscar.
+  - Falso rechazo de la revisión anterior: `_identity(folder.joinpath(*tail))` seguía enlaces en los nombres de dentro, así que una carpeta con `<nombre>/Code -> …/Code` se rechazaba como espejo. Ahora `_reached` recorre el final de la ruta con `lstat`, nombre a nombre, y un enlace o una unión no llega a nada.
+  - Los motivos nuevos (`home_unknown`, `system_folder`, `too_large_to_check`) van en `codes.py` y en la migración **014**, que reconstruye `workspace_events`. La 011 ya está en `develop` y no se edita.
+  - Oráculo:
+    - `test_a_folder_with_more_entries_than_the_search_lists_is_refused` (29 rechaza, 30 acepta) y `test_entries_deeper_than_the_first_level_count_too`;
+    - `test_a_search_that_runs_out_of_time_refuses` (un reloj que avanza 2 s por lectura) y `test_a_second_path_past_two_thousand_folders_is_still_found`;
+    - `test_a_project_with_a_large_node_modules_is_accepted_quickly` (3 000 paquetes × 3 carpetas, en menos de 2 s: 0,45 s con la creación);
+    - `test_a_link_inside_the_folder_is_no_second_path`, `test_014_keeps_the_rows_and_takes_the_new_codes` y `test_the_migration_lists_exactly_the_codes` (ahora sobre 014).
+  - Recibo antes del arreglo (2026-11-28, macOS): `27 failed, 41 passed, 1 skipped` en `test_workspace_root.py`; el de 2 100 carpetas, `DID NOT RAISE`; el del enlace, `data_dir … under another path`. Después → pasan.
+  - Cifras (macOS arm64, carpetas sintéticas): un `node_modules` de 3 000 paquetes con 3 ficheros se acepta en 0,044 s; uno de 9 000 paquetes vacíos, en 0,122 s; uno de 20 000 paquetes con 3 ficheros, en 0,349 s.
+- [x] 3c.5 Mutaciones de esta ronda. Cada una se aplica a un fichero y se restaura al momento. Recibo (2026-11-28, macOS): **15 mutaciones, 0 supervivientes**. N4 sobrevivió en la primera pasada porque el segundo camino también rechaza una carpeta que contiene la del sistema. Se mató añadiendo a su test el caso con `_second_path` anulado.
+
+  | # | Mutación | Test que falla (el primero) |
+  |---|---|---|
+  | N1 | la carpeta personal otra vez de `Path.home()` | `test_the_home_folder_itself_is_refused_but_not_inside_it` |
+  | N2 | sin `home_unknown` | `test_an_undeterminable_home_folder_refuses_every_folder` |
+  | N3 | sin la regla `system_folder` | `test_a_folder_of_the_operating_system_is_refused` |
+  | N4 | `system_folder` sin «contiene» | `test_a_folder_of_the_operating_system_is_refused` |
+  | N5 | las variables solo con su nombre exacto | `test_the_home_folder_is_read_from_the_environment_given[names2]` |
+  | N6 | las carpetas del sistema fuera del segundo camino | `test_a_folder_reaching_a_system_folder_by_a_second_path_is_refused` |
+  | N7 | la búsqueda sin tope de entradas | `test_a_folder_with_more_entries_than_the_search_lists_is_refused` |
+  | N8 | la búsqueda sin reloj | `test_a_search_that_runs_out_of_time_refuses` |
+  | N9 | las entradas sin contar | `test_a_folder_with_more_entries_than_the_search_lists_is_refused` |
+  | N10 | el final de la ruta otra vez con `os.stat` | `test_a_link_inside_the_folder_is_no_second_path` |
+  | N11 | una carpeta del sistema que no existe, protegida | `test_a_system_folder_that_does_not_exist_protects_nothing` |
+  | N12 | una variable relativa como carpeta personal | `test_a_relative_home_variable_is_no_home` |
+  | N13 | sin `HOMEDRIVE` + `HOMEPATH` | `test_the_home_folder_is_read_from_the_environment_given[names3]` |
+  | N14 | el test del proceso aparte con su entorno viejo | `test_the_command_runs_as_a_separate_process` (`home_unknown`) |
+  | N15 | 014 sin `home_unknown` | `test_the_migration_lists_exactly_the_codes` |
+- [ ] 3c.6 **Decisiones del dueño, pendientes.** El código hace hoy lo que dice cada punto:
+  1. una carpeta **dentro** de una del sistema se acepta (`/System/Library`, `/usr/lib`, `C:\Windows\System32`), porque «dentro» también abarca `/usr/local`, `C:\ProgramData\<app>` y los temporales de `/var`. ¿Se rechaza «dentro» para algunas (`SystemRoot`, `/System`, `/bin`, `/sbin`)?
+  2. los topes de la búsqueda, 100 000 entradas y 5 s, y que el de tiempo dependa de la carga;
+  3. `/Applications`, `/opt` y `/private/tmp` no se tratan como del sistema.
+
+  Hecho: cada punto dice «tomada por el dueño el …».
+- [x] 3c.7 Verificación de la rama. Oráculo: código 0 en todo.
+  - Recibo (2026-11-28, macOS arm64, sobre `8acb4f1`, código; la documentación va en el commit siguiente): `caffeinate -i uv run pytest -m "not edge and not copilot" -q -p no:cacheprovider` → `3033 passed, 1 skipped, 247 deselected in 471.52s`, código 0 (la omisión: `/etc` es un enlace en macOS); las dos pruebas de TUI sensibles a la carga pasaron en la tanda; `scripts/demo_workspace.py` → `demo: PASS`; `scripts/check_public_safety.py` → `PASS (568 file(s))`; `scripts/check_sec_matrix.py` → `PASS (15 rows, 254 tests)`; `openspec validate --all --strict --no-interactive` → `31 passed, 0 failed`.
+  - Sin la batería de Edge: esta ronda no cambia código del proveedor ni del navegador.
+- [ ] 3c.8 Confirmación en Windows (no es puerta), en PowerShell, sobre la rama: las órdenes de 8.1, más `uv run python main.py workspace check --root C:\Windows` → `error: refused: system_folder`, en menos de 1 s. Estado: **NOT RUN**.
+- [ ] 3c.9 Deuda anotada, sin arreglar (`known-debt.md` 17): los temporales propios de Edge en Windows (`edge_DO_*`, `msedge_*`, `Importer_*`; 317 carpetas, 0,26 GB) y el coste de la batería de Edge en Windows, que se dobló tras `test_copilot_turn_speed.py` (3 781 s frente a 1 904 s; `basetemp` de 7,7 GB frente a 3,7 GB). No se ha medido qué tests lo causan.
+
 ## 4. B3 · Escrituras con diff y aprobación
 
 - [ ] 4.1 Medir si `plan_runs` (migración 009) guarda la aprobación de una lista de efectos sin columnas nuevas. Hecho: la respuesta y, si hace falta, la columna en la migración nueva. Recibo.

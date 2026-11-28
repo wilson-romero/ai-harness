@@ -238,6 +238,10 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_root.py::test_the_real_data_volume_is_refused_where_the_machine_has_one`
 - `tests/unit/test_workspace_root.py::test_a_network_or_device_path_is_refused_on_every_platform`
 - `tests/unit/test_workspace_root.py::test_a_mount_point_is_refused`
+- `tests/unit/test_workspace_root.py::test_an_undeterminable_home_folder_refuses_every_folder`
+- `tests/unit/test_workspace_root.py::test_a_folder_of_the_operating_system_is_refused`
+- `tests/unit/test_workspace_root.py::test_a_folder_with_more_entries_than_the_search_lists_is_refused`
+- `tests/unit/test_workspace_root.py::test_a_search_that_runs_out_of_time_refuses`
 - `tests/unit/test_workspace_shell.py::test_a_path_outside_the_pattern_refuses_the_plan_before_anything_runs`
 - `tests/unit/test_workspace_shell.py::test_a_folder_replaced_after_it_was_chosen_stays_suspended`
 **Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.5, 8.16 y 8.18 (archivado); `skill-engine` 2.2; mutación SEC-04 de la tabla.
