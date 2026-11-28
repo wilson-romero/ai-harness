@@ -289,7 +289,7 @@ def _launched(conn, data_dir, launch, responses, lines, approvals=(), environ=No
 
 
 def test_the_launch_folder_says_plan_may_propose_writes(conn, data_dir, folder):
-    text, _ = _launched(conn, data_dir, folder.root, {}, [])
+    text, _ = _launched(conn, data_dir, folder.root, {}, [], environ=ON)
     assert "(the folder chat started in); the model may read files here and /agent sends " \
            "what it reads to mock without asking" in text
     assert "/plan can propose workspace.write and workspace.edit, each file in its own box " \

@@ -20,6 +20,8 @@ B2).
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import hmac
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -34,6 +36,7 @@ from harness.workspace.server import Folder, WorkspaceServer, folder_hmac
 
 # B2-12: why `/agent` stops before a turn that would carry text of the folder.
 SEND_OFF = "not sent: sending is off for this folder"
+SEND_PATH_DOMAIN = b"ai-harness/workspace-send-path/v1\n"
 
 
 def choose(raw: str, *, data_dir: Path, environ: Mapping[str, str],
@@ -55,18 +58,22 @@ def with_workspace(config: LoadedConfig, folder: Folder | None, key: bytes, *,
     return dataclasses.replace(config, internal={SERVER: server})
 
 
-def content_steps(report: PlanReport | None) -> list[int]:
-    """The positions of the steps whose result holds text of the work folder: a completed
-    `workspace` call. A refusal holds only the harness's reason."""
+def workspace_steps(report: PlanReport | None) -> list[int]:
+    """The positions of the steps of the work folder, whatever their status: with sending
+    off, none of them leaves. A refusal says something of the folder too (that a file exists,
+    how many lines it has, that it is binary): review of #54, finding 1."""
     if report is None:
         return []
-    return [r.position for r in report.steps if r.server == SERVER and r.status == "completed"]
+    return [r.position for r in report.steps if r.server == SERVER]
 
 
-def send_key(key: bytes, root: Root, provider: str) -> str:
-    """What `/workspace send off` is remembered by, for the run: the folder's keyed hash (its
-    path and its identity) and the provider, never the path."""
-    return f"{folder_hmac(key, root)}:{provider[:64]}"
+def send_keys(key: bytes, root: Root, provider: str) -> tuple[str, str]:
+    """What `/workspace send off` is remembered by, for the run, never the path: the folder's
+    keyed hash of its path and identity, and a keyed hash of its path alone, so that off holds
+    for the same folder and for another one put at the same path (review of #54, finding 3)."""
+    path = str(root.path).encode("utf-8", errors="surrogatepass")
+    by_path = hmac.new(key, SEND_PATH_DOMAIN + path, hashlib.sha256).hexdigest()
+    return f"{folder_hmac(key, root)}:{provider[:64]}", f"path:{by_path}:{provider[:64]}"
 
 
 def record_send(conn, key: bytes, root: Root, provider: str, *, state: str,

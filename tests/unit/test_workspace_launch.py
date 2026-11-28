@@ -55,7 +55,8 @@ def _folder_audit(conn) -> list[tuple]:
 
 def test_chat_started_in_an_accepted_folder_takes_it_and_says_so(conn, data_dir, folder):
     root = folder.root.resolve()
-    text, conversation, _ = _start(conn, data_dir, folder.root, ["/workspace", "/status"])
+    text, conversation, _ = _start(conn, data_dir, folder.root, ["/workspace", "/status"],
+                                   environ=ON)
     assert conversation._workspace is not None and conversation._workspace.root.path == root
     assert f"workspace: {root} ({LAUNCH}); the model may read files here and /agent sends " \
            "what it reads to mock without asking (mock is synthetic: nothing leaves this " \

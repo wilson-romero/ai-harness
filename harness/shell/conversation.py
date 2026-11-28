@@ -1116,7 +1116,7 @@ class Conversation:
         folder = self._workspace
 
         def withhold(report) -> str | None:
-            if not workspace.content_steps(report):
+            if not workspace.workspace_steps(report):
                 return None
             if folder is None or not self._sending(folder.root, provider):
                 return f"{workspace.SEND_OFF} (/workspace send on turns it back on)"
@@ -1127,8 +1127,16 @@ class Conversation:
     def _sending(self, root: Root, provider: str) -> bool:
         """Whether `/agent` sends what reads of this folder return to this provider: on unless
         `/workspace send off` holds for the run (B2-12)."""
-        key = workspace.send_key(args_key(self._deps.data_dir), root, provider)
-        return key not in self._send_off
+        keys = workspace.send_keys(args_key(self._deps.data_dir), root, provider)
+        return not any(key in self._send_off for key in keys)
+
+    def _loop_enabled(self) -> bool:
+        """Whether `/agent` may run for this provider (`HARNESS_LOOP_PROVIDERS`); a wrong
+        value counts as not (review of #54, finding 2: the lines must not say it sends)."""
+        try:
+            return loop_settings(self._environ()).allows(self._deps.provider.name)
+        except Exception:  # noqa: BLE001 - a wrong value: /agent refuses it too
+            return False
 
     def _workspace_shown(self) -> str:
         if self._workspace is None:
@@ -1141,6 +1149,9 @@ class Conversation:
         """What `/workspace`, `/status` (and, `short`, the side panel) say of sending."""
         provider = self._deps.provider
         name = terminal_safe(provider.name)
+        if not self._loop_enabled():
+            return (f"off, /agent not enabled for {name}" if short else
+                    f"off: /agent is not enabled for {name} (HARNESS_LOOP_PROVIDERS)")
         if provider.synthetic_content:
             return f"not needed ({name} is synthetic)"
         assert self._workspace is not None
@@ -1158,6 +1169,10 @@ class Conversation:
         provider = self._deps.provider
         name = terminal_safe(provider.name)
         writes = WRITES_SAID
+        if not self._loop_enabled():
+            return (f"the model may read files here without asking; /agent is not enabled for "
+                    f"{name} (HARNESS_LOOP_PROVIDERS), so nothing of it is sent; {writes}; "
+                    "/workspace off removes it")
         if provider.synthetic_content:
             return (f"the model may read files here and /agent sends what it reads to {name} "
                     f"without asking ({name} is synthetic: nothing leaves this machine); "
@@ -1261,7 +1276,10 @@ class Conversation:
         if words[0] == "off":
             before, self._workspace, self._workspace_from = self._workspace, None, None
             self._launch_off = True  # B2-10: the launch folder does not come back this run
-            self._audit_workspace("off", before.root if before is not None else None)
+            try:  # applied first: an audit that fails never keeps the folder (review of #54)
+                self._audit_workspace("off", before.root if before is not None else None)
+            except Exception:  # noqa: BLE001 - the conversation goes on
+                self._say("warning: /workspace off could not be audited")
             held = f"; {LAUNCH_FOLDER} stays off for this run" if self._has_launch() else ""
             self._say(f"workspace: - (the work folder tools are gone from /plan and /agent{held})")
             self._refresh_panel()
@@ -1274,13 +1292,22 @@ class Conversation:
             root = workspace.choose(raw, data_dir=self._deps.data_dir,
                                     environ=self._environ(), vault=vault)
         except WorkspaceRefused as refused:
-            self._audit_workspace(refused.code, None)
             kept = (f"; the work folder stays {self._workspace_shown()}"
                     if self._workspace is not None else "; no work folder is set")
+            try:
+                self._audit_workspace(refused.code, None)
+            except Exception:  # noqa: BLE001 - the refusal is said all the same
+                self._say("warning: the refusal of /workspace could not be audited")
             raise UsageError(f"/workspace refused: {refused.code}: {refused.detail}{kept}") \
                 from None
+        try:  # audited first: a folder whose audit fails is not set (review of #54, finding 4)
+            self._audit_workspace("set", root)
+        except Exception:  # noqa: BLE001 - the conversation goes on without it
+            kept = (f"; the work folder stays {self._workspace_shown()}"
+                    if self._workspace is not None else "; no work folder is set")
+            raise UsageError(f"/workspace refused: the folder could not be recorded in the "
+                             f"audit{kept}") from None
         self._workspace, self._workspace_from = Folder(root), COMMAND_FOLDER
-        self._audit_workspace("set", root)
         self._say(f"workspace: {self._workspace_shown()}; {self._reach()}")
         self._refresh_panel()
 
@@ -1300,15 +1327,24 @@ class Conversation:
         key = args_key(self._deps.data_dir)
         name = terminal_safe(provider.name)
         state = words[0]
-        workspace.record_send(self._deps.conn, key, root, provider.name, state=state,
-                              session_id=self._session_id)
-        held = workspace.send_key(key, root, provider.name)
+        held = workspace.send_keys(key, root, provider.name)
         if state == "off":
-            self._send_off.add(held)
+            self._send_off.update(held)  # first: an audit that fails never keeps it on
+            try:
+                workspace.record_send(self._deps.conn, key, root, provider.name, state=state,
+                                      session_id=self._session_id)
+            except Exception:  # noqa: BLE001 - off holds all the same (review of #54, 4)
+                self._say("warning: /workspace send off could not be audited")
             self._say(f"workspace: send: off for {name} for this run; /agent will not send "
                       "what reads of this folder return; /workspace send on turns it back on")
         else:
-            self._send_off.discard(held)
+            try:  # audited first: on is never given unaudited
+                workspace.record_send(self._deps.conn, key, root, provider.name, state=state,
+                                      session_id=self._session_id)
+            except Exception:  # noqa: BLE001 - the conversation goes on, still off
+                raise UsageError("/workspace send on refused: it could not be recorded in the "
+                                 "audit; send stays off") from None
+            self._send_off.difference_update(held)
             self._say(f"workspace: send: on for {name}; /agent sends what reads of this folder "
                       "return without asking; each turn is still shown before it goes")
         self._refresh_panel()

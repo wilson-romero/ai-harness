@@ -80,7 +80,7 @@ def test_workspace_sets_shows_and_unsets_the_folder(conn, data_dir, folder):
     root = str(folder.root.resolve())
     terminal, conversation = _run(conn, data_dir, Recording({}), [
         "/workspace", f"/workspace {folder.root}", "/workspace", "/status", "/workspace off",
-        "/workspace"])
+        "/workspace"], environ=ON)
     text = terminal.text
     assert "workspace: - (none set" in text
     assert f"workspace: {root}; the model may read files here and /agent sends what it " \
@@ -353,12 +353,131 @@ def test_a_send_off_of_an_earlier_run_does_not_hold(conn, data_dir, folder):
 
 def test_with_the_mock_send_is_not_needed(conn, data_dir, folder):
     terminal, _ = _run(conn, data_dir, Recording({}), [
-        f"/workspace {folder.root}", "/workspace send off", "/workspace"])
+        f"/workspace {folder.root}", "/workspace send off", "/workspace"], environ=ON)
     assert "workspace: send: not needed: mock is synthetic and its content never leaves " \
            "this machine" in terminal.text
     assert "the model may read files here and /agent sends what it reads to mock without " \
            f"asking (mock is synthetic: nothing leaves this machine); {WRITES}; /workspace " \
            "off removes it" in terminal.text
+
+
+@pytest.mark.parametrize("step", [
+    {"id": "o", "server": "workspace", "tool": "read",
+     "args": {"path": "src/app.py", "offset": 9999}},  # its refusal says how many lines
+    READ_ENV,  # its refusal says the file exists
+    {"id": "m", "server": "workspace", "tool": "read", "args": {"path": "missing.txt"}}])
+def test_send_off_withholds_a_turn_whose_reads_all_failed(conn, data_dir, folder, step):
+    """Independent review of #54, finding 1: with sending off, only completed reads were
+    withheld; a refusal (`offset_out_of_range: the file has 9 lines`, an existing `.env`)
+    still told the provider about the folder, with no box. Nothing of the folder leaves."""
+    text, provider = _agent(conn, data_dir, folder, {
+        turn(1): plan_reply(step), turn(2): FINAL}, synthetic=False,
+        before=["/workspace send off"])
+    assert len(provider.prompts) == 1
+    assert "not sent: sending is off for this folder" in text
+    assert _loop(conn) == ("stopped", "send_not_approved", 1)
+
+
+def test_without_the_loop_enabled_the_lines_say_nothing_is_sent(conn, data_dir, folder):
+    """Review of #54, finding 2: without `HARNESS_LOOP_PROVIDERS` naming the provider,
+    `/agent` is refused, so the lines must not say it sends."""
+    provider = Recording({}, synthetic=False)
+    terminal, conversation = _run(conn, data_dir, provider, [
+        f"/workspace {folder.root}", "/workspace", "/status"])
+    text = terminal.text
+    assert "the model may read files here without asking; /agent is not enabled for mock " \
+           "(HARNESS_LOOP_PROVIDERS), so nothing of it is sent;" in text
+    assert "send: off: /agent is not enabled for mock (HARNESS_LOOP_PROVIDERS)" in text
+    assert "sends what it reads" not in text
+    assert conversation._panel().workspace_send == "off, /agent not enabled for mock"
+
+
+def test_send_off_follows_the_path_when_the_folder_is_replaced(conn, data_dir, folder):
+    """Review of #54, finding 3: `send off` was keyed by path and identity, so a folder
+    replaced at the same path came back with sending on. Off now holds for either."""
+    provider = Recording({}, synthetic=False)
+    original = folder.root
+
+    terminal = ScriptedTerminal([f"/workspace {original}", "/workspace send off", "swap",
+                                 f"/workspace {original}", "/workspace"])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, environ=ON,
+                                           mcp_config=lambda: NO_LIST)
+    real = conversation._question
+
+    async def question(text):
+        if text == "swap":  # another program replaces the folder by a new one, same name
+            original.rename(original.parent / "aside")
+            original.mkdir()
+            (original / "x.txt").write_text("x\n", encoding="utf-8")
+        else:
+            await real(text)
+
+    conversation._question = question
+    asyncio.run(conversation.run())
+    assert f"workspace: {original.resolve()} (set with /workspace PATH); send: off for mock " \
+           "for this run" in terminal.text
+
+
+def _failing_audit(monkeypatch, event: str):
+    import sqlite3
+
+    from harness.shell import conversation as module
+    real = module.repo.insert_audit
+
+    def insert_audit(conn, *, event_type, **kwargs):
+        if event_type == event:
+            raise sqlite3.OperationalError("synthetic: database is locked")
+        return real(conn, event_type=event_type, **kwargs)
+
+    monkeypatch.setattr(module.repo, "insert_audit", insert_audit)
+    from harness.workspace import session as session_module
+    monkeypatch.setattr(session_module.repo, "insert_audit", insert_audit)
+
+
+def test_an_audit_that_fails_on_workspace_path_sets_no_folder(conn, data_dir, folder,
+                                                              monkeypatch):
+    """Review of #54, finding 4: the folder was set and then audited; a database error
+    ended the conversation. Now it is not set, a line says why and the conversation goes on."""
+    _failing_audit(monkeypatch, "workspace.folder")
+    terminal, conversation = _run(conn, data_dir, Recording({}), [
+        f"/workspace {folder.root}", "/status"])
+    assert conversation._workspace is None
+    assert "/workspace refused: the folder could not be recorded in the audit; no work " \
+           "folder is set" in terminal.text
+    assert "session:" in terminal.text.split("could not be recorded")[-1]  # /status ran
+
+
+def test_an_audit_that_fails_on_send_off_still_turns_it_off(conn, data_dir, folder,
+                                                            monkeypatch):
+    _failing_audit(monkeypatch, "workspace.send")
+    provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
+    terminal, _ = _run(conn, data_dir, provider, [
+        f"/workspace {folder.root}", "/workspace send off", "/workspace send on",
+        f"/agent {QUESTION}"], environ=ON)
+    text = terminal.text
+    assert "warning: /workspace send off could not be audited" in text
+    assert "/workspace send on refused: it could not be recorded in the audit; send stays " \
+           "off" in text
+    assert len(provider.prompts) == 1  # still off: nothing of the folder was sent
+
+
+def test_an_audit_that_fails_on_workspace_off_still_removes_it(conn, data_dir, folder,
+                                                               monkeypatch):
+    terminal = ScriptedTerminal([f"/workspace {folder.root}", "/workspace off", "/status"])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}))
+    original = conversation._audit_workspace
+
+    def audit(outcome, root, **kw):
+        if outcome == "off":
+            import sqlite3
+            raise sqlite3.OperationalError("synthetic: database is locked")
+        return original(outcome, root, **kw)
+
+    conversation._audit_workspace = audit
+    asyncio.run(conversation.run())
+    assert conversation._workspace is None
+    assert "warning: /workspace off could not be audited" in terminal.text
+    assert "session:" in terminal.text.split("could not be audited")[-1]
 
 
 def test_a_refusal_is_sent_it_holds_no_file_text(conn, data_dir, folder):
@@ -394,7 +513,8 @@ def test_what_is_never_sent_still_is_not(conn, data_dir, folder, path, code):
 
 def test_the_side_panel_shows_the_folder(conn, data_dir, folder):
     terminal = ScriptedTerminal([f"/workspace {folder.root}"])
-    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}))
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}),
+                                           environ=ON)
     asyncio.run(conversation.run())
     assert conversation._panel().workspace == str(folder.root.resolve())
     assert conversation._panel().workspace_send == "not needed (mock is synthetic)"
@@ -403,7 +523,7 @@ def test_the_side_panel_shows_the_folder(conn, data_dir, folder):
 def test_the_side_panel_says_what_is_sent(conn, data_dir, folder):
     terminal = ScriptedTerminal([f"/workspace {folder.root}"])
     conversation, _, _ = make_conversation(conn, data_dir, terminal,
-                                           Recording({}, synthetic=False))
+                                           Recording({}, synthetic=False), environ=ON)
     asyncio.run(conversation.run())
     assert conversation._panel().workspace_send == "on for mock, without asking"
     conversation._cmd_workspace("send", "off")
@@ -475,7 +595,7 @@ async def test_the_full_screen_shows_the_folder_and_the_reads(tmp_path, folder):
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
     provider = Recording({QUESTION: plan_reply(READ_APP, READ_UTIL)})
-    tui = Tui(data_dir, provider, environ={}, mcp_config=lambda: NO_LIST)
+    tui = Tui(data_dir, provider, environ=ON, mcp_config=lambda: NO_LIST)
     async with tui.app.run_test(size=(100, 30)) as pilot:
         await tui.send(pilot, f"/workspace {folder.root}")
         await tui.until(pilot, lambda: "Workspace" in tui.side()
