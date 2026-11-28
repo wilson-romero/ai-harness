@@ -105,7 +105,7 @@ HARNESS_DATA_DIR=<carpeta de datos fuera del proyecto> uv run --project <repo de
 Al arrancar, debajo de la cabecera, una línea dice qué pasó:
 
 ```text
-workspace: <ruta> (the folder chat started in); /plan and /agent can read it with workspace.read and workspace.list (reads by rule); send: off for <proveedor>; /workspace off removes it
+workspace: <ruta> (the folder chat started in); /plan and /agent can read it with workspace.read and workspace.list (reads by rule), and /plan can propose workspace.write and workspace.edit (one box per file); send: off for <proveedor>; /workspace off removes it
 workspace: - (the folder chat started in is refused: harness_repo: …; /workspace PATH sets one)
 ```
 

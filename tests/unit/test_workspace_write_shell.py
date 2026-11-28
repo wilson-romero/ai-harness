@@ -271,3 +271,63 @@ def test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer(conn, data
     assert outcome.kind == "refused" and called == []
     assert any("writes_only_in_plan" in line for line in said)
     assert not (folder.root / "docs" / "todo.md").exists()
+
+
+# -- the launch folder as the default work folder (workspace-tools B2-10) -----------------------
+
+
+def _launched(conn, data_dir, launch, responses, lines, approvals=(), environ=None):
+    """`chat` started in `launch`, with no `/workspace` line: the default folder only."""
+    provider = Recording(responses)
+    terminal = ScriptedTerminal(list(lines), list(approvals))
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
+                                           environ=dict(environ or {}),
+                                           mcp_config=lambda: NO_LIST, launch_folder=launch)
+    asyncio.run(conversation.run())
+    return terminal.text, provider
+
+
+def test_the_launch_folder_says_plan_may_propose_writes(conn, data_dir, folder):
+    text, _ = _launched(conn, data_dir, folder.root, {}, [])
+    assert "(the folder chat started in); /plan and /agent can read it" in text
+    assert "/plan can propose workspace.write and workspace.edit (one box per file)" in text
+
+
+def test_a_launch_folder_write_still_asks_one_exact_diff_box_per_file(conn, data_dir, folder):
+    text, provider = _launched(conn, data_dir, folder.root, {
+        ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP),
+        ASK_WRITE: plan_reply(WRITE_TODO, WRITE_NOTE)},
+        [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}", f"/plan {ASK_WRITE}"],
+        approvals=[CODE, CODE, "n", "reject"])
+    assert "workspace.write(" in provider.prompts[-1]
+    assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
+    assert '-    return f"hello, {name}"' in text and '+    return f"hola, {name}"' in text
+    assert text.count("Edit approval requested") == 1
+    assert text.count("Write approval requested") == 2
+    assert (folder.root / "docs" / "todo.md").read_bytes() == b"# Pendiente\n\n- probar\n"
+    assert not (folder.root / "docs" / "note.md").exists()
+    assert _writes(conn) == [("edit", "completed", "edit", "ok", "granted", "applied"),
+                             ("write", "completed", "create", "ok", "granted", "applied"),
+                             ("write", "denied", "create", "ok", "rejected", "not_approved")]
+
+
+def test_a_refused_launch_folder_offers_no_write(conn, data_dir):
+    # The data directory fails `check_root` (data_dir): no folder, so no write tool and no box.
+    text, provider = _launched(conn, data_dir, data_dir, {ASK_WRITE: plan_reply(WRITE_TODO)},
+                               [f"/plan {ASK_WRITE}"], approvals=[CODE])
+    assert "is refused: data_dir" in text
+    assert not any("workspace.write(" in prompt for prompt in provider.prompts)
+    assert "Write approval requested" not in text
+    assert not (data_dir / "docs" / "todo.md").exists()
+    assert _writes(conn) == []
+
+
+def test_agent_cannot_write_in_the_launch_folder(conn, data_dir, folder):
+    text, provider = _launched(conn, data_dir, folder.root, {
+        turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP),
+        turn(3): "Respuesta final sintetica."},
+        [f"/agent {ASK_EDIT}"], approvals=[CODE, CODE, CODE], environ=ON)
+    assert _app(folder) == APP_BEFORE
+    assert "Edit approval requested" not in text
+    assert "workspace.write(" not in provider.prompts[0]
+    assert _writes(conn) == []

@@ -1162,8 +1162,9 @@ class Conversation:
         self._workspace, self._workspace_from = Folder(root), LAUNCH_FOLDER
         self._audit_workspace("set", root, launch=True)
         self._say(f"workspace: {self._workspace_shown()} ({LAUNCH_FOLDER}); /plan and /agent "
-                  "can read it with workspace.read and workspace.list (reads by rule); send: "
-                  f"{self._consent_shown()}; /workspace off removes it")
+                  "can read it with workspace.read and workspace.list (reads by rule), and "
+                  "/plan can propose workspace.write and workspace.edit (one box per file); "
+                  f"send: {self._consent_shown()}; /workspace off removes it")
         self._refresh_panel()
 
     def _cmd_workspace(self, *words: str) -> None:
