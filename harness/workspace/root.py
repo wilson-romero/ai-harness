@@ -20,13 +20,15 @@ mount point (its st_dev differs from its parent's). Containment is decided three
   `MIRROR_SEARCH_ENTRIES` entries or `MIRROR_SEARCH_SECONDS` seconds it refuses the folder
   (`too_large_to_check`) instead of accepting what it did not see (design B1-7).
 
-The home folder is read from the `environ` given, never from this process (one source):
-every absolute folder that `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH` names is
-protected. When none is named the rule cannot be checked, so every folder is refused
-(`home_unknown`). The operating system's folders are refused when the candidate is or
-contains one: the ones the environment names (`SystemRoot`, `windir`, `ProgramFiles`, ...) and
-the fixed POSIX ones (`SYSTEM_PATHS`), each only when it exists. No branch by platform: what
-exists decides.
+The home folder is read from the `environ` given, never from this process's variables: every
+absolute folder that `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH` names is protected. So
+is the one the operating system reports for this user (`pwd`, where it exists; on Windows
+there is no account database, and the variables are the only source), so that overriding
+`HOME` does not unprotect the real one. When no source names one the rule cannot be checked,
+so every folder is refused (`home_unknown`). The operating system's folders are refused when
+the candidate is or contains one: the ones the environment names (`SystemRoot`, `windir`,
+`ProgramFiles`, ...) and the fixed POSIX ones (`SYSTEM_PATHS`), each only when it exists. No
+branch by platform: what exists decides.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ import os
 import stat
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 
 import harness
@@ -93,9 +95,12 @@ def _overlaps(candidate: Path, protected: Path) -> bool:
 
 # How far and how wide the search for a second path goes (B1-6, B1-7). `/System` reaches the
 # repository through `Volumes/Data/Users/...`: the tail's first name is found two levels down.
-# Every entry listed counts, files too; past either bound the folder is refused.
+# Three levels of folders are listed (the candidate, its subfolders and theirs), and every
+# entry listed counts, files too; past either bound the folder is refused. 1 000 000 entries
+# (owner decision after the review of windows-parity-5): a node_modules of 1 200 packages of
+# 90 entries (about 109 000 listed) is accepted.
 MIRROR_SEARCH_DEPTH = 2
-MIRROR_SEARCH_ENTRIES = 100_000
+MIRROR_SEARCH_ENTRIES = 1_000_000
 MIRROR_SEARCH_SECONDS = 5.0
 # The clock of that bound; a test replaces it.
 clock: Callable[[], float] = time.monotonic
@@ -115,17 +120,26 @@ class _Budget:
             raise WorkspaceRefused(
                 "too_large_to_check",
                 "the work folder is too large to check for a second path to the protected "
-                f"folders (more than {MIRROR_SEARCH_ENTRIES} entries within two levels, or "
+                f"folders (more than {MIRROR_SEARCH_ENTRIES} entries listed in it, its "
+                "subfolders and theirs: three levels of folders, or more than "
                 f"{MIRROR_SEARCH_SECONDS:g} s); choose the project folder itself")
+
+
+def _scandir(folder: Path) -> Iterator[os.DirEntry]:
+    with os.scandir(folder) as entries:
+        yield from entries
+
+
+# How the search lists a folder; a test replaces it (to count entries without building them).
+list_folder: Callable[[Path], Iterable[os.DirEntry]] = _scandir
 
 
 def _children(folder: Path, budget: _Budget) -> list[os.DirEntry]:
     found = []
     try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                budget.spend()
-                found.append(entry)
+        for entry in list_folder(folder):
+            budget.spend()
+            found.append(entry)
     except OSError:
         return []
     return sorted(found, key=lambda entry: entry.name)
@@ -223,6 +237,38 @@ def protected_folders(data_dir: Path, environ: Mapping[str, str]) -> list[tuple[
 # The home folder, as the environment given names it (Python's own lookup reads HOME on POSIX
 # and USERPROFILE, then HOMEDRIVE + HOMEPATH, on Windows): every absolute one is protected.
 HOME_VARIABLES = ("HOME", "USERPROFILE")
+
+# The account database of POSIX (`pwd`); Windows has none, and there the variables are the
+# only source. Imported only where it exists: what exists decides, no branch by platform.
+try:
+    import pwd
+except ImportError:
+    pwd = None
+
+
+def _account_home() -> str:
+    """The home folder the operating system reports for this process's user, from the account
+    database, or "" where it reports none: no `pwd` module, no `os.getuid`, or a uid without an
+    entry. It never raises."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir  # type: ignore[union-attr]
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return ""
+
+
+# That lookup; a test replaces it.
+account_home: Callable[[], object] = _account_home
+
+
+def _reported_home() -> str:
+    """What `account_home` gives, as text, or "" when it gives nothing usable or raises."""
+    try:
+        text = account_home()
+    except Exception:  # a protection's extra source: a failing lookup only adds nothing
+        return ""
+    return text.strip() if isinstance(text, str) else ""
+
+
 # The operating system's folders: the ones the environment names, then the fixed POSIX ones.
 # A folder that is or contains one is refused; one inside them is not (`/usr/local/src`,
 # `C:\\ProgramData\\x`, the temporary folders under `/var`).
@@ -251,16 +297,19 @@ def _named_folders(texts: list[str]) -> list[Path]:
 
 
 def home_folders(environ: Mapping[str, str]) -> list[Path]:
-    """Every home folder the environment names; `WorkspaceRefused` (`home_unknown`) if none."""
+    """Every home folder the environment names, and the one the operating system reports for
+    this user; `WorkspaceRefused` (`home_unknown`) if no source names one."""
     texts = [_variable(environ, name) for name in HOME_VARIABLES]
     drive, rest = _variable(environ, "HOMEDRIVE"), _variable(environ, "HOMEPATH")
     if drive and rest:
         texts.append(drive + rest)
+    texts.append(_reported_home())
     found = _named_folders(texts)
     if not found:
         raise WorkspaceRefused("home_unknown", "the home folder cannot be determined (the "
-                                               "environment names no HOME or USERPROFILE), so "
-                                               "the rule that protects it cannot be checked")
+                                               "environment names no HOME or USERPROFILE and "
+                                               "the system reports none), so the rule that "
+                                               "protects it cannot be checked")
     return found
 
 
