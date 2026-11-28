@@ -296,6 +296,7 @@ def test_an_undeterminable_home_folder_refuses_every_folder(tmp_path: Path, monk
         raise RuntimeError("Could not determine home directory.")
 
     monkeypatch.setattr(Path, "home", classmethod(no_home))
+    monkeypatch.setattr(root_module, "account_home", lambda: "")  # no account database either
     (tmp_path / "work").mkdir()
     with pytest.raises(WorkspaceRefused) as caught:
         check_root(str(tmp_path / "work"), data_dir=tmp_path / "data", environ={})
@@ -307,7 +308,8 @@ def test_an_undeterminable_home_folder_refuses_every_folder(tmp_path: Path, monk
                                    ("HOMEDRIVE", "HOMEPATH")])
 def test_the_home_folder_is_read_from_the_environment_given(tmp_path: Path, monkeypatch,
                                                             names: tuple[str, ...]):
-    # One source: the `environ` handed to `check_root`, never this process's environment.
+    # The variables come from the `environ` handed to `check_root`, never from this process's
+    # environment (the system's account database is a second source, tested below).
     home = tmp_path / "users" / "person"
     (home / "code").mkdir(parents=True)
     elsewhere = tmp_path / "elsewhere"
@@ -330,11 +332,67 @@ def test_every_home_folder_the_environment_names_is_protected(tmp_path: Path):
     assert _refused(other, data_dir=tmp_path / "data", environ=environ) == "home"
 
 
-def test_a_relative_home_variable_is_no_home(tmp_path: Path):
+def test_a_relative_home_variable_is_no_home(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(root_module, "account_home", lambda: "")
     (tmp_path / "work").mkdir()
     environ = {"HOME": "relative/home", "USERPROFILE": " "}
     assert _refused(tmp_path / "work", data_dir=tmp_path / "data",
                     environ=environ) == "home_unknown"
+
+
+def test_the_home_folder_the_system_reports_is_protected_too(tmp_path: Path, monkeypatch):
+    # Independent review of windows-parity-5: with HOME overridden, the real home folder was
+    # no longer covered by the `home` rule. The system's own answer is protected as well.
+    harmless = tmp_path / "harmless"
+    harmless.mkdir()
+    reported = tmp_path / "accounts" / "person"
+    (reported / "code").mkdir(parents=True)
+    monkeypatch.setattr(root_module, "account_home", lambda: str(reported))
+    environ = {"HOME": str(harmless)}
+    data = tmp_path / "data"
+    assert _refused(reported, data_dir=data, environ=environ) == "home"
+    assert _refused(tmp_path / "accounts", data_dir=data, environ=environ) == "home"
+    assert _refused(harmless, data_dir=data, environ=environ) == "home"
+    check_root(str(reported / "code"), data_dir=data, environ=environ)
+    # Alone, with no variable at all, it is a home folder: no `home_unknown`.
+    assert _refused(tmp_path / "accounts", data_dir=data, environ={}) == "home"
+
+
+@pytest.mark.parametrize("answer", [None, "", "  ", "relative/home", 42, "a\x00b"])
+def test_a_useless_system_home_is_ignored(tmp_path: Path, monkeypatch, answer):
+    (tmp_path / "work").mkdir()
+    monkeypatch.setattr(root_module, "account_home", lambda: answer)
+    assert _refused(tmp_path / "work", data_dir=tmp_path / "data", environ={}) == "home_unknown"
+
+
+@pytest.mark.parametrize("error", [KeyError, OSError, ImportError, AttributeError, ValueError])
+def test_a_system_home_lookup_that_fails_is_ignored(tmp_path: Path, monkeypatch, error):
+    def fails():
+        raise error("no entry")
+
+    (tmp_path / "work").mkdir()
+    monkeypatch.setattr(root_module, "account_home", fails)
+    assert _refused(tmp_path / "work", data_dir=tmp_path / "data", environ={}) == "home_unknown"
+    environ = {"HOME": str(tmp_path / "home")}
+    check_root(str(tmp_path / "work"), data_dir=tmp_path / "data", environ=environ)
+
+
+def test_the_account_lookup_never_raises(monkeypatch):
+    # Without the module (Windows has no `pwd`), without `getuid`, and with a uid that has no
+    # entry in the account database: no home folder, never an exception.
+    monkeypatch.setattr(root_module, "pwd", None)
+    assert root_module._account_home() == ""
+    monkeypatch.undo()
+    if root_module.pwd is None or not hasattr(os, "getuid"):
+        pytest.skip("no account database on this machine (the environment is the only source)")
+
+    def no_entry(uid):
+        raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+    monkeypatch.setattr(root_module.pwd, "getpwuid", no_entry)
+    assert root_module._account_home() == ""
+    monkeypatch.delattr(os, "getuid")
+    assert root_module._account_home() == ""
 
 
 @pytest.mark.parametrize("name", ["SystemRoot", "SYSTEMROOT", "windir", "ProgramFiles",
@@ -434,6 +492,71 @@ def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path)
     started = time.monotonic()
     check_root(str(project), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
     assert time.monotonic() - started < 2.0
+
+
+class _Entry:
+    """What the search reads of a listed entry, without a file on disk behind it."""
+
+    def __init__(self, folder: Path, name: str, is_folder: bool) -> None:
+        self.name, self.path, self._folder = name, str(folder / name), is_folder
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return self._folder
+
+
+def _node_modules_lister(project: Path, packages: int, entries: int):
+    # As `project/node_modules/<packages>/<entries files each>`, listed without building it.
+    modules = project / "node_modules"
+
+    def listing(folder: Path):
+        if folder == project:
+            return [_Entry(folder, "node_modules", True), _Entry(folder, "src", True)]
+        if folder == modules:
+            return [_Entry(folder, f"package-{index:04}", True) for index in range(packages)]
+        if folder.parent == modules:
+            return [_Entry(folder, f"file-{index:02}.js", False) for index in range(entries)]
+        return []
+
+    return listing
+
+
+def test_a_node_modules_of_108_000_entries_is_accepted(tmp_path: Path, monkeypatch):
+    # Owner decision (independent review of windows-parity-5): a JavaScript project whose
+    # node_modules has 1 200 packages of 90 entries (2 + 1 200 + 108 000 listed) was refused
+    # with the old bound of 100 000 entries.
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(root_module, "list_folder", _node_modules_lister(project, 1200, 90))
+    check_root(str(project), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+
+
+def test_a_folder_past_the_real_entry_bound_is_refused(tmp_path: Path, monkeypatch):
+    # The bound itself, not a lowered one: one entry more than it allows refuses the folder.
+    big = tmp_path / "big"
+    big.mkdir()
+    entry = _Entry(big, "file.js", False)
+    entries = root_module.MIRROR_SEARCH_ENTRIES
+    monkeypatch.setattr(root_module, "list_folder", lambda folder: [entry] * (entries + 1))
+    with pytest.raises(WorkspaceRefused) as caught:
+        check_root(str(big), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+    assert caught.value.code == "too_large_to_check"
+    assert f"more than {entries} entries" in caught.value.detail
+    # The search lists the folder, its subfolders and theirs: three levels, not two.
+    assert "three levels" in caught.value.detail and "two levels" not in caught.value.detail
+    monkeypatch.setattr(root_module, "list_folder", lambda folder: [entry] * entries)
+    check_root(str(big), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+
+
+def test_the_search_lists_three_levels_of_folders(tmp_path: Path, monkeypatch):
+    listed = []
+    real = root_module.list_folder
+    monkeypatch.setattr(root_module, "list_folder",
+                        lambda folder: listed.append(folder) or real(folder))
+    deep = tmp_path / "top" / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    check_root(str(tmp_path / "top"), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
+    top = (tmp_path / "top").resolve()
+    assert listed == [top, top / "a", top / "a" / "b"]
 
 
 def test_a_link_inside_the_folder_is_no_second_path(tmp_path: Path):

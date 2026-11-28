@@ -144,6 +144,10 @@ def test_ctrl_c_interrupts_the_question_not_the_screen(data_dir):
         # "interrupted: request <id> is uncertain: the prompt ...": the pane may wrap the
         # line between any two words (tui-spacing moved the text column), never inside one.
         child.read_until("uncertain:")
+        # The notice comes before the core waits for a line again, and an Enter before that
+        # is refused (no type-ahead, D6): `/exit` stayed in the input on a loaded machine
+        # (2026-11-28). The ready hint is drawn only once the core waits.
+        child.read_until(READY)
         child.type("/exit\r")
         assert child.wait() == 0
     finally:

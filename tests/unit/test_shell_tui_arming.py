@@ -51,12 +51,17 @@ class Clock:
         return self.now
 
 
-@pytest.fixture
-def clock(monkeypatch) -> Clock:
+def use_test_clock(monkeypatch) -> Clock:
+    """The box and every Textual message read the returned clock (for other test files)."""
     fake = Clock()
     monkeypatch.setattr(ApprovalScreen, "clock", staticmethod(fake))
     monkeypatch.setattr(textual.message, "_time", SimpleNamespace(get_time=fake))
     return fake
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    return use_test_clock(monkeypatch)
 
 
 async def _open(tui, pilot) -> ApprovalScreen:
