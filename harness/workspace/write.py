@@ -28,6 +28,7 @@ import json
 import os
 import secrets
 import stat
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +62,13 @@ BOM = b"\xef\xbb\xbf"
 WRITE_FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
                | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
                | getattr(os, "O_CLOEXEC", 0))
+# Names Python runs or imports by itself when it starts (review of `1adfc1f`, finding 7; owner
+# decision 11): never written, wherever they are in the folder.
+AUTO_RUN_NAMES = frozenset({"sitecustomize.py", "usercustomize.py"})
+AUTO_RUN_SUFFIXES = (".pth",)
+AUTO_RUN_FOLDERS = frozenset({"site-packages", "dist-packages"})
+NO_NEWLINE = "\\ No newline at end of file"
+STALE_TEMP_S = 60  # a temporary older than this is a dead write's (finding 5)
 _LINE_CODES = {"invisible_character": "invisible_in_content",
                "not_nfc": "not_nfc_content",
                "credential_in_plan": "credential_in_content"}
@@ -212,6 +220,11 @@ def writable_parts(relative: str) -> tuple[str, ...]:
     check_names(parts)
     if any(part.startswith(".") for part in parts):
         raise WorkspaceRefused("hidden_target", "nothing is written in a hidden file or folder")
+    name = parts[-1].casefold()
+    if (name in AUTO_RUN_NAMES or name.endswith(AUTO_RUN_SUFFIXES)
+            or any(part.casefold() in AUTO_RUN_FOLDERS for part in parts[:-1])):
+        raise WorkspaceRefused("auto_run_target", "Python runs this file by itself when it "
+                               "starts (.pth, sitecustomize, site-packages): not written")
     return parts
 
 
@@ -247,24 +260,44 @@ def view_lines(view: str) -> list[str]:
     return lines
 
 
+def _lf_lines(view: str) -> list[str]:
+    """`_ended_lines` split at LF only (never at U+2028, form feed or other line breaks)."""
+    parts = view.split("\n")
+    lines = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        lines.append(parts[-1])
+    return lines
+
+
 def render_diff(relative: str, old_view: str | None, new_view: str) -> tuple[str, ...]:
-    """The unified diff the box shows: every old line made visible (`<U+XXXX>`)."""
-    before = view_lines(old_view) if old_view is not None else []
+    """The unified diff the box shows, as git writes it: the two file lines, then hunks of
+    `@@` lines and body lines; a body line without a final newline is followed by
+    `\\ No newline at end of file`. Only the first two lines and difflib's own `@@` lines are
+    headers: every body line is made visible (`<U+XXXX>`), whatever it starts with."""
+    before = _lf_lines(old_view) if old_view is not None else []
     source = f"a/{relative}" if old_view is not None else "/dev/null"
+    raw = list(difflib.unified_diff(before, _lf_lines(new_view), source, f"b/{relative}",
+                                    n=CONTEXT_LINES, lineterm=""))
     shown: list[str] = []
-    for line in difflib.unified_diff(before, view_lines(new_view), source, f"b/{relative}",
-                                     n=CONTEXT_LINES, lineterm=""):
-        if line.startswith(("--- ", "+++ ", "@@ ")):
+    for index, line in enumerate(raw):
+        if index < 2 or (line.startswith("@@ ") and line.endswith(" @@")):
             shown.append(line)
-        else:
-            shown.append(line[:1] + visible(line[1:]))
+            continue
+        text = line[1:]
+        ended = text.endswith("\n")
+        shown.append(line[:1] + visible(text[:-1] if ended else text))
+        if not ended:
+            shown.append(NO_NEWLINE)
     for line in shown:
-        assert terminal_safe(line) == line  # nothing a terminal would act on, nothing dropped
+        if terminal_safe(line) != line:  # never: `visible` leaves nothing a terminal acts on
+            raise WorkspaceRefused("invisible_in_content",
+                                   "a line of the diff cannot be shown as it is")
     return tuple(shown)
 
 
 def _counts(diff: tuple[str, ...]) -> tuple[int, int]:
-    body = [line for line in diff if not line.startswith(("--- ", "+++ ", "@@ "))]
+    body = [line for index, line in enumerate(diff)
+            if index >= 2 and not (line.startswith("@@ ") and line.endswith(" @@"))]
     return sum(line.startswith("+") for line in body), sum(line.startswith("-") for line in body)
 
 
@@ -320,6 +353,8 @@ def prepare_write(root: Root, relative: str, lines: Sequence[str]) -> Change:
     diff = render_diff(relative, None, text)
     _check_diff(diff)
     added, removed = _counts(diff)
+    if not added:
+        raise WorkspaceRefused("no_change", "write needs at least one line")
     return Change("create", relative, parts, (parent.info.st_dev, parent.info.st_ino), None,
                   None, new_raw, None, "lf", False, True, diff, added, removed)
 
@@ -347,16 +382,9 @@ def prepare_edit(root: Root, relative: str, old_lines: Sequence[str],
     reads.check(located.relative, hashlib.sha256(raw).hexdigest(), info)
     if not info.st_mode & stat.S_IWUSR:
         raise WorkspaceRefused("read_only", "the file is read-only; its mode is not changed")
-    old, new = "\n".join(old_lines), "\n".join(new_lines)
-    if not old or old == new:
-        raise WorkspaceRefused("no_change", "the old text is empty or equal to the new one")
-    count = view.count(old)
-    if count == 0:
-        raise WorkspaceRefused("no_match", "the old text is not in the file; read it again")
-    if count > 1:
-        raise WorkspaceRefused("ambiguous_match", f"the old text appears {count} times; give "
-                               "more lines so that it appears once")
-    new_view = view.replace(old, new, 1)
+    if not old_lines or list(old_lines) == list(new_lines):
+        raise WorkspaceRefused("no_change", "the old lines are empty or equal to the new ones")
+    new_view = _replace_block(view, list(old_lines), list(new_lines))
     new_text = new_view.replace("\n", "\r\n") if style == "crlf" else new_view
     check_text(new_text)
     new_raw = (BOM if bom else b"") + new_text.encode("utf-8")
@@ -364,10 +392,35 @@ def prepare_edit(root: Root, relative: str, old_lines: Sequence[str],
     diff = render_diff(relative, view, new_view)
     _check_diff(diff)
     added, removed = _counts(diff)
+    if not added and not removed:
+        raise WorkspaceRefused("no_change", "the edit changes nothing")
     folder = os.lstat(located.path.parent)
+    # Finding 6: the permission bits only; setuid, setgid and sticky are not carried over.
     return Change("edit", located.relative, parts, (folder.st_dev, folder.st_ino), raw,
-                  (info.st_dev, info.st_ino), new_raw, stat.S_IMODE(info.st_mode), style, bom,
-                  view.endswith("\n"), diff, added, removed)
+                  (info.st_dev, info.st_ino), new_raw, stat.S_IMODE(info.st_mode) & 0o777,
+                  style, bom, new_view.endswith("\n") or new_view == "", diff, added, removed)
+
+
+def _replace_block(view: str, old: list[str], new: list[str]) -> str:
+    """`view` with the one block of whole lines equal to `old` replaced by `new` (finding 4:
+    never a part of a line). The final newline of the file is kept as it is."""
+    lines = view.split("\n")
+    final = view.endswith("\n")
+    if final:
+        lines.pop()
+    size = len(old)
+    starts = [i for i in range(len(lines) - size + 1) if lines[i:i + size] == old]
+    if not starts:
+        raise WorkspaceRefused("no_match", "the old lines are not in the file as whole lines; "
+                               "read it again")
+    if len(starts) > 1:
+        raise WorkspaceRefused("ambiguous_match", f"the old lines appear {len(starts)} times; "
+                               "give more lines so that they appear once")
+    start = starts[0]
+    result = lines[:start] + new + lines[start + size:]
+    if not result:
+        return ""
+    return "\n".join(result) + ("\n" if final else "")
 
 
 # -- apply -------------------------------------------------------------------------------------
@@ -468,6 +521,34 @@ def _check_before_publish(root: Root, change: Change, folder: Path, target: Path
         raise _changed("the file changed just before writing")
 
 
+def sweep_temps(folder: Path, name: str, now: float | None = None) -> int:
+    """Remove the temporaries a killed write of `name` left in `folder` (finding 5): only
+    regular files with one link, named exactly as this module names them, older than
+    STALE_TEMP_S (a younger one may be another harness's write in course)."""
+    prefix = f".{name}{TEMP_INFIX}"
+    now = time.time() if now is None else now
+    removed = 0
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return 0
+    for entry in entries:
+        middle = entry[len(prefix):-len(".tmp")] if entry.startswith(prefix) \
+            and entry.endswith(".tmp") else ""
+        if len(middle) != 16 or any(c not in "0123456789abcdef" for c in middle):
+            continue
+        path = folder / entry
+        try:
+            info = os.lstat(path)
+            if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                    and now - info.st_mtime > STALE_TEMP_S):
+                os.unlink(path)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def read_back(root: Root, relative: str) -> str:
     """The SHA-256 of a file of the folder, read by the confined read path."""
     located = locate(root, check_relative(relative))
@@ -487,6 +568,7 @@ def apply_change(root: Root, change: Change,
     folder = root.path.joinpath(*change.parts[:-1])
     target = folder / change.parts[-1]
     temp = folder / f".{change.parts[-1]}{TEMP_INFIX}{secrets.token_hex(8)}.tmp"
+    sweep_temps(folder, change.parts[-1])
     _write_temp(temp, change)
     try:
         if before_publish is not None:

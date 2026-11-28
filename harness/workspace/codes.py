@@ -94,6 +94,7 @@ WRITE_CODES = (
     "write_failed",
     "list_changed",
     "uncertain",  # never a refusal: the outcome of a write that cannot be confirmed
+    "auto_run_target",  # review of 1adfc1f, finding 7: .pth, sitecustomize, site-packages
 )
 WRITE_RESULT_CODES = tuple(dict.fromkeys((*CODES, *WRITE_CODES)))
 

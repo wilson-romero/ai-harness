@@ -20,6 +20,9 @@ from harness.workspace.codes import WorkspaceRefused
 from tests.workspace_support import builder, built, root  # noqa: F401 - fixtures
 
 FOLDER = "f" * 64
+GREET = "def greet(name: str) -> str:"  # whole lines of src/app.py (edit matches whole lines)
+HOLA = "def hola(name: str) -> str:"
+SALUDA = "def saluda(name: str) -> str:"
 
 
 def sha(path: Path) -> str:
@@ -125,14 +128,14 @@ def test_no_match_and_no_change_are_refused(root):
     reads = reads_of(root, "src/app.py")
     assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["nowhere"], ["x"], reads)) \
         == "no_match"
-    assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["def greet"], ["def greet"],
+    assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET], [GREET],
                                           reads)) == "no_change"
     assert code_of(lambda: w.prepare_edit(root, "src/app.py", [], ["x"], reads)) == "no_change"
 
 
 def test_a_file_not_read_is_not_edited(root):
     before = sha(root.path / "src" / "app.py")
-    assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                                           w.Reads())) == "not_read"
     assert sha(root.path / "src" / "app.py") == before
 
@@ -141,7 +144,7 @@ def test_a_file_changed_since_it_was_read_is_not_edited(root):
     reads = reads_of(root, "src/app.py")
     path = root.path / "src" / "app.py"
     path.write_bytes(path.read_bytes() + b"# changed by someone else\n")
-    assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                                           reads)) == "changed_since_read"
 
 
@@ -151,23 +154,23 @@ def test_a_file_replaced_by_a_copy_since_it_was_read_is_not_edited(root):
     data = path.read_bytes()
     path.unlink()
     path.write_bytes(data)  # the same bytes, another file
-    assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                                           reads)) == "changed_since_read"
 
 
 def test_an_applied_edit_is_recorded_so_a_chained_edit_is_accepted(root):
     reads = reads_of(root, "src/app.py")
-    first = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"], reads)
+    first = w.prepare_edit(root, "src/app.py", [GREET], [HOLA], reads)
     applied = w.apply_change(root, first)
     reads.record("src/app.py", applied.sha256, applied.device, applied.inode)
-    second = w.prepare_edit(root, "src/app.py", ["def hola"], ["def saluda"], reads)
+    second = w.prepare_edit(root, "src/app.py", [HOLA], [SALUDA], reads)
     w.apply_change(root, second)
     assert b"def saluda" in (root.path / "src" / "app.py").read_bytes()
 
 
 def test_a_file_changed_while_the_box_is_open_is_not_written(root):
     path = root.path / "src" / "app.py"
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
     path.write_bytes(path.read_bytes() + b"# edited meanwhile\n")
     changed = sha(path)
@@ -239,7 +242,7 @@ def test_the_permission_bits_are_kept_and_a_read_only_file_is_refused(root):
 ])
 def test_a_line_that_cannot_be_shown_as_it_is_is_refused(root, line, code):
     assert code_of(lambda: w.prepare_write(root, "docs/new.txt", ["ok", line])) == code
-    assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["def greet"], [line],
+    assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET], [line],
                                           reads_of(root, "src/app.py"))) == code
 
 
@@ -247,7 +250,7 @@ def test_a_credential_in_the_new_content_is_refused_never_masked(root):
     key = builder.fake_aws_key()
     assert code_of(lambda: w.prepare_write(root, "docs/new.txt", [f"key = {key}"])) \
         == "credential_in_content"
-    assert code_of(lambda: w.prepare_edit(root, "src/app.py", ["def greet"],
+    assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET],
                                           [f"def greet():  # {key}"],
                                           reads_of(root, "src/app.py"))) \
         == "credential_in_content"
@@ -280,7 +283,7 @@ def _hash(change, **over):
 
 
 def test_the_hash_covers_every_field_of_what_is_written_and_shown(root):
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
     base = _hash(change)
     assert base == _hash(change) and len(base) == 64
@@ -304,7 +307,7 @@ def test_the_hash_covers_every_field_of_what_is_written_and_shown(root):
 def test_what_is_applied_must_be_what_was_shown(root):
     path = root.path / "src" / "app.py"
     before = sha(path)
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
     other = dataclasses.replace(change, new_raw=change.new_raw.replace(b"hola", b"evil"))
     assert code_of(lambda: w.apply_change(root, other)) == "changed_since_prepare"
@@ -317,7 +320,7 @@ def test_what_is_applied_must_be_what_was_shown(root):
 def test_a_replace_the_system_refuses_is_target_busy_and_leaves_no_temp(root, monkeypatch):
     path = root.path / "src" / "app.py"
     before = sha(path)
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
 
     def busy(source, target):
@@ -330,7 +333,7 @@ def test_a_replace_the_system_refuses_is_target_busy_and_leaves_no_temp(root, mo
 
 def test_a_target_swapped_just_before_publishing_is_not_replaced(root, monkeypatch):
     path = root.path / "src" / "app.py"
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
 
     def swap(target: Path) -> None:
@@ -367,7 +370,7 @@ def test_the_pre_image_is_kept_before_publishing_and_is_owner_only(root, data_di
 
     path = root.path / "src" / "app.py"
     before = path.read_bytes()
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
     seen: list[bytes] = []
 
@@ -403,7 +406,7 @@ def test_a_pre_image_that_cannot_be_saved_writes_nothing(root, data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / undo.UNDO_DIR).write_text("not a folder")
     before = sha(root.path / "src" / "app.py")
-    change = w.prepare_edit(root, "src/app.py", ["def greet"], ["def hola"],
+    change = w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                             reads_of(root, "src/app.py"))
     assert code_of(lambda: w.apply_change(
         root, change, lambda c: undo.keep(data_dir, "call-3", c, FOLDER))) == "write_failed"

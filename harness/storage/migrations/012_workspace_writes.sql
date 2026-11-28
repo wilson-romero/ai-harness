@@ -29,7 +29,7 @@ CREATE TABLE workspace_writes (
                     'mixed_newlines', 'read_only', 'not_read', 'changed_since_read',
                     'changed_since_prepare', 'invisible_in_content', 'not_nfc_content',
                     'credential_in_content', 'diff_too_large', 'target_busy', 'write_failed',
-                    'list_changed', 'uncertain')),
+                    'list_changed', 'uncertain', 'auto_run_target')),
     approval       TEXT NOT NULL CHECK (approval IN
                    ('not_asked', 'granted', 'rejected', 'expired', 'undecided')),
     means          TEXT CHECK (means IS NULL OR means IN ('code', 'button')),

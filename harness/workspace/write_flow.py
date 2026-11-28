@@ -41,7 +41,7 @@ from harness.workspace.write import (
 WRITE_BUTTON_QUESTION = ("Approve writes this one file now, exactly as the diff shows; Reject "
                          "writes nothing.")
 WARNING = ("this file is written with your account, with no sandbox; another tool may run it "
-           "later (make, npm, pytest)")
+           "later (make, npm, pytest, a virtual environment's Python)")
 
 
 @dataclass(frozen=True)
@@ -79,14 +79,19 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
     old = len(change.old_raw) if change.old_raw is not None else 0
     what = ("a new file (it does not exist)" if change.kind == "create"
             else "an edit of a file read in this session")
-    mode = f"{change.mode:o}" if change.mode is not None else "new (666 less the umask)"
+    mode = (f"{change.mode:o} (setuid, setgid and sticky are not kept)"
+            if change.mode is not None else "new (666 less the umask)")
+    before = (change.old_raw is None or change.old_raw == b""
+              or change.old_raw.endswith(b"\n"))
+    final = ("yes" if change.final_newline else "no") if change.kind == "create" else (
+        f"{'yes' if before else 'no'} -> {'yes' if change.final_newline else 'no'}")
     return [
         f"{'Write' if change.kind == 'create' else 'Edit'} approval requested",
         f"  file:     {terminal_safe(change.relative)}: {what}",
         f"  folder:   {terminal_safe(where)} (keyed hash {folder[:16]})",
         f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
         f"  format:   newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
-        f"newline {'yes' if change.final_newline else 'no'}, mode {mode}",
+        f"newline {final}, mode {mode}",
         f"  source:   {source}",
         f"  warning:  {WARNING}",
         "  shown:    the diff below is exactly what is written; an old line's invisible "
@@ -99,7 +104,28 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
 def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
                data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
                source: str, asker: Asker) -> WriteOutcome:
-    """One file change, from its arguments to its rows (see the module docstring)."""
+    """One file change, from its arguments to its rows (see the module docstring). An error
+    the harness did not foresee (review of `1adfc1f`, finding 3) never ends the conversation:
+    before the publication it leaves a `refused`/`write_failed` row and nothing written; while
+    applying, `_apply` closes its rows as `uncertain`."""
+    try:
+        return _run_change(tool, arguments, call, conn=conn, key=key, data_dir=data_dir,
+                           root=root, folder=folder, reads=reads, session=session,
+                           source=source, asker=asker)
+    except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
+        kind = "create" if tool == "write" else "edit"
+        detail = f"an unexpected error ({type(exc).__name__}); nothing was written"
+        try:
+            call_id = record_write(conn, key, call, kind=kind, code="write_failed",
+                                   state="refused")
+        except Exception:  # noqa: BLE001 - the database itself failed: say so, no row
+            call_id = ""
+        return WriteOutcome("refused", "write_failed", detail, call_id)
+
+
+def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
+                data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
+                source: str, asker: Asker) -> WriteOutcome:
     recover_writes(conn, data_dir)
     kind = "create" if tool == "write" else "edit"
     started = time.monotonic()
@@ -157,6 +183,10 @@ def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn
         except WriteUncertain as uncertain:
             finish_write(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
             return WriteOutcome("uncertain", "uncertain", uncertain.detail, call_id)
+        except Exception as exc:  # noqa: BLE001 - mid-write: the file may or may not have changed
+            finish_write(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
+            return WriteOutcome("uncertain", "uncertain",
+                                f"an unexpected error ({type(exc).__name__})", call_id)
         finish_write(conn, call_id, code=OK, state="applied", duration_ms=took())
         reads.record(change.relative, applied.sha256, applied.device, applied.inode)
         return WriteOutcome("applied", OK, f"{applied.size} bytes", call_id, applied.sha256)
