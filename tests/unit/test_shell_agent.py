@@ -585,6 +585,50 @@ def _send_hash(conn, loop_id: str, text: str) -> str:
                     content=text).sha256
 
 
+# workspace-tools B2-12 (owner decision of 2026-11-28): the work folder's own reads go back
+# without the box; anything else (an MCP tool's result) still asks it, once per loop.
+READ_APP = {"id": "w", "server": "workspace", "tool": "read", "args": {"path": "src/app.py"}}
+
+
+def _with_folder(tmp_path):
+    from tests.workspace_support import builder
+    return builder.build(tmp_path / "base")
+
+
+def test_a_plan_mixing_a_workspace_read_and_an_mcp_tool_still_asks_the_box(
+        conn, data_dir, mcp, tmp_path):
+    folder = _with_folder(tmp_path)
+    provider = LoopMock({turn(1): plan_reply(READ_APP, ALPHA), turn(2): FINAL},
+                        synthetic=False)
+    terminal = _run(conn, data_dir, mcp, provider, [f"/workspace {folder.root}", AGENT_LINE],
+                    approvals=[CODE])
+    assert terminal.text.count("Send approval requested") == 1
+    assert len(provider.prompts) == 2 and "def greet" in provider.prompts[1]
+
+
+def test_a_workspace_turn_then_an_mcp_turn_asks_the_box_before_the_mcp_results(
+        conn, data_dir, mcp, tmp_path):
+    folder = _with_folder(tmp_path)
+    provider = LoopMock({turn(1): plan_reply(READ_APP), turn(2): plan_reply(ALPHA),
+                         turn(3): FINAL}, synthetic=False)
+    terminal = _run(conn, data_dir, mcp, provider, [f"/workspace {folder.root}", AGENT_LINE],
+                    approvals=[CODE])
+    assert terminal.text.count("Send approval requested") == 1 and len(terminal.questions) == 1
+    shown = terminal.shown
+    box = shown.index("Send approval requested")
+    sends = [i for i, line in enumerate(shown) if ": sending " in line]
+    assert len(sends) == 2 and sends[0] < box < sends[1]  # the workspace turn went unasked
+    assert len(provider.prompts) == 3
+
+
+def test_a_workspace_only_loop_sends_without_any_box(conn, data_dir, mcp, tmp_path):
+    folder = _with_folder(tmp_path)
+    provider = LoopMock({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
+    terminal = _run(conn, data_dir, mcp, provider, [f"/workspace {folder.root}", AGENT_LINE])
+    assert terminal.questions == [] and "Send approval requested" not in terminal.text
+    assert len(provider.prompts) == 2 and "def greet" in provider.prompts[1]
+
+
 def test_a_provider_outside_the_machine_asks_once_with_the_exact_text(conn, data_dir, mcp):
     provider = LoopMock(THREE, synthetic=False)
     terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE], approvals=[CODE])

@@ -164,6 +164,8 @@ def make_conversation(
     # workspace-tools B2-10: the folder `chat` was started in. None (the default): no launch
     # folder, so a test never depends on pytest's own current directory (the repository).
     launch_folder: Path | None = None,
+    # B2-10, review finding a: `chat` could not read its current directory (gone).
+    launch_unavailable: bool = False,
 ) -> tuple[Conversation, SessionService, object]:
     provider = provider if provider is not None else CountingProvider()
 
@@ -196,6 +198,7 @@ def make_conversation(
         mcp_config=mcp_config,
         clock=clock,
         launch_folder=launch_folder,
+        launch_unavailable=launch_unavailable,
     ))
     return conversation, service, provider
 

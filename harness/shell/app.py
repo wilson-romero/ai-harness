@@ -54,7 +54,8 @@ def stdio_is_terminal() -> bool:
 def launch_folder() -> Path | None:
     """The folder `chat` was started in (workspace-tools B2-10): taken once, before anything
     else, and offered to the conversation as its default work folder, which `check_root`
-    accepts or refuses like any `/workspace PATH`. None when the current directory is gone."""
+    accepts or refuses like any `/workspace PATH`. None when the current directory is gone or
+    cannot be read: the conversation then says so with its reason (`launch_unavailable`)."""
     try:
         return Path.cwd()
     except OSError:
@@ -159,7 +160,8 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
             return asyncio.run(run)
 
         try:
-            return full_screen(lambda: converse(args, settings, terminal, in_thread, launch))
+            return full_screen(lambda: converse(args, settings, terminal, in_thread, launch,
+                                               launch is None))
         except Exception as error:  # noqa: BLE001 - only FullScreenUnavailable is caught
             if type(error).__name__ != "FullScreenUnavailable":
                 raise
@@ -171,11 +173,11 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
         with interrupts_to(conversation):
             return asyncio.run(run)
 
-    return converse(args, settings, terminal, in_main, launch)
+    return converse(args, settings, terminal, in_main, launch, launch is None)
 
 
 def converse(args: argparse.Namespace, settings: Settings, terminal: ConversationTerminal,
-             runner: Runner, launch: Path | None = None) -> int:
+             runner: Runner, launch: Path | None = None, launch_unavailable: bool = False) -> int:
     """Open the database, recover, build the conversation and run it with `runner`, all in
     the thread that calls this: the connection is used in that thread only."""
     factory = _one_instance_per_name(provider_factory(settings))
@@ -200,6 +202,7 @@ def converse(args: argparse.Namespace, settings: Settings, terminal: Conversatio
             memory=lambda: load_memory_settings(os.environ),
             skills=lambda: load_skill_settings(os.environ),
             launch_folder=launch,
+            launch_unavailable=launch_unavailable,
             **({"columns": width} if width is not None else {}),
             **({"layout": layout} if layout is not None else {}),
         ))

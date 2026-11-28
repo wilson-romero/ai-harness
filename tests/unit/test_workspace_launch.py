@@ -2,8 +2,9 @@
 
 The launch folder is injected (`make_conversation(launch_folder=...)`, `ConversationDeps.
 launch_folder`): no test depends on the real current directory of pytest, which is the
-repository and so refused. It goes through the same `check_root` as `/workspace PATH`, gives
-no consent, and a refusal never stops the conversation.
+repository and so refused. It goes through the same `check_root` as `/workspace PATH`, sends
+what `/agent` reads unless `/workspace send off` (B2-12, like any accepted folder), and a
+refusal never stops the conversation.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from harness.shell import app
 from harness.workspace import session as workspace
 from harness.workspace.root import HARNESS_REPO
 from tests.plan_support import plan_reply, rows
-from tests.shell_support import CODE, ScriptedTerminal, make_conversation
+from tests.shell_support import ScriptedTerminal, make_conversation
 from tests.unit.test_workspace_shell import (
     FINAL,
     NO_LIST,
@@ -54,8 +55,9 @@ def test_chat_started_in_an_accepted_folder_takes_it_and_says_so(conn, data_dir,
     root = folder.root.resolve()
     text, conversation, _ = _start(conn, data_dir, folder.root, ["/workspace", "/status"])
     assert conversation._workspace is not None and conversation._workspace.root.path == root
-    assert f"workspace: {root} ({LAUNCH}); /plan and /agent can read it" in text
-    assert "/workspace off removes it" in text
+    assert f"workspace: {root} ({LAUNCH}); the model may read files here and /agent sends " \
+           "what it reads to mock without asking (mock is synthetic: nothing leaves this " \
+           "machine); /workspace off removes it" in text
     assert f"workspace: {root} (from {LAUNCH}); send: not needed" in text  # /workspace
     assert f"workspace: {root}, send: not needed" in text  # /status
     assert conversation._panel().workspace == str(root)
@@ -98,6 +100,60 @@ def test_a_check_that_fails_unexpectedly_never_stops_chat(conn, data_dir, folder
     assert conversation._workspace is None
     assert f"workspace: - ({LAUNCH} could not be checked" in text
     assert "session:" in text and "Traceback" not in text
+
+
+def _failing_folder_audit(monkeypatch):
+    """The database refuses the `workspace.folder` audit row (a locked or broken file)."""
+    import sqlite3
+
+    from harness.shell import conversation as module
+    real = module.repo.insert_audit
+
+    def insert_audit(conn, *, event_type, **kwargs):
+        if event_type == "workspace.folder":
+            raise sqlite3.OperationalError("synthetic: database is locked")
+        return real(conn, event_type=event_type, **kwargs)
+
+    monkeypatch.setattr(module.repo, "insert_audit", insert_audit)
+
+
+def test_an_audit_that_fails_on_an_accepted_folder_never_stops_chat(conn, data_dir, folder,
+                                                                    monkeypatch):
+    """Independent review, finding d: the docstring says `_launch_workspace` never raises;
+    the audit row was written outside its `try`. The folder is then not set, and why."""
+    _failing_folder_audit(monkeypatch)
+    text, conversation, _ = _start(conn, data_dir, folder.root, ["/workspace", "/status"])
+    assert conversation._workspace is None
+    assert f"workspace: - ({LAUNCH} could not be recorded in the audit; /workspace PATH " \
+           "sets one)" in text
+    assert f"workspace: - (none set; {LAUNCH} was refused: unrecorded;" in text
+    assert "session:" in text and "Traceback" not in text
+
+
+def test_an_audit_that_fails_on_a_refused_folder_never_stops_chat(conn, data_dir, monkeypatch):
+    _failing_folder_audit(monkeypatch)
+    text, conversation, _ = _start(conn, data_dir, HARNESS_REPO, ["/status"])
+    assert conversation._workspace is None
+    assert f"workspace: - ({LAUNCH} is refused: harness_repo:" in text
+    assert "warning: the refusal of the folder chat started in could not be audited" in text
+    assert "session:" in text and "Traceback" not in text
+
+
+def test_a_current_directory_that_is_gone_is_said_with_its_reason(conn, data_dir):
+    """Independent review, finding a: `launch_folder()` gives None when the current
+    directory is gone or unreadable; that start said nothing. Now it says why."""
+    terminal = ScriptedTerminal(["/workspace", "/new otra"])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}),
+                                           environ={}, mcp_config=lambda: NO_LIST,
+                                           launch_unavailable=True)
+    asyncio.run(conversation.run())
+    text = terminal.text
+    assert conversation._workspace is None
+    line = (f"workspace: - ({LAUNCH} is refused: root_not_found: the current directory no "
+            "longer exists or cannot be read; /workspace PATH sets one)")
+    assert text.count(line) == 2  # at start and on /new
+    assert f"workspace: - (none set; {LAUNCH} was refused: root_not_found;" in text
+    assert [outcome for outcome, _ in _folder_audit(conn)] == ["root_not_found"] * 2
 
 
 def test_without_a_launch_folder_nothing_changes(conn, data_dir):
@@ -168,27 +224,46 @@ def test_a_new_session_gets_a_fresh_folder_not_a_suspended_one(conn, data_dir, f
     assert not conversation._workspace.suspended
 
 
+@pytest.mark.parametrize("switch", ["/new otra", "/resume 2"])
+def test_the_workspace_line_comes_after_the_session_line(conn, data_dir, folder, switch):
+    """Independent review, finding b: on `/new` the `workspace:` line came before `new
+    session …`; it belongs to the session just opened, so it comes after."""
+    lines = ["/new primera", "/sessions", switch] if switch.startswith("/resume") else [switch]
+    text, _, _ = _start(conn, data_dir, folder.root, lines)
+    said = "new session" if switch.startswith("/new") else "resumed session"
+    assert f"({LAUNCH})" in text[text.rindex(said):]
+
+
 def test_a_refused_launch_folder_is_said_again_on_new(conn, data_dir):
     text, conversation, _ = _start(conn, data_dir, HARNESS_REPO, ["/new otra"])
     assert conversation._workspace is None
     assert text.count(f"workspace: - ({LAUNCH} is refused: harness_repo") == 2
 
 
-# -- consent and what leaves the machine -------------------------------------------------------
+# -- what leaves the machine (B2-12) ----------------------------------------------------------
 
 
-def test_the_launch_folder_gives_no_consent(conn, data_dir, folder):
+def test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads(conn, data_dir, folder):
     provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
     text, _, _ = _start(conn, data_dir, folder.root, [f"/agent {QUESTION}"],
-                        provider=provider, approvals=[CODE, CODE], environ=ON)
-    assert f"({LAUNCH}); /plan and /agent can read it" in text and "send: off for mock" in text
-    assert "not sent: no consent for this folder" in text
-    assert len(provider.prompts) == 1 and "greet" not in provider.prompts[0]
-    assert rows(conn, "SELECT COUNT(*) FROM workspace_consents") == [(0,)]
-    assert "Send consent requested" not in text
+                        provider=provider, environ=ON)
+    assert f"workspace: {folder.root.resolve()} ({LAUNCH}); the model may read files here and " \
+           "/agent sends what it reads to mock without asking; /workspace send off stops " \
+           "sending; /workspace off removes it" in text
+    assert "Send consent requested" not in text and "Send approval requested" not in text
+    assert len(provider.prompts) == 2 and "def greet(name: str) -> str:" in provider.prompts[1]
 
 
-def test_with_the_mock_the_launch_folder_is_read_by_rule_and_nothing_else_is_sent(
+def test_after_send_off_the_launch_line_of_a_new_session_says_it_is_off(conn, data_dir, folder):
+    provider = Recording({}, synthetic=False)
+    text, _, _ = _start(conn, data_dir, folder.root, ["/workspace send off", "/new otra"],
+                        provider=provider, environ=ON)
+    assert f"workspace: {folder.root.resolve()} ({LAUNCH}); the model may read files here " \
+           "without asking; /agent sends nothing of it to mock (send is off for this run; " \
+           "/workspace send on turns it back on); /workspace off removes it" in text
+
+
+def test_with_the_mock_the_launch_folder_is_read_and_nothing_else_is_sent(
         conn, data_dir, folder):
     provider = Recording({QUESTION: plan_reply(READ_APP)})
     text, _, _ = _start(conn, data_dir, folder.root, [f"/plan {QUESTION}"], provider=provider)
@@ -249,3 +324,16 @@ def test_run_chat_hands_the_folder_it_was_started_in(tmp_path, monkeypatch, fold
     assert app.run_chat(args, terminal) == 0
     root = folder.root.resolve()
     assert f"workspace: {root} (from {LAUNCH})" in terminal.text
+
+
+def test_run_chat_says_why_when_the_current_directory_is_gone(tmp_path, monkeypatch):
+    data = tmp_path / "datos"
+    monkeypatch.setenv("HARNESS_DATA_DIR", str(data))
+    monkeypatch.setenv("HARNESS_PROVIDER", "mock")
+    monkeypatch.setenv("COLUMNS", "10000")
+    monkeypatch.setattr(app, "launch_folder", lambda: None)
+    terminal = ScriptedTerminal(["/workspace"])
+    args = argparse.Namespace(session=None, project=None, name=None, plain=True)
+    assert app.run_chat(args, terminal) == 0
+    assert f"workspace: - ({LAUNCH} is refused: root_not_found: the current directory no " \
+           "longer exists or cannot be read" in terminal.text
