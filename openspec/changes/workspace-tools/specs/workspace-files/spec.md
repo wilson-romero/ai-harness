@@ -10,7 +10,7 @@ La persona SHALL elegir la carpeta de trabajo con `/workspace <ruta>` en la conv
 - **THEN** el catálogo enviado no nombra el servidor `workspace`, y un plan que lo nombra se rechaza con `server_not_allowed`
 
 ### Requirement: La carpeta de arranque por defecto
-En la conversación, la carpeta en la que se arrancó `chat`, tomada una sola vez al arrancar, SHALL ser la carpeta de trabajo de todas las sesiones de esa ejecución cuando pasa las mismas comprobaciones que `/workspace <ruta>`, salvo tras `/workspace off`. Al arrancar, una línea SHALL decir la carpeta aceptada o por qué se rechazó. Un rechazo SHALL NOT impedir que la conversación arranque. La carpeta de arranque SHALL NOT dar consentimiento de envío.
+En la conversación, la carpeta en la que se arrancó `chat`, tomada una sola vez al arrancar, SHALL ser la carpeta de trabajo de todas las sesiones de esa ejecución cuando pasa las mismas comprobaciones que `/workspace <ruta>`, salvo tras `/workspace off`. Al arrancar, una línea SHALL decir la carpeta aceptada o por qué se rechazó. Un rechazo SHALL NOT impedir que la conversación arranque.
 
 #### Scenario: Arrancar dentro de una carpeta aceptada
 - **WHEN** `chat` arranca en una carpeta que `check_root` acepta
@@ -28,9 +28,24 @@ En la conversación, la carpeta en la que se arrancó `chat`, tomada una sola ve
 - **WHEN** la persona elige otra carpeta con `/workspace <ruta>` y después escribe `/new`
 - **THEN** la sesión nueva tiene la carpeta de arranque, comprobada otra vez, y no la elegida
 
-#### Scenario: La carpeta de arranque no da consentimiento
-- **WHEN** con un proveedor que no es sintético y sin consentimiento, `chat` arranca en una carpeta aceptada y la persona pide un `/agent` que lee `app.py`
-- **THEN** se ve `not sent: no consent for this folder`, no se envía nada de la carpeta y no hay ninguna fila de consentimiento
+### Requirement: Lo que dice la línea de la carpeta de arranque
+La línea del arranque SHALL decir en claro, sin jerga, lo que el modelo puede hacer con la carpeta: leerla sin preguntar, enviar lo que lee con `/agent` y proponer escrituras con su caja. Un directorio actual que ya no existe o no se puede leer, o un fallo al auditar la carpeta, SHALL NOT impedir que la conversación arranque: no hay carpeta y la línea dice por qué. Tras `/new` o `/resume`, la línea SHALL salir después de la que nombra la sesión.
+
+#### Scenario: La línea del arranque dice que se envía
+- **WHEN** con un proveedor que no es sintético, `chat` arranca en una carpeta aceptada y la persona pide un `/agent` que lee `app.py`
+- **THEN** la línea del arranque dice `the model may read files here and /agent sends what it reads to <proveedor> without asking`, `/workspace send off stops sending` y `/workspace off removes it`, no hay ninguna caja y la lectura llega al proveedor en la vuelta siguiente
+
+#### Scenario: El directorio actual ya no existe
+- **WHEN** `chat` arranca en un directorio que se borró o que no se puede leer
+- **THEN** la conversación arranca sin carpeta, una línea dice `root_not_found` y `the current directory no longer exists or cannot be read`, y `/workspace` dice el motivo
+
+#### Scenario: La auditoría falla al arrancar
+- **WHEN** la base de datos rechaza la fila de auditoría de la carpeta de arranque
+- **THEN** la conversación arranca sin carpeta y una línea dice `could not be recorded in the audit`
+
+#### Scenario: La línea de la carpeta sale tras la de la sesión
+- **WHEN** la persona escribe `/new` o `/resume` con una carpeta de arranque aceptada
+- **THEN** la línea `workspace:` de la sesión nueva sale después de `new session …` o `resumed session …`
 
 ### Requirement: Ver y cambiar la carpeta
 La carpeta aceptada SHALL verse, resuelta, en el panel lateral y en `/status`. SHALL poder cambiarse o quitarse (`/workspace off`) entre preguntas. SHALL NOT poder cambiarse con una caja de aprobación abierta ni con el bucle en marcha.
@@ -363,24 +378,31 @@ De una escritura, el modelo SHALL recibir solo su estado (`applied`, `rejected`,
 - **WHEN** se aplica un `edit` aprobado dentro del bucle
 - **THEN** lo que se envía en la vuelta siguiente dice `applied` para ese paso y no contiene ninguna línea del fichero
 
-### Requirement: Consentimiento de envío por carpeta
-Con un proveedor distinto del Mock, el resultado de una lectura de la carpeta SHALL volver al proveedor solo si la persona dio, para esa carpeta, un consentimiento explícito y aparte de cualquier aprobación de plan. Ese consentimiento SHALL poder revocarse. Sin él, la lectura SHALL mostrarse solo a la persona y el bucle SHALL terminar en esa vuelta diciendo por qué.
+### Requirement: Envío de lo leído de la carpeta
+Con un proveedor distinto del Mock, lo que devuelve una lectura de una carpeta aceptada SHALL volver al proveedor dentro de `/agent` sin paso de consentimiento ni caja (decisión del dueño del 2026-11-28, como OpenCode). Un turno con un paso de otro servidor SHALL seguir pidiendo la caja de envío del bucle. Lo que nunca se lee SHALL NOT enviarse nunca: solo su motivo.
 
-#### Scenario: Sin consentimiento
-- **WHEN** con un proveedor real y sin consentimiento, el modelo pide `read` de `app.py`
-- **THEN** la lectura se muestra a la persona, no se envía nada más al proveedor y se ve `not sent: no consent for this folder`
+#### Scenario: Se envía sin preguntar
+- **WHEN** con un proveedor real, el modelo pide `read` de `app.py` dentro de `/agent`
+- **THEN** no se abre ninguna caja, la vuelta siguiente lleva el texto de `app.py`, se muestra antes de salir, y quedan su fila de `tool_calls` y la de `loop_turns`
 
-#### Scenario: Consentimiento dado y revocado
-- **WHEN** la persona aprueba `/workspace send on` en su caja, pide un `/agent` que lee `app.py`, y después escribe `/workspace send off` y pide otro
-- **THEN** el primero envía la lectura tras la caja de su primera vuelta con resultados, y el segundo para con `not sent: no consent for this folder`; el consentimiento se guarda sin la ruta
+#### Scenario: Lo prohibido no se envía nunca
+- **WHEN** con el envío encendido, el modelo pide `read` de `.env`, `.git/config`, `deploy.pem`, un fichero con una credencial conocida o una ruta de fuera de la carpeta
+- **THEN** la vuelta siguiente lleva solo el motivo (`denied_name`, `denied_component`, `credential_in_file` o `argument_invalid`) y ningún texto del fichero
 
-#### Scenario: La caja dice qué se envía y qué nunca
-- **WHEN** la persona escribe `/workspace send on` en una pantalla de 80 columnas
-- **THEN** la caja pregunta `Allow SENDING the contents of files in this folder to <proveedor>?` y muestra, sin cortar ninguna línea salvo la ruta, la carpeta, a dónde va, qué se envía, qué no se envía nunca y hasta cuándo
+#### Scenario: Un resultado de MCP sigue pidiendo la caja
+- **WHEN** un plan del bucle mezcla una lectura de `workspace` y una herramienta MCP, o un turno con solo lecturas de `workspace` va seguido de uno con una herramienta MCP
+- **THEN** la caja de envío del bucle se abre una vez, antes del primer turno que lleva el resultado de MCP
 
-#### Scenario: Caja del consentimiento caducada o interrumpida
-- **WHEN** la persona responde a la caja de `/workspace send on` después de su plazo, o escribe el código tras pulsar Ctrl+C
-- **THEN** el consentimiento no se da (`expired` o `undecided`), la auditoría lo dice y `/agent` no envía nada de la carpeta
+### Requirement: Apagar el envío
+`/workspace send off` SHALL dejar de enviar lo leído de esa carpeta a ese proveedor durante el resto de la ejecución, y `/workspace send on` SHALL volver a enviarlo, sin caja; los dos SHALL auditarse sin la ruta. Con el envío apagado, el bucle SHALL terminar en esa vuelta diciendo por qué.
+
+#### Scenario: Envío apagado y encendido
+- **WHEN** la persona escribe `/workspace send off`, pide un `/agent` que lee `app.py`, y después escribe `/workspace send on` y pide otro
+- **THEN** el primero para con `not sent: sending is off for this folder` sin enviar nada de la carpeta, y el segundo envía la lectura sin caja; la auditoría `workspace.send` dice `off` y `on` sin la ruta
+
+#### Scenario: El apagado dura la ejecución, por carpeta
+- **WHEN** tras `/workspace send off`, la persona abre otra sesión con `/new`, vuelve a elegir la misma carpeta y después otra
+- **THEN** la misma carpeta sigue con el envío apagado y la otra lo tiene encendido; en un `chat` nuevo vuelve a estar encendido
 
 ### Requirement: El contenido de un fichero nunca aprueba
 Un texto dentro de un fichero de la carpeta SHALL tratarse como datos. SHALL NOT aprobar, cambiar un plan, elegir otra carpeta ni dibujar una línea o un botón del harness.

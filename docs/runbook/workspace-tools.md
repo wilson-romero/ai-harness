@@ -105,26 +105,31 @@ HARNESS_DATA_DIR=<carpeta de datos fuera del proyecto> uv run --project <repo de
 Al arrancar, debajo de la cabecera, una línea dice qué pasó:
 
 ```text
-workspace: <ruta> (the folder chat started in); /plan and /agent can read it with workspace.read and workspace.list (reads by rule), and /plan can propose workspace.write and workspace.edit (one box per file); send: off for <proveedor>; /workspace off removes it
+workspace: <ruta> (the folder chat started in); the model may read files here and /agent sends what it reads to <proveedor> without asking; /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace send off stops sending; /workspace off removes it
+workspace: <ruta> (the folder chat started in); the model may read files here without asking; /agent sends nothing of it to <proveedor> (send is off for this run; /workspace send on turns it back on); /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace off removes it
+workspace: <ruta> (the folder chat started in); the model may read files here and /agent sends what it reads to mock without asking (mock is synthetic: nothing leaves this machine); /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace off removes it
 workspace: - (the folder chat started in is refused: harness_repo: …; /workspace PATH sets one)
+workspace: - (the folder chat started in is refused: root_not_found: the current directory no longer exists or cannot be read; /workspace PATH sets one)
+workspace: - (the folder chat started in could not be recorded in the audit; /workspace PATH sets one)
 ```
+
+La segunda, tras `/workspace send off` en esa ejecución (en un `/new`); la tercera, con el Mock. Con `/new` y `/resume`, la línea sale **después** de `new session …` o `resumed session …`.
 
 Rechazada (el repo del harness, tu carpeta personal, una carpeta del sistema, una demasiado grande para comprobarla…), la conversación arranca igual, sin carpeta.
 
 ```text
-/workspace                 muestra la carpeta, de dónde viene (arranque o /workspace) y el consentimiento
+/workspace                 muestra la carpeta, de dónde viene (arranque o /workspace) y si /agent envía lo que lee
 /workspace <ruta>          elige otra para esta sesión (absoluta; ~/ vale); las mismas reglas que --root
 /workspace off             la quita, y la de arranque no vuelve en esta ejecución (ni con /new ni con /resume)
-/workspace send on|off     da (con su caja) o revoca el consentimiento para este proveedor
+/workspace send off|on     deja de enviar (o vuelve a enviar) lo leído a este proveedor, para esta ejecución; sin caja
 ```
 
 - La carpeta vive solo mientras dura el `chat`: no se guarda en la base de datos. `/new` y `/resume` vuelven a la carpeta de arranque (comprobada otra vez), salvo tras `/workspace off`; la elegida con `/workspace <ruta>` no pasa a otra sesión. La carpeta de arranque se toma una vez al arrancar: un `cd` después no la cambia. No se puede cambiar con un `/plan` o un `/agent` en marcha (`workspace_busy`).
-- **La carpeta de arranque no da consentimiento.** Con ella, un plan del modelo puede leer ficheros de tu proyecto por regla sin que hayas escrito `/workspace`; con el Mock nada sale de la máquina, y con un proveedor real nada de lo leído se envía hasta que apruebas `/workspace send on` para esa carpeta. Si ya lo aprobaste antes para esa misma carpeta y ese proveedor, sigue valiendo, y la línea del arranque dice `send: on for <proveedor>`.
-- Se ve en el panel lateral (`Workspace`) y en `/status` (`workspace: …, send: …`).
+- **Como OpenCode, sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12).** Una carpeta aceptada, la de arranque o la de `/workspace <ruta>`, ya deja que el modelo la lea y que `/agent` **envíe lo que lee al proveedor sin preguntar**: ni caja de consentimiento ni la caja de envío del bucle para esas lecturas. La línea del arranque lo dice. `/workspace send off` lo apaga para esa carpeta y ese proveedor hasta que cierres `chat`; `/workspace send on` lo vuelve a encender. Lo que no cambia: lo que nunca se lee (`.env`, ficheros de claves, `.git`, ficheros con una credencial conocida, lo de fuera de la carpeta) nunca se envía; cada vuelta se muestra antes de salir; un turno con resultados de una herramienta MCP sigue pidiendo su caja; cada escritura o edición pide su caja con el diff; `/agent` no escribe.
+- Se ve en el panel lateral (`Workspace`, y debajo `send: on for <proveedor>, without asking` u `off for <proveedor> for this run`) y en `/status` (`workspace: …, send: …`).
 - Con carpeta, el catálogo de `/plan` y `/agent` gana dos líneas fijas: `workspace.list(depth, path)` y `workspace.read(limit, offset, path)`. La ruta va relativa a la carpeta, con `/`, como mucho 64 caracteres de `A-Z a-z 0-9 . _ -`. Las dos son lecturas por regla: corren sin caja (salvo `/plan --box` o `HARNESS_AUTO_READ=off`).
-- **Consentimiento.** Con el Mock no hace falta. Con un proveedor que no es sintético, `/agent` no envía nada de la carpeta hasta `/workspace send on`, y para con `not sent: no consent for this folder`. Dado el consentimiento, la caja de la primera vuelta con resultados de cada `/agent` se sigue pidiendo. `/workspace send off` lo revoca.
+- **Enviar o no.** Con el Mock no hace falta (`send: not needed`). Con un proveedor que no es sintético, `/agent` envía lo leído salvo tras `/workspace send off`; entonces para con `not sent: sending is off for this folder (/workspace send on turns it back on)`. Las filas de `workspace_consents` de versiones anteriores ya no se leen ni se escriben: no dan ni quitan nada.
 - Si la carpeta se sustituye por otra después de elegirla, queda suspendida (`workspace_changed`) hasta otro `/workspace`. Se comprueba al principio de cada llamada.
-- La caja de `/workspace send on` pregunta `Allow SENDING the contents of files in this folder to <proveedor>?` y dice la carpeta, a dónde va, qué se envía, qué no se envía nunca y hasta cuándo; los botones, `Approve = allow    Reject = send nothing`. Caduca como las demás (`expires:`): una respuesta tardía o escrita tras Ctrl+C no concede nada. Lo concedido no caduca: dura hasta `/workspace send off`.
 - Cada lectura de un plan espera como mucho 10 s; Ctrl+C la corta (`timeout`, `interrupted`). `list` dice cuántas entradas no mostró pasado su tope.
 - **Cuánto sale por `/agent`:** como mucho 12 KiB de resultados por envío y N envíos con resultados (las vueltas 2 a N y la de cierre): 60 KiB con 5 vueltas, 120 KiB con 10 (`HARNESS_LOOP_MAX_TURNS`).
 

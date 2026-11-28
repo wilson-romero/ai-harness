@@ -379,6 +379,7 @@ Lo que hacen OpenCode, Claude Code y Codex con sus herramientas de ficheros est�
   - **Escrituras.** Una escritura **siempre** detiene el bucle en la caja, aunque las lecturas del mismo bucle corran solas. Cuenta como una vuelta del tope de A3.
   - **Lo que el modelo recibe** de una escritura: `applied`, `rejected by the person`, `refused: <motivo estable>` o `uncertain`. Nunca el contenido ni el diff.
   - **Lo que el modelo sabe de la carpeta** (D6): que existe y qué herramientas tiene. Su contenido, solo si lo pide con `list` o `read`.
+  - ~~**Consentimiento.**~~ **Revisado el 2026-11-28 (decisión del dueño, B2-12):** no hay paso de consentimiento: lo leído vuelve al proveedor en `/agent` y `/workspace send off` lo apaga para la ejecución. Lo que sigue describe lo que hubo hasta entonces.
   - **Consentimiento.** Con un proveedor que no es el Mock, el resultado de una lectura de la carpeta **solo vuelve al proveedor** si la persona dio un consentimiento **por carpeta**:
     - se da con `/workspace send on`, que pide el código tecleado o el botón con el texto ~~«file contents of <ruta> will be sent to <proveedor>»~~ «Allow SENDING the contents of files in this folder to <proveedor>?» (**revisado el 2026-11-28, B2-11**);
     - se guarda con la identidad de la carpeta y se revoca con `/workspace send off`;
@@ -425,7 +426,7 @@ Cada tope es una constante con su número literal en la frontera, como en `code-
   - **8:** el texto ajeno va en su recuadro y los botones reales están fijos (regla vigente);
   - **2 y 3:** solo la caja con el diff exacto y su aviso fijo (D10). La persona es la única puerta.
 - **Qué no para:**
-  - **1:** las lecturas son automáticas. Con consentimiento de envío, un fichero hostil puede hacer que el modelo lea un fichero normal que contenga un secreto sin forma conocida y lo devuelva al proveedor. El daño se acota así: la carpeta no contiene las rutas prohibidas, el consentimiento es por carpeta y las lecturas se auditan. Pero no se impide;
+  - **1:** las lecturas son automáticas. (**Revisado el 2026-11-28 (decisión del dueño, B2-12):** el envío ya no pide consentimiento: el caso de abajo ocurre por defecto, sin caja, salvo `/workspace send off`.) Con consentimiento de envío, un fichero hostil puede hacer que el modelo lea un fichero normal que contenga un secreto sin forma conocida y lo devuelva al proveedor. El daño se acota así: la carpeta no contiene las rutas prohibidas, el consentimiento es por carpeta y las lecturas se auditan. Pero no se impide;
   - una persona que aprueba sin leer;
   - que el código aprobado se ejecute después con otras herramientas.
 - **Por qué.** Es la misma separación que CaMeL y el estudio §5.2: los datos no confiables solo pueden ser valores, y la puerta final es una persona que ve esos valores.
@@ -504,7 +505,7 @@ El dueño contestó el 2026-11-27 y autorizó solo el tramo **B1**. Lo que sigue
 4. **Leer antes de editar. Tomada:** obligatorio, y se rechaza si el fichero cambió desde esa lectura (`not_read`, `changed_since_read`; D11).
 5. **Profundidad de deshacer. Tomada:** un nivel, aprobado como cualquier escritura (D12).
 6. **Contenido de ficheros hacia un proveedor que no es el Mock. Tomada:**
-   - solo con un consentimiento por carpeta, apagado por defecto (D14);
+   - ~~solo con un consentimiento por carpeta, apagado por defecto (D14);~~ **Revisado el 2026-11-28 (decisión del dueño, B2-12):** sin paso de consentimiento, encendido por defecto y apagable por carpeta y proveedor para la ejecución con `/workspace send off`;
    - `.env*`, los ficheros de claves y `.git` se rechazan siempre, haya o no consentimiento (D3).
 7. **`AGENTS.md`. Por defecto:** fuera de este change.
 8. **Tabuladores y `\r` en lo que se escribe. Por defecto:** prohibidos en B3, porque D5 de code-mode se aplica sin excepciones.
@@ -631,7 +632,7 @@ Medido sobre `develop` = `8a8afbd` (tarea 3.1): la marca de lectura por regla se
 - **Por qué (exfiltración).**
   - A3-12 existe porque un argumento de texto libre puede llevar lo leído a un **servidor** (un proceso que puede tener red). Aquí el argumento no sale de la máquina: lo recibe el propio harness, que lo usa para abrir un fichero local y lo guarda solo como HMAC.
   - Lo que el modelo elige es un canal pequeño: 64 caracteres de un alfabeto de 65 símbolos, que solo se ven en la pantalla y en la auditoría como hash.
-  - El canal grande es el **contenido** devuelto. Ese va al proveedor solo con el consentimiento por carpeta (B2-3), con la caja de la primera vuelta de cada bucle (A3-14) y acotado a 4 KiB por paso. Sin ellos, nada sale.
+  - El canal grande es el **contenido** devuelto. ~~Ese va al proveedor solo con el consentimiento por carpeta (B2-3), con la caja de la primera vuelta de cada bucle (A3-14) y acotado a 4 KiB por paso. Sin ellos, nada sale.~~ **Revisado el 2026-11-28 (decisión del dueño, B2-12):** va al proveedor sin consentimiento ni caja, acotado a 4 KiB por paso, mostrado antes de salir y salvo `/workspace send off`.
 - **Alternativas rechazadas.**
   - Que las lecturas de ficheros vayan siempre a la caja dentro de `/agent`: un bucle de lectura pediría una caja por vuelta, sin proteger más, porque el riesgo es el contenido y ese ya tiene su consentimiento.
   - Declarar la ruta con 1 024 caracteres (el tope de D2): sería texto libre, y la regla de A3-12 la mandaría a la caja.
@@ -639,7 +640,9 @@ Medido sobre `develop` = `8a8afbd` (tarea 3.1): la marca de lectura por regla se
 - **Límite que no se arregla en v1.** Un fichero con espacios, acentos u otros caracteres en el nombre, o con una ruta de más de 64 caracteres, no se puede leer desde un plan (sí con `main.py workspace read`). Decisión abierta 12.
 - **Impacto.** `harness/workspace/server.py` (`PATH_PATTERN`, `TOOLS`); tests `test_a_path_outside_the_pattern_refuses_the_plan_before_anything_runs` y `test_agent_lists_then_reads_then_answers`.
 
-### B2-3. El consentimiento de envío por carpeta
+### B2-3. El consentimiento de envío por carpeta (revertida el 2026-11-28, B2-12)
+
+**Revisado el 2026-11-28 (decisión del dueño, B2-12):** el consentimiento se quita entero. Lo que sigue queda como historia: la tabla `workspace_consents` sigue en la migración 011, pero ya no se lee ni se escribe.
 
 - **Qué.**
   - **Dónde vive.** Una tabla `workspace_consents (folder_hmac, provider, state, approval_hash, decided_at)` en la migración 011, que no ha salido de esta rama. `folder_hmac` es el HMAC (clave `mcp-args.key`, dominio `ai-harness/workspace-folder/v1`) de la ruta resuelta **y** de su identidad: otra carpeta con el mismo nombre no hereda el consentimiento.
@@ -708,7 +711,7 @@ Medido sobre `develop` = `8a8afbd` (tarea 3.1): la marca de lectura por regla se
   - **`/new` y `/resume`.** La carpeta de arranque es del proceso, así que vale para todas las sesiones de ese `chat`: al cambiar de sesión se vuelve a comprobar y entra como un `Folder` nuevo (sin la suspensión ni el registro de lecturas de la sesión anterior). La carpeta elegida con `/workspace <ruta>` sigue sin pasar a otra sesión (B2-1): la sesión nueva recibe la de arranque.
   - **`/workspace off`** la quita y además la deja apagada **para el resto de esa ejecución**: ni `/new` ni `/resume` la traen de vuelta. `/workspace <ruta>` sigue eligiendo otra para la sesión en curso.
   - **`/workspace`** dice además de dónde viene: `(from the folder chat started in)` o `(set with /workspace PATH)`; sin carpeta, si la de arranque se rechazó o se quitó.
-  - **Lo que no cambia.** No da consentimiento (D14, B2-3): el consentimiento sigue siendo por carpeta y proveedor, apagado por defecto y solo con la caja de `/workspace send on`. Las lecturas de `/plan` y `/agent` siguen sus reglas. La ruta no se escribe en la base de datos: la auditoría `workspace.folder` guarda el HMAC corto y `;from=launch`. No hay variable de entorno. `main.py workspace … --root` no cambia.
+  - **Lo que no cambia.** **Revisado el 2026-11-28 (decisión del dueño, B2-12):** ya no hay consentimiento que dar: la carpeta de arranque se envía como cualquier carpeta aceptada y la línea del arranque lo dice. ~~No da consentimiento (D14, B2-3):~~ el consentimiento sigue siendo por carpeta y proveedor, apagado por defecto y solo con la caja de `/workspace send on`. Las lecturas de `/plan` y `/agent` siguen sus reglas. La ruta no se escribe en la base de datos: la auditoría `workspace.folder` guarda el HMAC corto y `;from=launch`. No hay variable de entorno. `main.py workspace … --root` no cambia.
 - **Por qué.** El dueño lo pidió así, como Codex, Claude Code y OpenCode: se abre el harness dentro de la carpeta del proyecto y se trabaja en ella. Pasar por el mismo `check_root` hace que el valor por defecto no amplíe lo que se acepta: solo ahorra escribir `/workspace <ruta>`.
 - **Alternativas rechazadas.**
   - Que `/new` y `/resume` empiecen sin carpeta, como antes: con un valor por defecto sería incoherente que una sesión nueva del mismo proceso no lo tuviera.
@@ -726,11 +729,33 @@ Medido sobre `develop` = `8a8afbd` (tarea 3.1): la marca de lectura por regla se
 - **Cifras (macOS arm64, 2026-11-28).** Arranque de `main.py chat --plain` hasta su primer `> `, en una carpeta temporal con 300 paquetes de un fichero, 11 veces: mediana **0,087 s** sin el cambio (`develop` = `dcf2796`) y **0,092 s** con él (+5 ms). La comprobación está acotada por el tope vigente (1 000 000 de entradas o 5 s, B1-7 revisado); un `node_modules` de 20 000 paquetes se acepta en 0,349 s (B1-7).
 - **Impacto.** `harness/shell/app.py` (`launch_folder`, `converse`), `harness/shell/conversation.py` (`_launch_workspace`, `_switch_to`, `_cmd_workspace`), `ConversationDeps.launch_folder`; requisito «Elegir la carpeta de trabajo» revisado y requisito nuevo «La carpeta de arranque por defecto»; tests de `tests/unit/test_workspace_launch.py`; `scripts/demo_workspace.py` (B2-g); runbook y `SECURITY.md`. Windows: NOT RUN (es el mismo código: `Path.cwd()` y `check_root`).
 
-### B2-11. El texto de la caja del consentimiento (decisión del dueño, 2026-11-28)
+### B2-11. El texto de la caja del consentimiento (decisión del dueño, 2026-11-28; revertida el mismo día, B2-12)
+
+**Revisado el 2026-11-28 (decisión del dueño, B2-12):** la caja ya no existe; sus tests se quitaron. Lo que sigue queda como historia.
 
 - **Qué.** El dueño probó `/workspace send on` y la caja «no es clara». El contenido ligado al hash pasa a la forma que aprobó: una pregunta (`Allow SENDING the contents of files in this folder to <proveedor>?`), la carpeta, a dónde va (`(leaves this machine)`), qué se envía, qué no se envía nunca y hasta cuándo, en líneas de 62 caracteres como mucho (lo que cabe sin cortar en la caja de una pantalla de 80 columnas, medido con `Tui`). Se conservan los hechos del texto anterior: cada envío se muestra antes, cada bucle vuelve a preguntar antes de su primer envío, y el HMAC corto de la carpeta, al final y pequeño (lo ata el hash). «files with credentials» se escribe «files with a known credential»: solo se rechazan las formas que conoce el redactor. La pregunta de los botones es `Approve = allow    Reject = send nothing`. La cabecera deja solo el hash y el plazo de la caja: la carpeta y el proveedor ya están en el contenido. `CONSENT_FORMAT` pasa a `ai-harness/workspace-consent/2`.
 - **Qué pasa con lo concedido antes.** Nada compara el hash guardado (`approval_hash`) con el texto: un consentimiento dado con el texto `/1` sigue concedido y no hay que volver a aprobarlo.
 - **Impacto.** `harness/workspace/session.py`, `conversation._workspace_send`; tests `test_the_consent_box_says_what_is_sent_and_what_never_is` y `test_the_consent_box_reads_at_80_columns`.
+
+### B2-12. Leer y enviar sin paso de consentimiento, como OpenCode (decisión del dueño, 2026-11-28; revierte el consentimiento de D14, B2-3 y B2-11)
+
+- **Qué.**
+  - **El modelo de permisos de OpenCode:** sin paso de consentimiento para leer y enviar ficheros de la carpeta; aprobación solo para escribir y ejecutar. Una carpeta que pasa `check_root` (la de arranque o la de `/workspace <ruta>`) deja que `/agent` la lea con `workspace.read` y `workspace.list` **y envíe lo que lee** al proveedor activo. No hay `/workspace send on` previo ni caja de consentimiento.
+  - **La caja de envío del bucle (A3-14)** no se abre en un turno cuyo plan solo tiene pasos de `workspace` (`PlanSetting.unboxed_servers`, que la conversación fija a `{workspace}` en `/agent`). Un turno con un paso de otro servidor (un resultado de MCP) la sigue pidiendo, una vez por bucle, como antes. Se distinguen sin ambigüedad: `workspace` es un nombre reservado que una lista local no puede declarar (`reserved_server_name`).
+  - **`/workspace send off|on`** es un interruptor sin caja, por carpeta (HMAC de ruta e identidad) y proveedor, **para la ejecución** (en memoria, `Conversation._send_off`). Apagado, `PlanSetting.withhold` para el bucle antes de componer la vuelta (`not sent: sending is off for this folder (/workspace send on turns it back on)`, `send_not_approved`). Cada cambio se audita (`workspace.send`, `on`/`off`, `folder=<HMAC corto>;provider=…`), nunca con la ruta.
+  - **Las filas de `workspace_consents`** (migración 011) se dejan donde están: la migración no se toca y la tabla ya no se lee ni se escribe. Una fila `granted` o `revoked` de una versión anterior no da ni quita nada (`test_a_send_off_of_an_earlier_run_does_not_hold`).
+  - **Lo que se dice.** La línea que fija una carpeta (arranque y `/workspace <ruta>`) sustituye «(reads by rule)» por texto claro (decisión 2 del dueño, el mismo día): `the model may read files here and /agent sends what it reads to <proveedor> without asking; /plan can propose workspace.write and workspace.edit, each file in its own box for your approval; /workspace send off stops sending; /workspace off removes it`. Con el envío apagado: `the model may read files here without asking; /agent sends nothing of it to <proveedor> (send is off for this run; /workspace send on turns it back on); …`. Con el Mock: `… (mock is synthetic: nothing leaves this machine); …`. `/workspace` y `/status` dicen `send: on for <proveedor> (/agent sends what it reads without asking; /workspace send off stops it)` u `off for <proveedor> for this run (…)`; el panel lateral, debajo de la carpeta, `send: on for <proveedor>, without asking`.
+  - **Lo que no cambia:** lo que nunca se lee (D3: `.env`, ficheros de claves, `.git`, `credential_in_file`, fuera de la carpeta) nunca se envía, solo su motivo; la redacción y los topes de lo enviado; las negativas de `check_root`; `/plan` no envía resultados; la auditoría de cada lectura (`tool_calls`, `workspace_events`) y de cada envío (`loop_turns`); las cajas de escribir (workspace-write, una por fichero con su diff) y de ejecutar; `/agent` no escribe.
+- **Por qué.** El dueño quiere que funcione como OpenCode y Claude Code: abrir el harness en la carpeta del proyecto y trabajar, sin una caja que se aprueba sin leer. Las cajas se reservan para lo que cambia algo (escribir, ejecutar) y para lo que viene de fuera del harness (resultados de MCP).
+- **Alternativas consideradas y rechazadas.**
+  - Mantener el consentimiento persistente con la línea `(granted earlier; /workspace send off revokes)` (la decisión 1 del dueño, de ese mismo día): la sustituye esta.
+  - Quitar también la caja de envío para los resultados de MCP: un servidor MCP es un proceso de fuera, con su propia superficie; el dueño pidió mantenerla.
+  - Guardar `/workspace send off` en la base de datos: el dueño lo quiere para la ejecución; un `chat` nuevo empieza encendido y lo dice la línea del arranque.
+  - Borrar la tabla `workspace_consents` con una migración nueva: una migración que borra no enseña nada y rompe la regla de no reescribir migraciones; basta con no usarla.
+- **Riesgos.**
+  - [Un fichero hostil hace leer y enviar otro fichero normal sin ninguna caja] → las reglas fijas (D3), los topes (4 KiB por paso, 12 KiB por envío), cada vuelta mostrada antes de salir, la línea del arranque que lo dice y `/workspace send off`. No se impide: es el precio que el dueño acepta, como en OpenCode.
+  - [Un secreto sin forma conocida en un fichero normal sale al proveedor] → límite conocido (SECURITY.md, `known-debt.md`), ahora sin una aprobación por medio.
+- **Impacto.** `harness/workspace/session.py` (quita `consent_proposal`, `has_consent`, `record_consent`, `CONSENT_*`, `NO_CONSENT`; añade `send_key`, `record_send`, `SEND_OFF`), `harness/mcp/plan_flow.py` (`PlanSetting.unboxed_servers`), `harness/mcp/loop_flow.py` (`_Loop._asks_the_box`), `harness/shell/conversation.py` (`_sending`, `_reach`, `_workspace_send` sin caja, `_withhold`), `PanelState.workspace_send` y el panel lateral; requisito nuevo «Envío de lo leído de la carpeta» en lugar de «Consentimiento de envío por carpeta», el de la carpeta de arranque revisado, y una frase y un escenario en el requisito «Caja antes del primer envío a un proveedor no sintético» de `code-mode`; `scripts/demo_workspace.py`; runbook, `SECURITY.md`, `known-debt.md`, `README.md` y la fila SEC-01 de `sec-matrix.md`. Windows: NOT RUN (mismo código).
 
 ### Decisiones abiertas del tramo B2
 
@@ -745,12 +770,12 @@ Medido sobre `develop` = `8a8afbd` (tarea 3.1): la marca de lectura por regla se
     - (b) recordarla por sesión con su HMAC y pedir la ruta otra vez al reanudar, para comprobar que es la misma.
 
     **Recomiendo (a)**: más simple, y no guarda nada de la ruta.
-14. **El consentimiento dentro de `/plan`.**
+14. **El consentimiento dentro de `/plan`.** **Sin objeto desde B2-12 (2026-11-28):** no hay consentimiento.
     - (a) `/plan` no lo pide, porque no envía resultados (tomada);
     - (b) avisar en `/plan` de que, sin consentimiento, `/agent` no enviará.
 
     **Recomiendo (a)**, con el aviso que ya da `/workspace` (`send: off for …`).
-15. **Un consentimiento anterior y la carpeta de arranque** (B2-10).
+15. **Un consentimiento anterior y la carpeta de arranque** (B2-10). **Resuelta por el dueño el 2026-11-28 (B2-12):** ya no hay consentimiento; sin objeto. (Antes de B2-12 eligió (a) con la línea `(granted earlier; /workspace send off revokes)`, que no llegó a implementarse.)
     - (a) vale desde el arranque, como vale tras `/workspace <ruta>` (lo que hace esta rama);
     - (b) con la carpeta de arranque no vale hasta que la persona escribe `/workspace send on` (o `/workspace <ruta>`) en esa ejecución.
 

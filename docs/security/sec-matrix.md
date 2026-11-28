@@ -82,7 +82,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Ficheros prohibidos por nombre
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Ficheros prohibidos por contenido o tamaño
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Misma auditoría
-- `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Consentimiento de envío por carpeta
+- `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Envío de lo leído de la carpeta
 **Tests:**
 - `tests/unit/test_redaction.py::test_each_format_is_masked`
 - `tests/security/test_audit_findings.py::test_a_gitlab_token_of_every_current_shape_is_masked`
@@ -112,11 +112,13 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_redaction.py::test_a_password_in_a_url_is_masked_and_the_rest_is_kept`
 - `tests/unit/test_workspace_output.py::test_a_credential_that_the_cut_makes_recognisable_is_masked`
 - `tests/integration/test_workspace_cli.py::test_every_call_is_audited_without_path_or_text`
-- `tests/unit/test_workspace_shell.py::test_with_consent_the_results_go_after_the_loop_s_own_box`
-- `tests/unit/test_workspace_shell.py::test_without_consent_agent_sends_nothing_of_the_folder`
+- `tests/unit/test_workspace_shell.py::test_by_default_agent_sends_the_folder_reads_without_a_box`
+- `tests/unit/test_workspace_shell.py::test_send_off_withholds_and_stops_the_loop`
+- `tests/unit/test_workspace_shell.py::test_what_is_never_sent_still_is_not`
 - `tests/unit/test_workspace_shell.py::test_nothing_of_a_file_is_stored`
-- `tests/unit/test_workspace_launch.py::test_the_launch_folder_gives_no_consent`
-**Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
+- `tests/unit/test_workspace_launch.py::test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads`
+- `tests/unit/test_shell_agent.py::test_a_plan_mixing_a_workspace_read_and_an_mcp_tool_still_asks_the_box`
+**Control negativo:** El envío sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12) cambia los tests de esta fila sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3f.5 (envío apagado que no retiene, ficheros prohibidos legibles, credencial sin comprobar). La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
 **Windows:** la redacción es código puro, el mismo en las dos plataformas; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d` (ver arriba), salvo los que comprueban `0600`/`0700`, que se omiten donde no hay bits de permiso POSIX: en Windows el harness no fija ni comprueba ACL. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`.
 **Límites:** **no cubre lo que escribe la persona:** el texto de `ask` llega al proveedor tal cual y, con el Mock, se guarda en `messages` (`history` y `ask` lo muestran ya redactado). Solo se reconocen formatos conocidos; una contraseña en prosa, una cadena de conexión que no es una URL (`Server=…;Password=…`) o un token de formato desconocido pasan tal cual (la de una URL, el `usuario:contraseña` de `esquema://…@host`, se tapa desde la revisión de `workspace-tools` sobre `d0a65d8`) (lo dice el requisito «Límite declarado»); un token de GitLab de más de 300 caracteres de cuerpo tampoco se reconoce. En el log de stderr MCP se quitan las secuencias de escape antes de redactar, pero no otros caracteres invisibles: un carácter de formato metido dentro de una credencial la deja en claro allí (en el vault y en la terminal se quitan antes). Lo que no cubre la redacción del stderr lo enumera `SECURITY.md`. Ningún test comprueba la rotación a `.1`. SQLite no está cifrado y, con el Mock, guarda prompts y respuestas (sintéticos por definición).
 

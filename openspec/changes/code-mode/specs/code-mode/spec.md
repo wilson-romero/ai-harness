@@ -258,6 +258,13 @@ Con un proveedor cuyo contenido no es sintético, el primer turno con resultados
 - **WHEN** la persona rechaza, no decide, pulsa Ctrl+C o contesta tras la caducidad
 - **THEN** el proveedor recibe solo la primera pregunta y el bucle queda `stopped` (`send_not_approved`)
 
+### Requirement: Sin caja para un turno con solo lecturas de la carpeta de trabajo
+Un turno cuyo plan solo tiene pasos del servidor interno `workspace` SHALL salir sin la caja del primer envío (workspace-tools B2-12, decisión del dueño del 2026-11-28). Un turno con un paso de otro servidor SHALL seguir abriéndola.
+
+#### Scenario: Un turno con solo lecturas de la carpeta de trabajo
+- **WHEN** con un proveedor no sintético, el plan de un turno solo lee la carpeta de trabajo y el del siguiente usa una herramienta MCP
+- **THEN** el primer turno con resultados sale sin caja y la caja se abre una vez, antes del turno con el resultado de MCP
+
 ### Requirement: Argumentos acotados dentro del bucle
 Dentro de `/agent`, un plan SHALL correr por regla solo si cada paso es `auto_read` y cada argumento declarado de su herramienta es `enum`, `integer`, `boolean` o `string` con `pattern` y `max_length` de 64 como mucho. Si no, el plan entero SHALL ir a la caja, que SHALL decir por qué. `/plan` en una sesión limpia SHALL seguir con la regla de A2.
 
