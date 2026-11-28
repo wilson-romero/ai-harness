@@ -1,8 +1,9 @@
 """The work folder of a conversation and the consent to send its content (workspace-tools B2).
 
-- The folder is chosen with `/workspace <path>` and lives in the conversation's memory only:
-  it is never written to the database (a path is the person's content, design D7), so a new
-  run of `chat`, or `/resume` of another session, starts without one (design B2-1).
+- The folder lives in the conversation's memory only: it is never written to the database (a
+  path is the person's content, design D7). By default it is the folder `chat` was started
+  in, when `check_root` accepts it, for every session of that run until `/workspace off`
+  (design B2-10, which revises B2-1); `/workspace <path>` sets another for one session.
 - While it is set, `with_workspace` adds the internal server `workspace` (`server.TOOLS`) to
   the policy view every `/plan` and `/agent` reads; without it the tools do not exist.
 - The consent (D14, B2-3) is per folder and per provider: a row of `workspace_consents` keyed
@@ -32,10 +33,10 @@ from harness.workspace.root import check_root
 from harness.workspace.server import Folder, WorkspaceServer, folder_hmac
 
 CONSENT_SCOPE = "workspace-tools.send-consent"
-CONSENT_FORMAT = "ai-harness/workspace-consent/1"
-CONSENT_BUTTON_QUESTION = ("Approve lets the loops of /agent send what reads of this folder "
-                           "return to this provider, until /workspace send off; Reject sends "
-                           "nothing.")
+# /2: the box's text in the owner's wording (2026-11-28). The version names the text the hash
+# binds; a consent granted under /1 stays granted (nothing compares the stored hash).
+CONSENT_FORMAT = "ai-harness/workspace-consent/2"
+CONSENT_BUTTON_QUESTION = "Approve = allow    Reject = send nothing"
 NO_CONSENT = "not sent: no consent for this folder"
 
 
@@ -68,16 +69,29 @@ def content_steps(report: PlanReport | None) -> list[int]:
 
 def consent_proposal(root: Root, key: bytes, provider: str, session_id: UUID) -> Proposal:
     """What the box shows and binds for the consent: the folder (shown to the person only),
-    its keyed hash and the provider."""
+    the provider, what is sent and what never is, and the folder's keyed hash. Short lines:
+    the box of an 80-column screen shows them uncut (`CONSENT_FORMAT` /2)."""
     folder = folder_hmac(key, root)
     content = "\n".join([
-        f"file contents of {terminal_safe(str(root.path))} will be sent to {provider}",
-        "  when: in the turns of /agent that carry what reads of this folder returned, each "
-        "one shown before it goes (and the first one of each loop asked again)",
-        "  never: .env files, key files, .git, files with a known credential, or anything "
-        "outside this folder",
-        f"  folder: {folder[:16]} (a keyed hash; the path itself is never stored)",
-        "  until: /workspace send off, or another folder",
+        f"Allow SENDING the contents of files in this folder to {provider}?",
+        "",
+        f"  Folder:  {terminal_safe(str(root.path))}",
+        f"  To:      {provider} (leaves this machine)",
+        "",
+        "  Sent:",
+        "    what /agent reads from this folder,",
+        "    so the model can answer.",
+        "    Each send is shown first, and each",
+        "    loop asks once more before its first.",
+        "",
+        "  Never sent:",
+        "    .env, key files, .git, files with a",
+        "    known credential, anything outside",
+        "    the folder.",
+        "",
+        "  Until: /workspace send off",
+        f"  (folder key {folder[:16]}: a keyed hash;",
+        "   the path is never stored)",
     ])
     return Proposal(scope=CONSENT_SCOPE, session_id=str(session_id), run_id=folder,
                     step=provider, skill_name=SERVER, skill_version=CONSENT_FORMAT,

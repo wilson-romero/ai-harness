@@ -1,5 +1,6 @@
 """Demo of workspace-tools slices B1 and B2: the work folder, its confinement, `read`/`list`
-by CLI (B1), and `/workspace` with its reads in `/plan` and `/agent` (B2).
+by CLI (B1), and `/workspace` with its reads in `/plan` and `/agent` (B2), including the folder
+`chat` was started in as the default (B2-10).
 
 Usage: uv run python scripts/demo_workspace.py
        uv run python scripts/demo_workspace.py --prepare DIR
@@ -175,15 +176,18 @@ def demo_b2(base: Path, built) -> None:
     data = base / "data-b2"
     folder = str(built.root)
 
-    def converse(lines, responses, *, synthetic=True, approvals=()):
+    def converse(lines, responses, *, synthetic=True, approvals=(), launch=None):
+        """`launch`: the folder `chat` stands started in (B2-10); without it the demo types
+        `/workspace <folder>` first, as B2 did."""
         conn = open_database(data)
         try:
             provider = Recording(responses, synthetic)
-            terminal = ScriptedTerminal([f"/workspace {folder}", *lines], list(approvals))
+            first = [] if launch is not None else [f"/workspace {folder}"]
+            terminal = ScriptedTerminal([*first, *lines], list(approvals))
             conversation, _, _ = make_conversation(
                 conn, data, terminal, provider, columns=10_000,
                 environ={"HARNESS_LOOP_PROVIDERS": "mock"},
-                mcp_config=lambda: LoadedConfig(None))
+                mcp_config=lambda: LoadedConfig(None), launch_folder=launch)
             asyncio.run(conversation.run())
         finally:
             conn.close()
@@ -272,6 +276,32 @@ def demo_b2(base: Path, built) -> None:
     check("not sent: no consent for this folder" in text and len(provider.prompts) == 1,
           "a revoked consent still sent")
 
+    step("(B2-g) chat started inside the folder: it is the work folder, said at start")
+    launched = "the folder chat started in"
+    text, provider = converse(["/workspace", f"/plan {QUESTION}"],
+                              {QUESTION: plan_reply(app)}, launch=Path(folder))
+    check(f"workspace: {Path(folder).resolve()} ({launched}); /plan and /agent can read it"
+          in text and f"(from {launched})" in text, "the launch folder was not taken or said")
+    check("def greet(name: str) -> str:" in text and len(provider.prompts) == 1,
+          "the launch folder was not read by rule, or more was sent")
+
+    step("(NO) chat started inside the harness repository: no folder, and why")
+    text, _ = converse(["/workspace"], {}, launch=ROOT)
+    check(f"workspace: - ({launched} is refused: harness_repo" in text
+          and "/workspace PATH sets one" in text, "the repository was accepted as a default")
+
+    step("(NO) /workspace off holds for the run: /new does not bring it back")
+    text, _ = converse(["/workspace off", "/new otra", "/workspace"], {}, launch=Path(folder))
+    check("it stays off for this run" in text and text.count(f"({launched})") == 1,
+          "the launch folder came back after /workspace off")
+
+    step("(NO) the launch folder gives no consent: a provider outside gets nothing of it")
+    text, provider = converse([f"/agent {QUESTION}"], {_turn(1): plan_reply(app),
+                                                       _turn(2): FINAL},
+                              synthetic=False, launch=Path(folder))
+    check(f"({launched})" in text and "not sent: no consent for this folder" in text
+          and len(provider.prompts) == 1, "the launch folder sent file content")
+
     step("(B2-f) what is stored: no path and no file text")
     values = [str(v) for table in ("tool_calls", "workspace_events", "workspace_consents",
                                    "audit_events", "loop_turns")
@@ -302,9 +332,13 @@ def prepare(target: Path) -> int:
         _turn(2): plan_reply(app), _turn(3): FINAL}, ensure_ascii=False), encoding="utf-8")
     env = {"HARNESS_DATA_DIR": target / "data", "HARNESS_PROVIDER": "mock",
            "HARNESS_MOCK_RESPONSES": responses, "HARNESS_LOOP_PROVIDERS": "mock"}
-    print(" ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
-          + " uv run python main.py chat")
+    settings = " ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
+    print(f"{settings} uv run python main.py chat")
     print(f"then type: /workspace {shlex.quote(str(built.root))}")
+    print("or open chat inside the folder, which then is the work folder (B2-10):")
+    print(f"cd {shlex.quote(str(built.root))} && {settings} uv run --project "
+          f"{shlex.quote(str(ROOT))} python {shlex.quote(str(ROOT / 'main.py'))} chat")
+    print("and type:  /workspace")
     print(f"           /plan {QUESTION}")
     print(f"           /agent dime {QUESTION}")
     return 0

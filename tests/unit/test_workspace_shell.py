@@ -84,7 +84,8 @@ def test_workspace_sets_shows_and_unsets_the_folder(conn, data_dir, folder):
     text = terminal.text
     assert "workspace: - (none set" in text
     assert f"workspace: {root}; /plan and /agent can now read it" in text
-    assert f"workspace: {root}; send: not needed (mock is synthetic)" in text
+    assert f"workspace: {root} (set with /workspace PATH); send: not needed (mock is synthetic)" \
+        in text
     assert f"workspace: {root}, send: not needed" in text  # the /status line
     assert "workspace: - (the work folder tools are gone" in text
     assert conversation._workspace is None
@@ -273,7 +274,11 @@ def test_with_consent_the_results_go_after_the_loop_s_own_box(conn, data_dir, fo
     text, provider = _agent(conn, data_dir, folder, {
         turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False,
         before=["/workspace send on", "/workspace"], approvals=[CODE, CODE])
-    assert "Send consent requested" in text and "file contents of" in text
+    assert "Send consent requested" in text
+    assert "Allow SENDING the contents of files in this folder to mock?" in text
+    assert f"  Folder:  {folder.root.resolve()}" in text
+    assert "  To:      mock (leaves this machine)" in text
+    assert "  Until: /workspace send off" in text
     assert "send: on for mock" in text
     assert text.count("Send approval requested") == 1  # A3-14 still asks once per loop
     assert len(provider.prompts) == 2 and "def greet(name: str) -> str:" in provider.prompts[1]
@@ -625,6 +630,84 @@ def test_a_code_typed_after_ctrl_c_at_the_consent_box_grants_nothing(conn, data_
     assert "send: stays off (undecided)" in text
     assert rows(conn, "SELECT COUNT(*) FROM workspace_consents") == [(0,)]
     assert len(provider.prompts) == 1
+
+
+def test_the_consent_box_says_what_is_sent_and_what_never_is(data_dir, folder):
+    """The owner's wording (2026-11-28): a question first, then the folder, where it goes,
+    what is sent, what never is and until when. Every line is bound by the hash."""
+    from uuid import UUID
+
+    from harness.mcp.audit import args_key
+    from harness.workspace.root import check_root
+    from harness.workspace.server import folder_hmac
+    root = check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON)
+    key = args_key(data_dir)
+    proposal = workspace.consent_proposal(root, key, "copilot", UUID(int=1))
+    assert proposal.content.split("\n") == [
+        "Allow SENDING the contents of files in this folder to copilot?",
+        "",
+        f"  Folder:  {root.path}",
+        "  To:      copilot (leaves this machine)",
+        "",
+        "  Sent:",
+        "    what /agent reads from this folder,",
+        "    so the model can answer.",
+        "    Each send is shown first, and each",
+        "    loop asks once more before its first.",
+        "",
+        "  Never sent:",
+        "    .env, key files, .git, files with a",
+        "    known credential, anything outside",
+        "    the folder.",
+        "",
+        "  Until: /workspace send off",
+        f"  (folder key {folder_hmac(key, root)[:16]}: a keyed hash;",
+        "   the path is never stored)",
+    ]
+    assert workspace.CONSENT_BUTTON_QUESTION == "Approve = allow    Reject = send nothing"
+    assert proposal.skill_version == workspace.CONSENT_FORMAT == "ai-harness/workspace-consent/2"
+    # The content area of the box at 80 columns is 62 wide while it scrolls and 64 when it
+    # does not (measured with `Tui`, 2026-11-28): every line but the path fits either way.
+    assert all(len(line) <= 62 for line in proposal.content.split("\n")
+               if str(root.path) not in line)
+
+
+async def test_the_consent_box_reads_at_80_columns(tmp_path, folder):
+    from tests.tui_support import Tui
+
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    tui = Tui(data_dir, Recording({}, synthetic=False), environ={},
+              mcp_config=lambda: NO_LIST)
+    async with tui.app.run_test(size=(80, 50)) as pilot:  # tall: the whole text shows
+        await tui.send(pilot, f"/workspace {folder.root}")
+        await tui.send(pilot, "/workspace send on")
+        await tui.approval_box(pilot)
+        await pilot.pause(0.2)
+        screen = tui.screen()
+        for line in ("Allow SENDING the contents of files in this folder to mock?",
+                     "To:      mock (leaves this machine)",
+                     "what /agent reads from this folder,", "so the model can answer.",
+                     "Each send is shown first, and each",
+                     "loop asks once more before its first.",
+                     ".env, key files, .git, files with a",
+                     "known credential, anything outside", "the folder.",
+                     "Until: /workspace send off", "the path is never stored)",
+                     "Approve = allow    Reject = send nothing"):
+            assert line in screen, f"{line!r} is cut or missing at 80 columns:\n{screen}"
+        await pilot.press("ctrl+c")
+        await tui.ready(pilot)
+        await tui.send(pilot, "/exit")
+    assert _query_consents(data_dir) == []
+
+
+def _query_consents(data_dir) -> list:
+    import sqlite3
+    conn = sqlite3.connect(data_dir / "harness.sqlite3")
+    try:
+        return conn.execute("SELECT state FROM workspace_consents").fetchall()
+    finally:
+        conn.close()
 
 
 def test_a_listing_says_how_many_entries_it_did_not_show(tmp_path, data_dir):

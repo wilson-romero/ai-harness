@@ -93,8 +93,9 @@ TABLE: tuple[CommandSpec, ...] = (
     CommandSpec("agent", 1, None, "/agent [--box] QUESTION",
                 "like /plan, but each plan's results go back to the provider, turn by turn",
                 positional=(TEXT,), options=(BOX,), full_name_only=True),
-    # workspace-tools B2: the work folder of this session (no default, no variable); its
-    # reads appear in the catalogue of /plan and /agent only while one is set.
+    # workspace-tools B2: the work folder of this session; by default the folder chat was
+    # started in, when check_root accepts it (B2-10; no variable). Its reads appear in the
+    # catalogue of /plan and /agent only while one is set.
     CommandSpec("workspace", 0, 2, "/workspace [PATH|off|send on|off]",
                 "the work folder /plan and /agent may read; send: consent for this provider",
                 positional=(WORKSPACE,)),
