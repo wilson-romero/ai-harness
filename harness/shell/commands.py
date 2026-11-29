@@ -101,10 +101,12 @@ TABLE: tuple[CommandSpec, ...] = (
     CommandSpec("workspace", 0, 2, "/workspace [PATH|off|send on|off]",
                 "the work folder the agent may read and change; send on|off: what it reads goes",
                 positional=(WORKSPACE,)),
-    # workspace-undo: the last write the agent applied in this session, back to its copy,
-    # after its own box with the exact diff; one level, no redo. Typed in full only (D7).
+    # workspace-undo: the last edit the agent applied in this session, back to its copy,
+    # after its own box with the exact diff; one level, no redo; a file it created is named,
+    # never deleted (agent-by-default R3). Typed in full only (D7).
     CommandSpec("undo", 0, 0, "/undo",
-                "put back the last file the agent wrote in this session; you approve its diff",
+                "put back the last file the agent edited in this session (files it created "
+                "are named, never deleted); you approve its diff",
                 full_name_only=True),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),

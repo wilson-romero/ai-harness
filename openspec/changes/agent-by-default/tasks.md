@@ -51,10 +51,29 @@
 
 ## 7. Fusión y puerta
 
-- [ ] 7.1 Cuando aterricen `feature/loop-prompt-economy` y `feature/workspace-search` (PR #55) en `develop`, fundir `develop` aquí y volver a pasar 4.1 y 8.1. Terminado cuando la puerta da `PASS` sobre el commit de la fusión.
+- [ ] 7.1 `feature/workspace-search` ya está fundida (9.4). Cuando aterrice `feature/loop-prompt-economy` (PR #62) en `develop`, fundir `develop` aquí y volver a pasar 4.1 y 8.1. Terminado cuando la puerta da `PASS` sobre el commit de la fusión.
 - [ ] 7.2 Windows: `uv run pytest tests/unit/test_agent_default.py -rs` y `uv run python scripts/demo_agent_default.py` en el PC de pruebas. Hasta entonces, **NOT RUN**.
 - [x] 7.3 Puerta rápida sin Edge (`verify-fast.sh`) con el árbol limpio sobre el commit final. Oráculo: la línea `verify-fast (no Edge): PASS on <sha>`.
 
 ## 8. Demo
 
 - [x] 8.1 `uv run python scripts/demo_agent_default.py` (Mock, carpeta sintética temporal, sin variables): un mensaje lee, propone una edición, su caja la aprueba, el modelo lo sabe y responde; el camino rechazado (no se escribe, el modelo lo sabe; repetido, no se pregunta y el bucle para); `/plan` lee, responde con lo que haría y no escribe; la auditoría sin rutas ni texto. Terminado cuando imprime `demo: PASS`.
+
+## 9. Revisión independiente de #60 (sobre `a99befc`, 2026-11-29)
+
+- [x] 9.1 Tests que fallan primero, copiados sobre `1f645c0` (`git archive`, sin stash): **12 fallan** (`test_the_same_change_worded_otherwise_is_not_asked_again`, `test_the_third_rejection_in_a_loop_stops_it`, `test_undo_passes_over_a_created_file_and_undoes_the_edit_before_it`, `test_undo_with_only_created_files_refuses_and_names_them`, `test_no_absolute_path_reaches_the_provider_on_an_error` ×2, `test_a_variable_set_but_blank_turns_the_agent_off_and_says_so`, el de los textos, `test_mcp_loop.py::test_a_variable_set_but_blank_allows_no_provider` ×3 y `test_shell_agent.py::test_without_consent_nothing_leaves_the_machine` con la variable en blanco). `test_plan_mode_is_given_no_writer_and_a_message_is` pasa ya: es el test de cableado (R5), que mata un mutante, no un cambio de comportamiento. Terminado cuando todos pasan sobre el commit del arreglo.
+- [x] 9.2 Mutantes, uno a uno, restaurados con `git checkout` (oráculo: el código de salida de pytest):
+
+  | Mutante | Fichero | Resultado |
+  |---|---|---|
+  | M4 el modo plan recibe escritor | `conversation.py` | muerto (por `test_plan_mode_is_given_no_writer_and_a_message_is`; antes sobrevivía) |
+  | M10 la memoria de rechazos nunca bloquea | `write_flow.py` | muerto |
+  | M11 sin tope de rechazos | `loop_flow.py` | muerto |
+  | M12 `/undo` no pasa por encima de las creaciones | `undo_flow.py` | muerto |
+  | M13 el texto crudo del `OSError` otra vez | `write.py` | muerto (por la línea `(PermissionError, errno 13)`; sin ella sobrevivía, porque la segunda capa borra la ruta) |
+  | M14 `write_state` deja las rutas absolutas | `loop.py` | muerto |
+  | M15 en blanco es todos | `loop.py` | muerto |
+
+  Terminado cuando la tabla está aquí.
+- [x] 9.3 Spec, design (R1 a R6), `SECURITY.md`, la matriz SEC, el runbook y el README dicen lo que hace el código. Oráculo: `openspec validate --all --strict` y `check_sec_matrix.py`. Terminado cuando los dos pasan.
+- [x] 9.4 Fundir `origin/develop` (`6d6501e`, `workspace-search` con la migración 016) con un commit de fusión. Terminado cuando la puerta pasa sobre el commit final.

@@ -8,7 +8,7 @@ El resultado de cada paso SHALL mostrarse como texto ajeno, literal, saneado y c
 - **THEN** el proveedor no recibe ninguna pregunta nueva
 
 ### Requirement: Consentimiento del bucle
-Un bucle SHALL empezar con un mensaje normal, con `/agent PREGUNTA` o con `/plan PREGUNTA` (escritos enteros) solo si `HARNESS_LOOP_PROVIDERS` permite al proveedor: sin definir o en blanco, todos (agent-by-default, decisión del dueño del 2026-11-29); `none`, ninguno; una lista, los nombrados. Con el proveedor no permitido, `/agent` SHALL rechazarse sin registrar ni enviar nada, y un mensaje normal SHALL ir como una pregunta sin herramientas.
+Un bucle SHALL empezar con un mensaje normal, con `/agent PREGUNTA` o con `/plan PREGUNTA` (escritos enteros) solo si `HARNESS_LOOP_PROVIDERS` permite al proveedor: sin definir, todos (agent-by-default, decisión del dueño del 2026-11-29); definida en blanco, o `none`, ninguno; una lista, los nombrados. Con el proveedor no permitido, `/agent` SHALL rechazarse sin registrar ni enviar nada, y un mensaje normal SHALL ir como una pregunta sin herramientas.
 
 #### Scenario: Sin consentimiento
 - **WHEN** la persona escribe `/agent` y `HARNESS_LOOP_PROVIDERS` no permite al proveedor (`none`, u otra lista)

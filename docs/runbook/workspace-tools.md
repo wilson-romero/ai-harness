@@ -194,7 +194,7 @@ La demo completa, con los casos negativos, es `uv run python scripts/demo_worksp
 
 ## Probar deshacer (tramo B4)
 
-`/undo`, en la conversación, deshace la **última escritura que el agente aplicó en esta sesión** y solo esa (change `workspace-undo`). Se teclea entero (`/u` no lo ejecuta) y no lleva argumentos. Con la misma sesión preparada que arriba:
+`/undo`, en la conversación, deshace la **última edición que el agente aplicó en esta sesión** y solo esa (las creaciones más recientes las nombra y no las borra) (change `workspace-undo`). Se teclea entero (`/u` no lo ejecuta) y no lleva argumentos. Con la misma sesión preparada que arriba:
 
 ```sh
 #   /workspace <la ruta que imprime>
@@ -209,7 +209,7 @@ Qué mirar:
 - tras aprobarla, `undone: src/app.py, back to sha256 …` con el SHA-256 de antes de la edición;
 - un segundo `/undo` dice `nothing_to_undo` hasta que el agente escriba algo nuevo; no hay rehacer;
 - si el fichero cambió después de la escritura (edítalo a mano y prueba), `changed_since_apply` y no se toca;
-- si la última escritura creó un fichero (`crea una nota`), `created_file`: `/undo` nunca borra; se borra a mano;
+- si la sesión solo creó ficheros (`crea una nota`), `created_file`: `/undo` nunca borra, nombra cada uno y se borran a mano; si antes hubo una edición, `/undo` la deshace y nombra las creaciones posteriores sin borrarlas;
 - con otra carpeta de trabajo, `other_folder`; con `/workspace off`, `no_workspace`; si la copia ya no está (las 20 últimas), `pre_image_missing`;
 - un plan que pida `workspace.undo` se rechaza con `tool_not_allowed`: solo tú lo pides;
 - `/undo` mientras un plan o un bucle está en curso: `workspace_busy`, con su fila;
@@ -266,7 +266,7 @@ Decisión del dueño del 2026-11-29: como Claude Code, Codex y OpenCode, **escri
 |---|---|---|---|
 | Con carpeta (o lectura MCP) y el proveedor permitido (sin variable: todos) | el agente: lee por regla, propone cambios, cada uno con su caja, y responde | modo plan: lee y responde con lo que haría; no se escribe nada | igual que el mensaje; `--box` pide caja también para las lecturas |
 | Sin ninguna herramienta (sin carpeta ni lista MCP, o tras `/workspace off`) | la conversación de siempre: una pregunta | se rechaza: no hay herramienta; no se envía nada | se rechaza; no se envía nada |
-| `HARNESS_LOOP_PROVIDERS=none` (o una lista sin el proveedor) | la conversación de siempre; la cabecera lo dice | la pregunta única de code-mode: lee y lo muestra solo aquí, sin escribir | se rechaza; no se envía nada |
+| `HARNESS_LOOP_PROVIDERS=none`, en blanco, o una lista sin el proveedor | la conversación de siempre; la cabecera lo dice | la pregunta única de code-mode: lee y lo muestra solo aquí, sin escribir | se rechaza; no se envía nada |
 | La lista MCP no se puede leer | la conversación de siempre, con un aviso | se rechaza con el motivo | se rechaza con el motivo |
 
 Probarlo con el Mock (zsh, carpeta sintética, sin red):
@@ -285,12 +285,15 @@ Qué mirar:
 - la cabecera: `Type what you want and press Enter; every file change asks you first, and /plan only plans.`; con el agente apagado, una línea más: `the agent is off for <proveedor> (HARNESS_LOOP_PROVIDERS); plain messages go as plain chat and /agent is refused`;
 - cada mensaje con herramientas es un bucle: `agent: turn 1 of 5: the question, with the catalogue of 2 read tool(s) and 2 write tool(s) of the work folder (each change asks you in its own box)…`;
 - un cambio abre su caja con el diff exacto; **aprobado**, se escribe y el modelo lo sabe en la vuelta siguiente; **rechazado** (`n` y `reject`), no se escribe, el modelo lo sabe y puede responder u ofrecer otra cosa;
-- si el modelo propone **otra vez el mismo cambio** que rechazaste: `the model proposed again a change you rejected in this loop; it is not asked again, nothing was written, and the loop stops`;
+- si el modelo propone **otra vez el mismo cambio** que rechazaste (el mismo fichero con el mismo resultado, aunque lo escriba con otras líneas de contexto): `the model proposed again a change you rejected in this loop (the same file with the same result); it is not asked again, nothing was written, and the loop stops`;
+- la **tercera** caja que rechazas en un mismo mensaje para el bucle: `you rejected 3 changes in this loop; after 2 the next rejection ends it: nothing more is asked or sent, and the loop stops`;
+- lo que vuelve al modelo tras un cambio nunca lleva rutas absolutas: un error del sistema se dice por su tipo y su errno;
 - una caja **sin respuesta** (caducada, sin decidir, Ctrl+C, una terminal no interactiva): no se escribe nada y el bucle para (`not_approved`, o `interrupted` con Ctrl+C); no se envía nada más;
 - como mucho **10 cambios** por mensaje: pasado el tope, `a loop asks at most 10; nothing was asked or written, and the loop stops`;
 - las vueltas siguen acotadas por `HARNESS_LOOP_MAX_TURNS` (5 por defecto, 10 como mucho) y una vuelta de cierre sin catálogo;
 - `/plan`: la primera vuelta dice `modo plan`, el catálogo no tiene escrituras y un plan de escritura se rechaza con `tool_not_allowed`;
-- `/undo` deshace lo último que escribió el agente, venga de un mensaje o de `/agent`;
+- `/undo` deshace la última **edición** del agente, venga de un mensaje o de `/agent`; si después creó ficheros, los nombra (`created by the agent, not removed: <ruta>; delete it by hand if unwanted`) y no los borra (decisión tomada por defecto el 2026-11-29, pendiente de confirmar);
+- `/plan` no escribe, pero lo que lee va al proveedor como en un mensaje (`/workspace send off` lo para);
 - lo que no cambia: lo que nunca se lee nunca sale; `/workspace send off` para el envío (y el bucle ante un desenlace de escritura); `/workspace off` quita las herramientas de la carpeta; un turno con resultados MCP pide su caja con un proveedor no sintético.
 - la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT status, stop_reason, turns FROM loop_runs"` y `"SELECT kind, approval, state FROM workspace_writes"`; ninguna columna guarda la ruta ni el texto.
 

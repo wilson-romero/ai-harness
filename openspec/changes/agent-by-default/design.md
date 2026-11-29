@@ -23,7 +23,7 @@ Premisas heredadas, medidas aquí antes de diseñar sobre ellas:
 
 **Qué.** Un mensaje sin comando corre el lazo con escrituras cuando se cumplen las dos condiciones: el proveedor está permitido (`HARNESS_LOOP_PROVIDERS`) y hay al menos una herramienta que ofrecer (la carpeta de trabajo, que por defecto es la carpeta de arranque, o una lectura de la lista MCP). Si no, el mensaje es la conversación de siempre: una pregunta, sin instrucciones ni catálogo. Una lista MCP que no se puede leer también lleva a la conversación de siempre, con un aviso de una línea. Un valor mal escrito de `HARNESS_LOOP_MAX_TURNS` o `HARNESS_AUTO_READ` se rechaza y no se envía nada, como en `/agent`.
 
-`HARNESS_LOOP_PROVIDERS` sin definir o en blanco permite **todos** los proveedores; `none` apaga el agente para todos; una lista nombra los permitidos. Con el agente apagado, la línea de arranque lo dice una vez: `the agent is off for <proveedor> (HARNESS_LOOP_PROVIDERS); plain messages go as plain chat and /agent is refused`.
+`HARNESS_LOOP_PROVIDERS` sin definir permite **todos** los proveedores; definida en blanco, o `none`, apaga el agente para todos (R6); una lista nombra los permitidos. Con el agente apagado, la línea de arranque lo dice una vez: `the agent is off for <proveedor> (HARNESS_LOOP_PROVIDERS); plain messages go as plain chat and /agent is refused`.
 
 El Mock sigue igual: es un proveedor más, sintético (`synthetic_content`), así que sus resultados nunca piden la caja de envío y los tests y demos corren sin variable.
 
@@ -69,7 +69,7 @@ Esta decisión **sustituye** la decisión del dueño «un plan que mezcla lectur
 
 ### D4 · Lo que dicen los textos
 
-**Qué.** La línea de arranque: `Type what you want and press Enter; every file change asks you first. /plan only plans.` La ayuda: `/plan` «plan mode: the model reads and replies with what it would do; nothing is written», `/agent` «the same as typing the question (an alias); --box asks every plan». La línea de la carpeta: `type what you want: the model may read files here and what it reads goes to <proveedor> without asking; changes always ask: a message can propose to create or edit files, each one shown as its exact diff in its own box, and nothing is written unless you approve it; /plan only plans; …`. Con el agente apagado: `the agent is off for <proveedor> (HARNESS_LOOP_PROVIDERS): plain messages go as plain chat, nothing of the folder is sent and nothing is written; /plan reads and only shows; …`. La nota de resultados guardados (A3-13) sale una vez por sesión, no tras cada lazo.
+**Qué.** La línea de arranque: `Type what you want and press Enter; every file change asks you first. /plan only plans: what it reads goes to the provider as for a message (/workspace send off stops it), and it writes nothing.` (R2). La ayuda: `/plan` «plan mode: the model reads (what it reads goes to the provider, as for a message) and replies with what it would do; nothing is written», `/agent` «the same as typing the question (an alias); --box asks every plan». La línea de la carpeta: `type what you want: the model may read files here and what it reads goes to <proveedor> without asking; changes always ask: a message can propose to create or edit files, each one shown as its exact diff in its own box, and nothing is written unless you approve it; /plan only plans; …`. Con el agente apagado: `the agent is off for <proveedor> (HARNESS_LOOP_PROVIDERS): plain messages go as plain chat, nothing of the folder is sent and nothing is written; /plan reads and only shows; …`. La nota de resultados guardados (A3-13) sale una vez por sesión, no tras cada lazo.
 
 **Por qué.** Lo pidió el dueño: decir en claro que los cambios siempre preguntan. Repetir la nota tras cada mensaje la volvería ruido ahora que cada mensaje es un lazo.
 
@@ -83,7 +83,7 @@ Esta decisión **sustituye** la decisión del dueño «un plan que mezcla lectur
 
 1. **Ninguna escritura sin la caja con el diff exacto y una aprobación explícita.** El lazo no tiene otro camino que `run_write_plan` → `run_change` → `ask` → `decide`. Nunca por la regla (`auto_read` no existe para una escritura), nunca aprobada sola, ni en modo plano ni en la pantalla completa. En una terminal no interactiva la caja se muestra y nada se escribe.
 2. **Solo un rechazo explícito vuelve al modelo.** Una caja caducada, sin decidir o cortada con Ctrl+C **para el lazo** sin enviar nada más (`not_approved`, o `interrupted` con Ctrl+C: el plan queda `interrupted`). Así un lazo nunca sigue preguntando a una persona que no está.
-3. **Un cambio rechazado no se vuelve a pedir en el mismo lazo.** Si el modelo propone otra vez la misma herramienta con los mismos argumentos canónicos, el lazo para (`not_approved`) sin abrir la caja. El harness nunca reintenta un cambio por su cuenta; uno `uncertain` no se reaplica.
+3. **Un cambio rechazado no se vuelve a pedir en el mismo lazo.** Un cambio se reconoce por su efecto, el fichero y el SHA-256 de los bytes que dejaría (R1): si el modelo propone un paso con el efecto de uno rechazado (o el mismo paso con los mismos argumentos canónicos), el lazo para (`not_approved`) sin abrir la caja. La tercera caja rechazada de un lazo también lo para (R1). El harness nunca reintenta un cambio por su cuenta; uno `uncertain` no se reaplica.
 4. **Tope de cambios por lazo: `MAX_LOOP_WRITES = 10`**, contados por paso intentado (con caja o rechazado antes). Un plan que lo pasaría no se ejecuta: el lazo para (`plan_stopped`) antes de abrir ninguna caja. Diez es un plan entero (`MAX_STEPS`): una tarea de varios ficheros cabe, y una persona no recibe más de diez cajas por mensaje.
 5. **Los topes de vueltas no cambian**: `HARNESS_LOOP_MAX_TURNS` (5 por defecto, 10 como mucho) y una vuelta de cierre sin catálogo.
 6. **Lo que nunca se envía sigue sin enviarse**, y `/workspace send off` para el lazo también ante un desenlace de escritura (es un paso de la carpeta, `workspace_steps`). La caja del primer envío de resultados MCP (A3-14) no cambia.
@@ -131,6 +131,66 @@ Esta decisión **sustituye** la decisión del dueño «un plan que mezcla lectur
 
 **Impacto.** Spec `agent-default` («/agent es un alias»); `conversation._cmd_agent`; `commands.TABLE`.
 
+## Revisión independiente de #60 (2026-11-29)
+
+La revisión independiente de `a99befc` dio el merge por bueno y pidió seis arreglos en la misma rama. Cada uno con su test que falla primero (sobre `1f645c0`, tasks 9.1) y, el 1 y el 4, con su mutante (tasks 9.2).
+
+### R1 · Un cambio rechazado se reconoce por su efecto, y los rechazos tienen tope (ALTA-1)
+
+**Qué.** El escritor, después de preparar un cambio y antes de abrir su caja, mira la memoria del lazo (`write_flow.WriteGuard`, en `PlanSetting.write_guard`): si el par (fichero, SHA-256 de los bytes que dejaría) es el de un cambio que la persona rechazó en este lazo, no abre la caja, deja la fila `not_asked`/`not_approved` y el lazo para (`not_approved`). Una caja rechazada guarda su par. Además, las dos primeras cajas rechazadas de un lazo vuelven al modelo y la tercera lo para (`MAX_LOOP_REJECTIONS = 2`).
+
+**Por qué.** Comparar el paso por sus palabras (`canonical_arguments`) dejaba pasar el mismo cambio con una línea más de contexto: otra caja para algo ya rechazado. El efecto es lo que la persona rechazó. El tope de rechazos acota el cansancio: un modelo que propone variantes distintas no puede seguir pidiendo cajas sin fin.
+
+**Alternativas consideradas y rechazadas.** *Parar ante cualquier escritura en un fichero rechazado:* impediría una corrección legítima («no así, de esta otra forma»). *Comparar el diff:* dos diffs distintos pueden dejar los mismos bytes. *Un tope más bajo (1):* el modelo no podría ofrecer una sola alternativa.
+
+**Impacto.** Requisitos «Un cambio rechazado no se vuelve a pedir» y «Tope de rechazos por bucle»; `write_flow.WriteGuard`, `run_change(guard=…)`, `loop_flow._written`; sin migración (la fila usa `ok`/`not_asked`/`not_approved`, que el `CHECK` de 012 ya admite; el plan queda `rejected`).
+
+### R2 · El modo plan dice que lo que lee sale (MEDIA-1)
+
+**Qué.** La ayuda de `/plan`, la línea de arranque y la línea de la carpeta dicen que lo que lee el modo plan va al proveedor como en un mensaje y que `/workspace send off` lo para (`conversation.PLAN_SAID`).
+
+**Por qué.** «Solo planifica» y «no se escribe nada» se leían como «no sale nada».
+
+**Alternativas consideradas y rechazadas.** *Pedir una caja en el modo plan:* contradice B2-12 (decisión del dueño) sin razón nueva.
+
+**Impacto.** Requisito «El modo plan envía lo que lee»; textos.
+
+### R3 · `/undo` pasa por encima de las creaciones (MEDIA-2; decisión del dueño tomada por defecto, 2026-11-29)
+
+**Qué.** `/undo` elige la escritura más reciente de la sesión que no es una creación aplicada (`undo_flow.pick`); cada creación más reciente que salta la nombra en una línea (`created by the agent, not removed: <ruta>; delete it by hand if unwanted`). Si solo hay creaciones, `created_file` como antes, nombrándolas. Una escritura `uncertain` no se salta. Sigue siendo un nivel, con su caja y su rechazo si el fichero cambió.
+
+**Por qué.** Un mensaje que edita A y después crea B dejaba la edición de A imposible de deshacer: `/undo` siempre elegía la creación de B y la rechazaba. La regla del dueño (nunca borrar) se mantiene.
+
+**Alternativas consideradas y rechazadas.** *Borrar B:* contra la regla del dueño. *Pedir a la persona que elija:* `/undo` no lleva argumentos (workspace-undo D7). *Saltar también lo incierto:* deshacer algo anterior a un fichero que quizá cambió no es seguro.
+
+**Impacto.** Delta de `workspace-undo` («Deshacer la última escritura aplicada de la sesión», «Un fichero creado no se borra»); `undo_flow.pick`, `undo.created_path`. **Decisión tomada por defecto, para que el dueño la confirme.**
+
+### R4 · Ninguna ruta absoluta vuelve al modelo (BAJA-1)
+
+**Qué.** La relectura fallida de una escritura dice el tipo y el errno del error (`write._error_kind`), no su texto, que nombraba la ruta absoluta (y la cuenta). Además, `loop.write_state` borra toda ruta absoluta de un detalle antes de enviarlo (`no_absolute_paths`): dos capas.
+
+**Por qué.** El detalle de un cambio vuelve al modelo en la vuelta siguiente.
+
+**Alternativas consideradas y rechazadas.** *Solo la segunda capa:* deja el texto crudo en pantalla y en el detalle. *No enviar ningún detalle:* el modelo perdería «old_lines aparece dos veces».
+
+**Impacto.** Requisito «Lo que vuelve al modelo tras un cambio».
+
+### R5 · El modo plan no recibe escritor: test de cableado (BAJA-2)
+
+**Qué.** Un test que mira el `PlanSetting` que la conversación da al lazo: `/plan` sin escritor y en modo plan; el mensaje y `/agent`, con escritor. Mata el mutante M4, que la vista sin escrituras dejaba vivo.
+
+**Por qué / Alternativas / Impacto.** Solo test; sin cambio de código.
+
+### R6 · `HARNESS_LOOP_PROVIDERS` en blanco es ninguno (BAJA-3)
+
+**Qué.** Solo sin definir permite todos; definida en blanco (o solo espacios y comas) es `none`, y la cabecera lo dice (`HARNESS_LOOP_PROVIDERS is set but blank, which means no provider; unset it to let the agent run for every provider`).
+
+**Por qué.** Quien escribe la variable y la deja vacía no pretende abrirla a todos; antes de este change, vacía era ninguno.
+
+**Alternativas consideradas y rechazadas.** *Rechazar el valor en blanco:* dejaría la conversación sin arrancar por una variable vacía.
+
+**Impacto.** Requisito «Sin variable para el uso real»; delta de `code-mode` («Consentimiento del bucle»); `loop.loop_settings`.
+
 ## Restricciones anteriores que se levantan
 
 Para que una revisión independiente compruebe cada una:
@@ -151,7 +211,7 @@ Y una que se añade: `/plan` ya no escribe.
 - [Por defecto lo leído sale de la máquina sin preguntar] → es B2-12 (decisión del dueño); `/workspace send off` y `HARNESS_LOOP_PROVIDERS=none` lo paran; lo que nunca se lee nunca sale.
 - [Un rechazo de escritura dice algo del fichero al modelo (que existe, cuántas veces aparece `old_lines`)] → igual que el rechazo de una lectura; `/workspace send off` lo para.
 
-**Límites que no se arreglan aquí:** `mixed_plan` cuesta una vuelta cuando el modelo mezcla; el tope de 10 se cuenta por paso intentado, también los rechazados antes de la caja; un cambio rechazado se reconoce por sus argumentos canónicos exactos (uno con un espacio distinto es otro cambio y pide su caja); la nota de resultados guardados sale una vez por sesión y por proceso del lazo, no por conversación.
+**Límites que no se arreglan aquí:** `mixed_plan` cuesta una vuelta cuando el modelo mezcla; el tope de 10 se cuenta por paso intentado, también los rechazados antes de la caja; un cambio rechazado se reconoce por su efecto exacto (R1): uno que deja otros bytes, aunque sea un espacio, es otro cambio y pide su caja, hasta el tercer rechazo; la nota de resultados guardados sale una vez por sesión y por proceso del lazo, no por conversación.
 
 ## Migration Plan
 
@@ -159,4 +219,4 @@ Sin migración de datos. Quien quiera el comportamiento anterior pone `HARNESS_L
 
 ## Open Questions
 
-Ninguna bloqueante. Decisiones tomadas por defecto (para que el dueño las confirme): D1 (sin variable, todos los proveedores; `none` apaga; lista ilegible → conversación con aviso), D3 (sin planes mixtos), D5 (10 cambios por lazo; repetido → para; sin respuesta → para; rechazo → vuelve al modelo), D8 (`/agent` se rechaza donde el mensaje iría como conversación).
+Ninguna bloqueante. Decisiones tomadas por defecto (para que el dueño las confirme): D1 (sin variable, todos los proveedores; `none` o en blanco apaga, R6; lista ilegible → conversación con aviso), D3 (sin planes mixtos), D5 (10 cambios por lazo; el mismo efecto rechazado → para; el tercer rechazo → para, R1; sin respuesta → para; los dos primeros rechazos → vuelven al modelo), D8 (`/agent` se rechaza donde el mensaje iría como conversación), R3 (`/undo` pasa por encima de las creaciones y las nombra).

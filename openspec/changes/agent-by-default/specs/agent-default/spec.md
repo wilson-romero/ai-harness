@@ -34,11 +34,15 @@ Un mensaje sin comando SHALL ser una sola pregunta sin instrucciones ni catálog
 
 ### Requirement: Sin variable para el uso real
 
-`HARNESS_LOOP_PROVIDERS` sin definir o en blanco SHALL permitir el agente con todos los proveedores; `none` SHALL apagarlo para todos; una lista SHALL nombrar los permitidos. Con el agente apagado, la cabecera SHALL decirlo una vez y `/agent` SHALL rechazarse sin enviar nada.
+`HARNESS_LOOP_PROVIDERS` sin definir SHALL permitir el agente con todos los proveedores; definida pero en blanco (o solo espacios y comas), o `none`, SHALL apagarlo para todos (revisión independiente de #60, BAJA-3); una lista SHALL nombrar los permitidos. Con el agente apagado, la cabecera SHALL decirlo una vez, y con la variable en blanco SHALL decir además que en blanco es ninguno; `/agent` SHALL rechazarse sin enviar nada.
 
 #### Scenario: Con el agente apagado los mensajes son la conversación y /agent se rechaza
 - **WHEN** `HARNESS_LOOP_PROVIDERS=none`, la persona escribe un mensaje y después `/agent` con la misma pregunta
 - **THEN** la cabecera dice que el agente está apagado, el mensaje va sin instrucciones del harness y `/agent` no envía nada
+
+#### Scenario: Una variable en blanco apaga el agente y lo dice
+- **WHEN** `HARNESS_LOOP_PROVIDERS` vale `"  "` y la persona escribe un mensaje
+- **THEN** la cabecera dice que la variable está en blanco y que eso es ningún proveedor, y el mensaje va como conversación, sin bucle
 
 ### Requirement: El modo plan no escribe
 
@@ -51,6 +55,14 @@ Un mensaje sin comando SHALL ser una sola pregunta sin instrucciones ni catálog
 #### Scenario: Un plan de escrituras sin escritor se rechaza
 - **WHEN** un plan de escrituras llega a la aprobación sin escritor
 - **THEN** se rechaza con `writes_not_offered` y no se escribe nada
+
+### Requirement: El modo plan envía lo que lee
+
+Lo que el modo plan lee SHALL ir al proveedor como en un mensaje normal (B2-12; `/workspace send off` lo para), y la ayuda y la línea de arranque SHALL decirlo (revisión independiente de #60, MEDIA-1).
+
+#### Scenario: Lo leído en modo plan vuelve al modelo
+- **WHEN** en `/plan` el modelo lee `src/app.py`
+- **THEN** el texto del fichero va en la vuelta siguiente y la ayuda de `/plan` dice que lo leído va al proveedor
 
 ### Requirement: /agent es un alias
 
@@ -78,7 +90,7 @@ Dentro del bucle, un plan de escrituras SHALL ir solo al escritor de workspace-w
 
 ### Requirement: Lo que vuelve al modelo tras un cambio
 
-En la vuelta siguiente a un plan de escrituras, el modelo SHALL recibir, por cada paso, una línea del harness con lo que pasó (escrito, rechazado por la persona, no escrito con su código, incierto, o no ejecutado), nunca una línea del fichero. Con `/workspace send off` SHALL no enviarse y el bucle SHALL parar.
+En la vuelta siguiente a un plan de escrituras, el modelo SHALL recibir, por cada paso, una línea del harness con lo que pasó (escrito, rechazado por la persona, no escrito con su código, incierto, o no ejecutado), nunca una línea del fichero ni una ruta absoluta (un error del sistema se dice por su tipo y su errno, revisión independiente de #60, BAJA-1). Con `/workspace send off` SHALL no enviarse y el bucle SHALL parar.
 
 #### Scenario: Un cambio rechazado vuelve al modelo y el modelo responde
 - **WHEN** la persona rechaza la caja de una edición
@@ -88,13 +100,29 @@ En la vuelta siguiente a un plan de escrituras, el modelo SHALL recibir, por cad
 - **WHEN** con un proveedor no sintético y `/workspace send off`, la persona aprueba la caja de un fichero nuevo
 - **THEN** el fichero se crea, hay un solo envío y el bucle queda `stopped` (`send_not_approved`)
 
+#### Scenario: Un error tras la caja no lleva rutas absolutas al modelo
+- **WHEN** tras aprobar una edición, su relectura falla con un error del sistema que nombra la ruta absoluta del fichero
+- **THEN** la vuelta siguiente dice `incierto` con el tipo y el errno del error, y ningún envío contiene la ruta de la carpeta
+
 ### Requirement: Un cambio rechazado no se vuelve a pedir
 
-Si en el mismo bucle el modelo propone otra vez un cambio que la persona rechazó (la misma herramienta con los mismos argumentos canónicos), el bucle SHALL parar (`not_approved`) sin abrir la caja ni escribir nada. El harness SHALL NOT reintentar ningún cambio por su cuenta.
+Un cambio SHALL reconocerse por su efecto: el fichero que escribe y el SHA-256 de los bytes que dejaría (revisión independiente de #60, ALTA-1). Si en el mismo bucle el modelo propone un paso de escritura cuyo efecto es el de un cambio que la persona rechazó, o el mismo paso con los mismos argumentos canónicos, el bucle SHALL parar (`not_approved`) sin abrir la caja ni escribir nada; la fila de ese paso queda `not_asked`. El harness SHALL NOT reintentar ningún cambio por su cuenta.
+
+#### Scenario: El mismo cambio con otras palabras no abre otra caja
+- **WHEN** la persona rechaza una edición y el modelo propone la misma con una línea más de contexto
+- **THEN** se abrió una sola caja, el fichero no cambia, la segunda escritura queda `not_asked` y el bucle queda `stopped` (`not_approved`)
 
 #### Scenario: El mismo cambio rechazado no abre otra caja
 - **WHEN** la persona rechaza una edición y el modelo la propone otra vez en la vuelta siguiente
 - **THEN** se abrió una sola caja, el fichero no cambia y el bucle queda `stopped` (`not_approved`)
+
+### Requirement: Tope de rechazos por bucle
+
+Las dos primeras cajas rechazadas de un bucle (`MAX_LOOP_REJECTIONS`) SHALL volver al modelo; la tercera SHALL parar el bucle (`not_approved`) sin otro envío (revisión independiente de #60, ALTA-1).
+
+#### Scenario: El tercer rechazo para el bucle
+- **WHEN** la persona rechaza tres ediciones distintas en el mismo bucle
+- **THEN** se abrieron tres cajas, las dos primeras volvieron al modelo, tras la tercera no se envía nada y el bucle queda `stopped` (`not_approved`)
 
 ### Requirement: Una caja sin respuesta para el bucle
 
@@ -134,8 +162,8 @@ El texto de un fichero leído o de una respuesta del modelo SHALL NOT aprobar un
 
 ### Requirement: Los textos dicen que cada cambio pregunta
 
-La línea de arranque, `/help` y la línea de la carpeta de trabajo SHALL decir que basta con escribir, que cada cambio de fichero pregunta antes con su diff y que `/plan` solo planifica. La nota de que la conversación guarda resultados SHALL salir una vez por sesión.
+La línea de arranque, `/help` y la línea de la carpeta de trabajo SHALL decir que basta con escribir, que cada cambio de fichero pregunta antes con su diff y que `/plan` solo planifica, pero lo que lee va al proveedor (`/workspace send off` lo para). La nota de que la conversación guarda resultados SHALL salir una vez por sesión.
 
 #### Scenario: La línea de arranque y la ayuda
 - **WHEN** arranca la conversación y la persona pide `/help`
-- **THEN** la línea de arranque empieza por `Type what you want`, la ayuda lo repite y `/plan` se describe como modo plan en el que no se escribe nada
+- **THEN** la línea de arranque empieza por `Type what you want`, la ayuda lo repite y `/plan` se describe como modo plan en el que lo leído va al proveedor y no se escribe nada
