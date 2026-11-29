@@ -272,3 +272,15 @@ def test_the_run_tool_is_in_the_agents_view_only():
 
     assert RUN_TOOL not in TOOLS
     assert json.dumps(sorted(WorkspaceServer.tools)) == json.dumps(sorted(TOOLS))
+
+
+def test_the_view_without_writes_never_has_run_even_when_asked(data_dir, folder):
+    """Plan mode's view (`writes=False`) has no `run`, whatever `runs` says: the server's own
+    layer, under the conversation's (`runs=writes`) and the session's."""
+    from harness.workspace.root import check_root
+    from harness.workspace.server import RUN_TOOL, Folder, WorkspaceServer
+
+    state = Folder(check_root(str(folder.root), data_dir=data_dir, environ={}))
+    assert RUN_TOOL not in WorkspaceServer(state, b"k" * 32, writes=False, runs=True).tools
+    agent = WorkspaceServer(state, b"k" * 32, writes=True, runs=True)
+    assert RUN_TOOL in agent.tools and agent.run_tools == frozenset({RUN_TOOL})

@@ -101,12 +101,9 @@ async def run_step(arguments: Mapping[str, Any], *, plan_id: str, position: int,
     sending = context.sending()
     request = _request(arguments, plan_id=plan_id, position=position, sending=sending,
                        provider=context.provider, link=context.link)
-    if context.plan_mode:
-        outcome = run_flow.refuse_run(
-            context.conn, context.key, request, session_id=context.session_id,
-            code="plan_mode", detail="plan mode runs nothing; ask without /plan to run commands")
-        return _step(outcome, sending)
-    if not context.budget.take():
+    # Plan mode is refused by `run_command` itself (`plan_mode`, its row, no box); it takes
+    # nothing of the budget.
+    if not context.plan_mode and not context.budget.take():
         outcome = run_flow.refuse_run(
             context.conn, context.key, request, session_id=context.session_id,
             code="run_limit", detail=f"this loop already ran {context.budget.limit} commands")
