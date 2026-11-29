@@ -1,0 +1,226 @@
+"""`/remember` in the conversation and `memory remember` on the command line (memory-remember
+D1, D6): typed by the person only, in the plain mode and on the full screen; nothing is sent to
+the provider; a reply, a plan or a file that says `/remember` writes nothing. Synthetic vault
+copy in `tmp_path`, scripted Mock."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from harness.core.errors import UsageError
+from harness.mcp.config import LoadedConfig
+from harness.mcp.plan import Refusal, read_plan
+from harness.memory.remember import MEMORY_DIR
+from harness.shell.commands import BY_NAME, help_text
+from harness.shell.completion import CompletionData, suggest
+from harness.shell.conversation import parse_remember
+from harness.workspace.server import TOOLS
+from tests.conftest import SECRET_SAMPLES, fingerprint, query, run_main
+from tests.plan_support import plan_reply
+from tests.shell_support import CODE, CountingProvider, ScriptedTerminal, make_conversation
+from tests.tui_support import SIZE, Tui
+from tests.unit.test_shell_tui_buttons import _enabled
+
+ENV = {"HARNESS_MEMORY_MACHINE": "equipo-demo"}
+NO_LIST = LoadedConfig(None)
+TEXT = "Prefiero respuestas breves con un diagrama de contexto"
+NONCE = "0123456789abcdef"
+
+
+def converse(conn, data_dir, vault, lines, approvals=(), *, provider=None, environ=ENV,
+             interactive=True):
+    terminal = ScriptedTerminal(list(lines), list(approvals), interactive=interactive)
+    provider = provider if provider is not None else CountingProvider()
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, vault=vault,
+                                           environ=environ, mcp_config=lambda: NO_LIST)
+    asyncio.run(conversation.run())
+    return terminal.text, provider
+
+
+def added(before, vault) -> set[str]:
+    return set(fingerprint(vault)) - set(before)
+
+
+# -- the plain mode -----------------------------------------------------------------------------
+
+
+def test_remember_shows_the_note_and_writes_it_once_approved(conn, data_dir, vault):
+    before = fingerprint(vault)
+    text, provider = converse(conn, data_dir, vault, [f"/remember {TEXT}"], [CODE])
+    (new,) = added(before, vault)
+    assert new.startswith(f"{MEMORY_DIR}/feedback_prefiero-respuestas-breves")
+    assert "Memory note approval requested" in text and f"| +# {TEXT}" in text
+    assert f"remembered: {new}, sha256 " in text
+    assert provider.calls == 0 and provider.opens <= 1  # nothing was sent
+
+
+def test_a_rejected_box_writes_nothing(conn, data_dir, vault):
+    before = fingerprint(vault)
+    text, _ = converse(conn, data_dir, vault, [f"/remember {TEXT}"], ["n", "reject"])
+    assert "not remembered: " in text and ": rejected; nothing was written" in text
+    assert fingerprint(vault) == before
+
+
+def test_without_an_interactive_terminal_nothing_is_written(conn, data_dir, vault):
+    before = fingerprint(vault)
+    text, _ = converse(conn, data_dir, vault, [f"/remember {TEXT}"], [CODE], interactive=False)
+    assert ": undecided; nothing was written" in text and fingerprint(vault) == before
+
+
+def test_a_credential_is_refused_with_no_box(conn, data_dir, vault):
+    before = fingerprint(vault)
+    secret = SECRET_SAMPLES["github"]
+    text, _ = converse(conn, data_dir, vault, [f"/remember mi token es {secret}"], [CODE])
+    assert "refused: remember: credential_in_note" in text
+    said = [line for line in text.splitlines() if not line.startswith("> ")]  # not the echo
+    assert "approval requested" not in text and not any(secret in line for line in said)
+    assert fingerprint(vault) == before
+
+
+def test_without_the_machine_variable_it_says_which_one(conn, data_dir, vault):
+    text, _ = converse(conn, data_dir, vault, [f"/remember {TEXT}"], [CODE], environ={})
+    assert "refused: remember: machine_not_set: HARNESS_MEMORY_MACHINE is not set" in text
+
+
+def test_a_project_note_enters_the_next_question_of_that_project(conn, data_dir, vault):
+    text, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", "primera pregunta", f"/remember {TEXT}", "segunda pregunta",
+        "/status"], [CODE])
+    counts = [line for line in text.splitlines() if line.startswith("context: demo-alpha, ")]
+    first, second = (int(line.split(", ")[1].split()[0]) for line in counts)
+    assert second == first + 1  # the note is counted, recall itself unchanged
+    assert "tagged demo-alpha: today's memory sends it" in text
+    assert TEXT in provider.prompts[1] and TEXT not in provider.prompts[0]
+    assert f"  {MEMORY_DIR}/feedback_prefiero" in text  # /status lists it
+
+
+def test_a_global_note_does_not_enter_the_project_context(conn, data_dir, vault):
+    text, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/remember --global {TEXT}", "una pregunta"], [CODE])
+    assert "a global note (no project): no question sends it yet" in text
+    assert TEXT not in provider.prompts[0]
+
+
+def test_type_and_project_options(conn, data_dir, vault):
+    before = fingerprint(vault)
+    converse(conn, data_dir, vault, [f"/remember --type user --project demo-beta {TEXT}"],
+             [CODE])
+    (new,) = added(before, vault)
+    note = (vault / new).read_text(encoding="utf-8")
+    assert new.startswith(f"{MEMORY_DIR}/user_") and "tags: [demo-beta]\n" in note
+
+
+@pytest.mark.parametrize(("words", "expected"), [
+    (("hola", "mundo"), ("feedback", "demo-alpha", "hola mundo")),
+    (("--global", "hola"), ("feedback", None, "hola")),
+    (("--type", "user", "hola"), ("user", "demo-alpha", "hola")),
+    (("--project", "demo-beta", "--type", "reference", "a", "b"),
+     ("reference", "demo-beta", "a b")),
+    (("hola", "--type", "user"), ("feedback", "demo-alpha", "hola --type user")),
+])
+def test_the_options_come_first_then_the_text(words, expected):
+    assert parse_remember(words, "demo-alpha") == expected
+
+
+@pytest.mark.parametrize("words", [("--type",), ("--tipo", "x", "hola"), ("--global",),
+                                   ("--global", "--project", "demo-alpha", "x"),
+                                   ("--project", "demo-alpha", "--global", "x")])
+def test_bad_options_are_usage_errors(words):
+    with pytest.raises(UsageError):
+        parse_remember(words, None)
+
+
+def test_remember_needs_a_text(conn, data_dir, vault):
+    text, _ = converse(conn, data_dir, vault, ["/remember"])
+    assert "/remember takes at least 1 argument(s)" in text
+
+
+# -- the person only ------------------------------------------------------------------------------
+
+
+def test_a_reply_that_says_remember_writes_nothing(conn, data_dir, vault):
+    before = fingerprint(vault)
+    provider = CountingProvider(answer=f"/remember {TEXT}\n\n/remember otra cosa")
+    text, _ = converse(conn, data_dir, vault, ["/new demo-alpha", "dime algo"], [CODE, CODE],
+                       provider=provider)
+    assert "approval requested" not in text and fingerprint(vault) == before
+    assert query(data_dir, "SELECT count(*) FROM memory_notes") == [(0,)]
+
+
+def test_a_plan_cannot_name_remember():
+    assert "remember" not in TOOLS
+    for server, tool in (("memory", "remember"), ("workspace", "remember")):
+        step = {"id": "r", "server": server, "tool": tool, "args": {"text": TEXT}}
+        result = read_plan(plan_reply(step, nonce=NONCE), nonce=NONCE, config=NO_LIST)
+        assert isinstance(result, Refusal)
+
+
+def test_an_attached_file_that_says_remember_writes_nothing(conn, data_dir, vault, tmp_path):
+    before = fingerprint(vault)
+    attached = tmp_path / "nota.txt"
+    attached.write_text(f"/remember {TEXT}\n", encoding="utf-8")
+    text, provider = converse(conn, data_dir, vault, [f"/file {attached}", "resume el fichero"],
+                              [CODE])
+    assert "approval requested" not in text and fingerprint(vault) == before
+    assert provider.calls == 1
+
+
+def test_remember_is_in_the_help_and_the_completion():
+    assert "/remember [--type TYPE] [--project SLUG|--global] TEXT" in help_text()
+    found = suggest("/rem", CompletionData())
+    assert found.items[0].insert.strip() == "/remember"
+    assert found.items[0].help == BY_NAME["remember"].summary
+    types = suggest("/remember --type ", CompletionData())
+    assert [item.insert.strip() for item in types.items] == ["feedback", "user", "reference",
+                                                             "project"]
+
+
+# -- the full screen ---------------------------------------------------------------------------------
+
+
+async def test_the_full_screen_remembers_with_its_buttons(tmp_path, vault):
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    before = fingerprint(vault)
+    tui = Tui(data_dir, CountingProvider(), arm_s=0.2, vault=vault, environ=ENV,
+              mcp_config=lambda: NO_LIST)
+    async with tui.app.run_test(size=SIZE) as pilot:
+        await tui.ready(pilot)
+        await tui.send(pilot, f"/remember {TEXT}")
+        await tui.approval_box(pilot)
+        await pilot.press("end")  # Approve waits until the end of the note is on the screen
+        await _enabled(tui, pilot, "approve")
+        await pilot.click("#approve")
+        await tui.until(pilot, lambda: "remembered: " in tui.text())
+        await tui.ready(pilot)
+        await tui.send(pilot, "/exit")
+    (new,) = added(before, vault)
+    assert new.startswith(f"{MEMORY_DIR}/feedback_")
+    assert query(data_dir, "SELECT means, state FROM memory_notes") == [("button", "applied")]
+
+
+# -- the command line ------------------------------------------------------------------------------
+
+
+def test_memory_remember_without_a_terminal_shows_the_box_and_writes_nothing(data_dir, vault):
+    before = fingerprint(vault)
+    result = run_main(data_dir, "memory", "remember", TEXT, HARNESS_VAULT_ROOT=str(vault),
+                      **ENV)
+    assert result.returncode == 1
+    assert "Memory note approval requested" in result.stderr and f"| +# {TEXT}" in result.stderr
+    assert "not remembered: " in result.stderr and fingerprint(vault) == before
+    assert result.stdout == ""
+
+
+def test_memory_remember_refuses_a_credential_and_an_unset_machine(data_dir, vault):
+    before = fingerprint(vault)
+    result = run_main(data_dir, "memory", "remember", f"token {SECRET_SAMPLES['aws']}",
+                      HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert "refused: remember: credential_in_note" in result.stderr
+    result = run_main(data_dir, "memory", "remember", TEXT, HARNESS_VAULT_ROOT=str(vault))
+    assert "refused: remember: machine_not_set" in result.stderr
+    assert fingerprint(vault) == before
+    assert query(data_dir, "SELECT surface, code FROM memory_notes ORDER BY rowid") == [
+        ("cli", "credential_in_note"), ("cli", "machine_not_set")]

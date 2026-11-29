@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from harness.core.response_mode import ResponseMode
+from harness.memory.remember import NOTE_TYPES as REMEMBER_TYPES
 
 # What an argument position takes, for completion (completion.py) and the short forms
 # (shortforms.py). Values that are typed freely complete nothing.
@@ -27,6 +28,8 @@ MODES: tuple[str, ...] = tuple(mode.value for mode in ResponseMode)
 WORKSPACE = "workspace"  # /workspace: a folder on the disk, or off, or send on|off
 WORKSPACE_WORDS: tuple[str, ...] = ("off", "send")
 SEND_WORDS: tuple[str, ...] = ("on", "off")
+NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
+NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,16 @@ TABLE: tuple[CommandSpec, ...] = (
                 positional=(TEXT,)),
     CommandSpec("context", 0, 0, "/context",
                 "the memory block sent with each question of this session"),
+    # memory-remember: a note the person dictates, shown whole in the box of the writes and
+    # written as a new file of the vault's Memoria-CC/ only once approved; nothing is sent.
+    CommandSpec("remember", 1, None,
+                "/remember [--type TYPE] [--project SLUG|--global] TEXT",
+                "save TEXT as a new note of the memory; you approve it whole first",
+                positional=(TEXT,),
+                options=(Option("--type", NOTE_TYPE, "feedback (the default), user, reference "
+                                "or project"),
+                         Option("--project", PROJECT, "the project the note is tagged with "
+                                "(default: the session's)"))),
     CommandSpec("skill", 1, None, "/skill NAME [NAME=VALUE ...] [--file NAME=PATH ...]",
                 "run a skill in this session",
                 positional=(SKILL, SKILL_INPUT),

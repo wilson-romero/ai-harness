@@ -185,6 +185,35 @@ class ConversationDeps:
     launch_unavailable: bool = False
 
 
+def parse_remember(words: tuple[str, ...], session_project: str | None
+                   ) -> tuple[str, str | None, str]:
+    """(type, project, text) of `/remember`'s words: the options first, in any order, then
+    the text, the words joined by one space. A word that starts with `--` before the text
+    and is not an option is a usage error, never part of a note."""
+    from harness.memory.remember import DEFAULT_TYPE
+
+    kind, project, chosen, rest = DEFAULT_TYPE, session_project, False, list(words)
+    while rest and rest[0].startswith("--"):
+        option = rest.pop(0)
+        if option == "--global" and not chosen:
+            project, chosen = None, True
+        elif option in ("--type", "--project") and rest:
+            value = rest.pop(0)
+            if option == "--type":
+                kind = value
+            elif not chosen:
+                project, chosen = value, True
+            else:
+                raise UsageError("/remember takes --project SLUG or --global, not both")
+        elif option == "--global":
+            raise UsageError("/remember takes --project SLUG or --global, not both")
+        else:
+            raise UsageError("/remember takes [--type TYPE] [--project SLUG|--global] TEXT")
+    if not rest:
+        raise UsageError("/remember needs the text of the note; nothing was written")
+    return kind, project, " ".join(rest)
+
+
 def read_text_file(raw_path: str, max_bytes: int = MAX_FILE_BYTES) -> tuple[str, str]:
     """`/file`: (safe name, text) of a regular UTF-8 text file of at most `max_bytes`.
 
@@ -1373,6 +1402,34 @@ class Conversation:
                                      folder=folder, recheck=recheck, asker=asker,
                                      busy=self._plan_busy)
         self._say(undo_flow.outcome_line(outcome))
+
+    # -- /remember (memory-remember) -----------------------------------------------------------
+
+    def _cmd_remember(self, *words: str) -> None:
+        """`/remember [--type TYPE] [--project SLUG|--global] TEXT`: the person's text as a new
+        note of the vault, after the box of the writes with the whole note (memory-remember
+        D1, D6). Typed by the person only; nothing is sent to the provider. By default the
+        note is tagged with the session's project, so today's memory already sends it with
+        that project's questions. The writer is imported here only: the read-only memory
+        commands never load it (`test_memory_commands_never_load_the_writer`)."""
+        from harness import remember_flow
+
+        kind, project, text = parse_remember(
+            words, self._session.project_id if self._session else None)
+        clock = self._deps.clock
+        asker = write_flow.Asker(
+            terminal=self._terminal, show=self._plan_approval, say=self._say,
+            ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
+            interrupted=withdraw_pending_interrupt,
+            **({"clock": clock} if clock is not None else {}))
+        request = remember_flow.RememberRequest(
+            text=text, kind=kind, project=project, session=str(self._session_id),
+            surface="chat", source="/remember, typed by you")
+        outcome = remember_flow.run_remember(
+            self._deps.conn, key=args_key(self._deps.data_dir), data_dir=self._deps.data_dir,
+            vault=lambda: self._check_memory().vault_root, environ=self._environ(),
+            request=request, asker=asker)
+        self._say(remember_flow.outcome_line(outcome))
 
     def _refresh_panel(self) -> None:
         refresh = getattr(self._terminal, "refresh_panel", None)

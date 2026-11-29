@@ -173,6 +173,33 @@ Con tu vault, la misma secuencia con tu proyecto **[no verificado]**. Mira el re
 
 **El siguiente paso más pequeño:** implementar `prompt-economy` 5.1–5.3 (migración de los campos de modo y el cálculo de la base y del delta en `_ask_locked`) con el Mock. Primero hay que medir con 2–3 envíos que Copilot conserva lo anterior de la conversación; sin esa medida, el delta no es seguro.
 
+### Recordar una nota (`memory-remember`, tramo T1)
+
+**Qué significa:** `/remember TEXTO` guarda lo que tecleas como una nota nueva de `Memoria-CC/`, con el formato de tu sistema de memoria, después de que la apruebes entera en la caja de las escrituras. No envía nada al proveedor.
+
+**Estado:** con el vault sintético, la demo `scripts/demo_memory_remember.py` termina en `demo: PASS`. Con tu vault: NOT RUN.
+
+Con el vault sintético (macOS o Linux; en Windows, las mismas órdenes con `$env:NOMBRE = "valor"`):
+
+```sh
+w="$(mktemp -d)"; cp -R tests/fixtures/vault-synthetic "$w/vault"
+export HARNESS_DATA_DIR="$w/data" HARNESS_VAULT_ROOT="$w/vault" HARNESS_MEMORY_MACHINE=equipo-demo
+uv run python scripts/demo_memory_remember.py      # demo: PASS
+uv run python main.py chat
+# en la conversación:
+#   /new demo-alpha
+#   una pregunta                        -> context: demo-alpha, 7 note(s) included
+#   /remember Prefiero respuestas breves con un diagrama de contexto
+#   (la caja muestra la nota entera; aprueba con el botón o el código)
+#   otra pregunta                       -> context: demo-alpha, 8 note(s) included
+ls "$w/vault/Memoria-CC"                            # feedback_prefiero-respuestas-breves-…md
+uv run python main.py memory remember "Otra nota sintética" --type user   # caja en stderr
+```
+
+**PASS si:** la caja dice `Memory note approval requested` y muestra cada línea de la nota con `+`; tras aprobar, la línea `remembered: Memoria-CC/feedback_…` y el fichero existe con `type: feedback`, `machine: equipo-demo`, `tags: [demo-alpha]`, `source: ai-harness` y `origin: owner`; la pregunta siguiente cuenta una nota más; un `/remember` con un token de prueba dice `credential_in_note` sin caja; sin `HARNESS_MEMORY_MACHINE` dice `machine_not_set`; el mismo texto otra vez dice `duplicate_memory`.
+
+**Con tu vault:** pon `HARNESS_VAULT_ROOT` (ruta absoluta de tu vault) y `HARNESS_MEMORY_MACHINE` (un nombre corto de tu elección, no el del equipo) y repite la conversación con un proyecto tuyo. Mira la caja antes de aprobar: es exactamente lo que se escribe. Una nota que no quieras se borra a mano en Obsidian (la retirada desde el harness llega en T3). Las comillas dobles de la línea agrupan palabras y no se guardan; usa `memory remember "…"` en la terminal si las necesitas.
+
 ---
 
 ## Nivel 3 · Skills con aprobación
