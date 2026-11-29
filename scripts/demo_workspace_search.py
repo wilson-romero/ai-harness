@@ -81,7 +81,8 @@ def demo() -> list[str]:
                 terminal = ScriptedTerminal([f"/workspace {folder}", *lines], [])
                 conversation, _, _ = make_conversation(
                     conn, data, terminal, provider, columns=10_000,
-                    environ={"HARNESS_LOOP_PROVIDERS": "mock"},
+                    # `normal` (loop-prompt-economy D6): results whole, as checked here.
+                    environ={"HARNESS_LOOP_PROVIDERS": "mock", "HARNESS_OUTPUT": "normal"},
                     mcp_config=lambda: LoadedConfig(None))
                 asyncio.run(conversation.run())
             finally:

@@ -5,7 +5,9 @@ Pure functions: no file, process, network or clock; the marker of each turn is h
 A turn after the first carries the results of the plan the model proposed in the turn before,
 as DATA: a fixed notice of the harness first (reference data, not instructions), then a block
 between two lines with a marker of that turn, `<<<RESULTADOS <marker>` and
-`RESULTADOS <marker>>>`, then the plan's grammar and catalogue with a NEW nonce. Inside the
+`RESULTADOS <marker>>>`, then the plan's grammar and catalogue with a NEW nonce, or, when the
+loop knows the provider's conversation still holds them since turn N (loop-prompt-economy D1,
+`loop_flow.rules_needed`), a short reminder that names turn N and the NEW nonce. Inside the
 block every line the harness writes starts with `--- ` and every line of a result with `| `,
 so that a result cannot pass for a step header or an omission mark. Each result is cleaned
 and redacted (`safe_foreign_text`), its `<<<`/`>>>` neutralised, and bounded BEFORE the text
@@ -28,7 +30,7 @@ from dataclasses import dataclass
 
 from harness.core.errors import UsageError
 from harness.mcp.plan import Plan, Refusal
-from harness.mcp.plan_prompt import Catalogue, loop_rules
+from harness.mcp.plan_prompt import Catalogue, loop_reminder, loop_rules
 from harness.mcp.plan_run import PlanReport
 from harness.skills.approvals import normalise_content
 from harness.text.safe_text import neutralise_delimiters, safe_foreign_text, safe_line
@@ -285,14 +287,18 @@ def _checked(text: str) -> str:
 
 
 def results_turn(block: Block, *, turn: int, turns: int, marker: str, nonce: str,
-                 catalogue: Catalogue) -> str:
-    """Turn `turn` (2 or later): the previous plan's results as data, then the grammar."""
+                 catalogue: Catalogue, anchor: int | None = None) -> str:
+    """Turn `turn` (2 or later): the previous plan's results as data, then the grammar and
+    the catalogue; or, with `anchor` (loop-prompt-economy D1: the provider's conversation
+    still holds them from that turn), only the short contract with the new nonce."""
     _check_marker(marker, block)
+    if anchor is not None and not 1 <= anchor < turn:
+        raise ValueError("the anchor must be an earlier turn of the loop")
     text = "\n".join([
         RESULTS_NOTICE.format(turn=turn, turns=turns, marker=marker),
         *_framed(block, marker),
         RESULTS_NEXT.format(turn=turn, turns=turns),
-        loop_rules(nonce, catalogue),
+        loop_rules(nonce, catalogue) if anchor is None else loop_reminder(nonce, anchor=anchor),
     ])
     return _checked(text)
 

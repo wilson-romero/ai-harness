@@ -224,3 +224,24 @@ def loop_instructions(nonce: str, catalogue: Catalogue, *, turns: int,
     `plan_mode` (`/plan`, agent-by-default D2): that it investigates and writes nothing."""
     intro = PLAN_MODE_INTRO if plan_mode else LOOP_INTRO
     return intro.format(turns=turns) + "\n" + loop_rules(nonce, catalogue)
+
+
+# loop-prompt-economy D1: what a turn of a loop ends with instead of the rules and the
+# catalogue, when the provider's conversation still holds them from turn `anchor` of the same
+# loop. The contract of the reply is said again in short, with this turn's NEW nonce in the
+# very shape of the example (`"nonce": "..."`), so that the reader's checks stay the same.
+LOOP_REMINDER = """\
+Reglas del plan ({format}) y catálogo: los mismos de la vuelta {anchor}, no se repiten; solo \
+cambia el nonce. Un plan nuevo va en un único bloque json, así: {{"format": "{format}", \
+"nonce": "{nonce}", "steps": [...]}}; escribe el nonce solo en ese campo. Si ya puedes \
+responder, texto normal, sin ningún bloque json."""
+
+
+def loop_reminder(nonce: str, *, anchor: int) -> str:
+    """The short contract of a loop turn whose rules and catalogue the provider's
+    conversation already holds since turn `anchor` (loop-prompt-economy D1)."""
+    if not re.fullmatch(NONCE_PATTERN, nonce):
+        raise ValueError("the nonce must be 16 lowercase hexadecimal characters")
+    if anchor < 1:
+        raise ValueError("the anchor is a turn of the loop, from 1")
+    return LOOP_REMINDER.format(format=PLAN_FORMAT, nonce=nonce, anchor=anchor)

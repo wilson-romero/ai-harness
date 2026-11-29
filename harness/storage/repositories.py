@@ -63,6 +63,15 @@ def set_session_mode(conn: sqlite3.Connection, session_id: UUID, mode: ResponseM
     )
 
 
+def set_output_style(conn: sqlite3.Connection, session_id: UUID, style: str) -> None:
+    """loop-prompt-economy D6: the session's output style (display only; the column's CHECK
+    refuses any other word)."""
+    conn.execute(
+        "UPDATE sessions SET output_style = ?, updated_at = ? WHERE session_id = ?",
+        (style, utc_now(), str(session_id)),
+    )
+
+
 def insert_request(
     conn: sqlite3.Connection,
     request_id: UUID,

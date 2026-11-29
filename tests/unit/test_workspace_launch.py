@@ -274,7 +274,7 @@ def test_with_the_mock_the_launch_folder_is_read_and_nothing_else_is_sent(
         conn, data_dir, folder):
     provider = Recording({QUESTION: plan_reply(READ_APP)})
     text, _, _ = _start(conn, data_dir, folder.root, [f"/plan {QUESTION}"], provider=provider,
-                        environ=OFF)
+                        environ={**OFF, "HARNESS_OUTPUT": "normal"})  # results whole (D6)
     assert "def greet(name: str) -> str:" in text
     assert len(provider.prompts) == 1  # /plan with the agent off never sends results
     assert str(folder.root.resolve()) not in provider.prompts[0]  # the catalogue has no path

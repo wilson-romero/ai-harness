@@ -219,8 +219,9 @@ def demo_b2(base: Path, built) -> None:
     check(text.count(f"workspace: {Path(folder).resolve()}") >= 2, "the folder is not shown")
 
     step("(B2-b) /plan reads two files by rule, shown only here")
-    text, provider = converse([f"/plan {QUESTION}"], {QUESTION: plan_reply(app, util)},
-                              off=True)
+    # `concise` (the default, loop-prompt-economy) shows each result as a line; normal whole.
+    text, provider = converse(["/output normal", f"/plan {QUESTION}"],
+                              {QUESTION: plan_reply(app, util)}, off=True)
     check("running plan:" in text and "Plan approval requested" not in text,
           "the reads did not run by rule")
     check("def greet(name: str) -> str:" in text and "def add(a: int, b: int)" in text,
@@ -231,7 +232,8 @@ def demo_b2(base: Path, built) -> None:
                 "NULL AND status = 'completed'") == [(2,)], "not two audited plan reads")
 
     step("(B2-c) /agent: list, then read, then the answer, in two turns with results")
-    text, provider = converse([f"/agent {QUESTION}"], {
+    # `explain` (loop-prompt-economy D6) shows every turn whole as it is sent.
+    text, provider = converse(["/output explain", f"/agent {QUESTION}"], {
         _turn(1): plan_reply(_step("l", "list")), _turn(2): plan_reply(app), _turn(3): FINAL})
     check(len(provider.prompts) == 3 and "| src/" in provider.prompts[1]
           and "def greet(name: str) -> str:" in provider.prompts[2],
@@ -288,7 +290,7 @@ def demo_b2(base: Path, built) -> None:
 
     step("(B2-g) chat started inside the folder: it is the work folder, said at start")
     launched = "the folder chat started in"
-    text, provider = converse(["/workspace", f"/plan {QUESTION}"],
+    text, provider = converse(["/workspace", f"/plan {QUESTION}", "/detail 2"],
                               {QUESTION: plan_reply(app)}, launch=Path(folder), off=True)
     check(f"workspace: {Path(folder).resolve()} ({launched}); the agent is off for mock"
           in text and f"(from {launched})" in text, "the launch folder was not taken or said")

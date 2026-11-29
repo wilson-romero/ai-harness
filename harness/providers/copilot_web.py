@@ -600,6 +600,10 @@ class _Held:
 class CopilotWebProvider:
     name = PROVIDER_NAME
     synthetic_content = False  # D11: nothing of what is asked or answered is stored
+    # loop-prompt-economy D2: a bound conversation keeps its turns (the page shows them, and
+    # a question never goes into another one: `guard`), so an `/agent` turn may leave out the
+    # rules the same conversation already received; only while the reference is unchanged.
+    keeps_conversation = True
 
     def __init__(self, settings: Settings, launcher: EdgeLauncher | None = None, *,
                  speed: TurnSpeed | None = None) -> None:

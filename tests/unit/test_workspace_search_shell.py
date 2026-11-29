@@ -24,7 +24,8 @@ from tests.workspace_support import builder
 
 QUESTION = "¿dónde se saluda?"
 FINAL = "Respuesta final sintetica: en src/app.py."
-ON = {"HARNESS_LOOP_PROVIDERS": "mock"}
+# `normal` (loop-prompt-economy D6): the results whole, as these tests read them.
+ON = {"HARNESS_LOOP_PROVIDERS": "mock", "HARNESS_OUTPUT": "normal"}
 NO_LIST = LoadedConfig(None)
 
 

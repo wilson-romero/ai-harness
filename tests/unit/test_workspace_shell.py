@@ -31,9 +31,11 @@ READ_ENV = {"id": "e", "server": "workspace", "tool": "read", "args": {"path": "
 READ_HOSTILE = {"id": "h", "server": "workspace", "tool": "read",
                 "args": {"path": "hostile.txt"}}
 FINAL = "Respuesta final sintetica: greet saluda y add suma."
-ON = {"HARNESS_LOOP_PROVIDERS": "mock"}
+ON = {"HARNESS_LOOP_PROVIDERS": "mock", "HARNESS_OUTPUT": "normal"}
 # agent-by-default D1: the agent off for every provider (`/plan` is then one question).
-OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
+OFF = {"HARNESS_LOOP_PROVIDERS": "none", "HARNESS_OUTPUT": "normal"}
+# These tests read the results on screen: the output style `normal` shows them whole
+# (loop-prompt-economy D6). The default, `concise`, is tested in test_loop_prompt_economy.
 NO_LIST = LoadedConfig(None)
 
 
@@ -63,7 +65,7 @@ def folder(tmp_path):
 def _run(conn, data_dir, provider, lines, approvals=(), environ=None, config=NO_LIST):
     terminal = ScriptedTerminal(list(lines), list(approvals))
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
-                                           environ=dict(environ or {}),
+                                           environ={"HARNESS_OUTPUT": "normal", **(environ or {})},
                                            mcp_config=lambda: config)
     asyncio.run(conversation.run())
     return terminal, conversation
@@ -223,7 +225,8 @@ def test_a_path_outside_the_pattern_refuses_the_plan_before_anything_runs(
 def _agent(conn, data_dir, folder, responses, *, synthetic=True, approvals=(), before=()):
     provider = Recording(responses, synthetic)
     terminal, conversation = _run(conn, data_dir, provider, [
-        f"/workspace {folder.root}", *before, f"/agent {QUESTION}"], approvals, environ=ON)
+        f"/workspace {folder.root}", *before, f"/agent {QUESTION}"], approvals,
+        environ={**ON, "HARNESS_OUTPUT": "explain"})  # every turn shown whole as sent (D6)
     return terminal.text, provider
 
 
@@ -316,7 +319,8 @@ def test_send_on_turns_it_back_on_without_a_box(conn, data_dir, folder):
         f"/workspace {folder.root}", "/workspace send off", "/workspace send on",
         f"/agent {QUESTION}"], environ=ON)
     assert "workspace: send: on for mock; the agent sends what reads of this folder return " \
-           "without asking; each turn is still shown before it goes" in terminal.text
+           "without asking; each turn is still announced here, with its size, before it goes" \
+        in terminal.text
     assert terminal.questions == []  # no box of any kind
     assert len(provider.prompts) == 2 and "def greet" in provider.prompts[1]
     assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = 'workspace.send' "
