@@ -11,10 +11,10 @@ import pytest
 from harness.storage.database import open_database
 from harness.workspace import audit as audit_module
 from harness.workspace.audit import path_hmac, record_call
-from harness.workspace.codes import CODES
+from harness.workspace.codes import CODES, EVENT_CODES, SEARCH_CODES
 
 MIGRATIONS = Path(audit_module.__file__).resolve().parent.parent / "storage" / "migrations"
-MIGRATION = MIGRATIONS / "014_workspace_codes.sql"  # the last one to set the CHECK
+MIGRATION = MIGRATIONS / "015_workspace_search_codes.sql"  # the last one to set the CHECK
 
 
 def _listed(path: Path) -> tuple[str, ...]:
@@ -24,10 +24,12 @@ def _listed(path: Path) -> tuple[str, ...]:
 
 
 def test_the_migration_lists_exactly_the_codes():
-    assert _listed(MIGRATION) == CODES
-    # 014 only adds to 011's list (windows-parity-5): no stored code becomes invalid.
+    assert _listed(MIGRATION) == EVENT_CODES
+    # 014 only adds to 011's list (windows-parity-5) and 015 to 014's (workspace-search): no
+    # stored code becomes invalid.
     first = _listed(MIGRATIONS / "011_workspace_events.sql")
     assert set(first) < set(CODES)
+    assert _listed(MIGRATIONS / "014_workspace_codes.sql") == CODES
 
 
 def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
@@ -36,7 +38,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-014", 14))
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
@@ -46,10 +48,34 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     kept = call("home")
     with pytest.raises(sqlite3.IntegrityError):
         call("home_unknown")
-    assert migrate(conn) == [14]
+    assert migrate(conn) == [14, 15]
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home")]
     for code in ("home_unknown", "system_folder", "too_large_to_check"):
+        call(code)
+    assert conn.execute("SELECT COUNT(*) FROM workspace_events").fetchone()[0] == 4
+    conn.close()
+
+
+def test_015_keeps_the_rows_and_takes_the_search_codes(tmp_path: Path):
+    from harness.storage.database import connect, migrate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    migrate(conn, _migrations_without(tmp_path, "before-015", 15))
+
+    def call(code: str) -> str:
+        return record_call(conn, b"k" * 32, tool="grep", canonical_args=b'{"pattern":"a"}',
+                           code=code, relative=None, result_bytes=None, duration_ms=1)
+
+    kept = call("home_unknown")
+    with pytest.raises(sqlite3.IntegrityError):
+        call("pattern_too_slow")
+    assert migrate(conn) == [15]
+    rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
+    assert [tuple(row) for row in rows] == [(kept, "home_unknown")]
+    for code in SEARCH_CODES:
         call(code)
     assert conn.execute("SELECT COUNT(*) FROM workspace_events").fetchone()[0] == 4
     conn.close()
@@ -123,8 +149,8 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14), [11, 13, 14]),
-                                               ((11, 14), [11, 14])])
+@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15), [11, 13, 14, 15]),
+                                               ((11, 14, 15), [11, 14, 15])])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with

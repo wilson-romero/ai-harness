@@ -1,0 +1,168 @@
+"""The process that runs a `grep` pattern, with a time limit per file (workspace-search D1).
+
+Python's `re` has no timeout and keeps the GIL while it searches (measured: a 50 ms sleep of the
+main thread took 2.54 s while `(a+)+$` ran in another thread), so a slow pattern can only be
+stopped by ending the process that runs it. `Matcher` starts `sys.executable -I -S -c SOURCE`
+(no shell, no site, no user path, the current folder not on `sys.path`) and talks to it in JSON
+lines over its standard input and output, in ASCII:
+
+1. the harness sends `{"pattern": ...}`; the process compiles it and answers `{"ready": true}`;
+2. for each file, the harness sends `{"lines": [...]}`, lines it already read under `read`'s
+   rules, and the process answers `{"hits": [...]}`: the positions of the lines that match.
+
+The process opens no file and never sends text back. Each answer is awaited at most
+`PATTERN_FILE_SECONDS` (or what is left of the call): past that the process is killed and the
+call is refused with `pattern_too_slow`; when what ran out was the call's own time, `OutOfTime`
+lets the search end with what it found. A process that does not start, does not say it is
+ready, answers something else or dies gives `search_failed`. On every exit it is killed.
+
+Same code on every platform: `subprocess`, a reader thread and a queue.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from harness.workspace.codes import WorkspaceRefused
+
+PATTERN_FILE_SECONDS = 1.0
+READY_SECONDS = 3.0
+# The interpreter and the program it runs; tests replace them (a matcher that cannot start,
+# one that dies).
+PYTHON = sys.executable
+SOURCE = """\
+import json, re, sys
+read, out = sys.stdin.buffer.readline, sys.stdout.buffer
+search = re.compile(json.loads(read())["pattern"]).search
+out.write(b'{"ready": true}\\n')
+out.flush()
+for raw in iter(read, b""):
+    lines = json.loads(raw)["lines"]
+    hits = [n for n, line in enumerate(lines) if search(line)]
+    out.write(json.dumps({"hits": hits}).encode("ascii") + b"\\n")
+    out.flush()
+"""
+# Called with each process started (a test checks that it is gone afterwards).
+on_start: Callable[[subprocess.Popen], None] | None = None
+
+
+class OutOfTime(Exception):
+    """The call's own time ran out while the matcher worked: not the pattern's fault."""
+
+
+class Matcher:
+    """One matcher process for one `grep` call; a context manager that always kills it."""
+
+    def __init__(self, pattern: str, *, deadline: float) -> None:
+        self.pattern = pattern
+        self.deadline = deadline  # on `time.monotonic`
+        self.process: subprocess.Popen | None = None
+        self.answers: queue.Queue[bytes | None] = queue.Queue()
+
+    def __enter__(self) -> Matcher:
+        try:
+            self.process = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+                [PYTHON, "-I", "-S", "-c", SOURCE], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except (OSError, ValueError):
+            raise WorkspaceRefused("search_failed", "the matcher did not start") from None
+        if on_start is not None:
+            on_start(self.process)
+        threading.Thread(target=self._read, name="workspace-matcher", daemon=True).start()
+        try:
+            self._send({"pattern": self.pattern})
+            if self._receive(READY_SECONDS, "search_failed",
+                             "the matcher did not start in time") != {"ready": True}:
+                raise WorkspaceRefused("search_failed", "the matcher did not start")
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def match(self, lines: list[str]) -> list[int]:
+        """The positions of the lines that match; `pattern_too_slow`, `search_failed` or
+        `OutOfTime` otherwise (the process is then killed)."""
+        self._send({"lines": lines})
+        answer = self._receive(PATTERN_FILE_SECONDS, "pattern_too_slow",
+                               f"the pattern took more than {PATTERN_FILE_SECONDS:g} s on one "
+                               "file; simplify it")
+        hits = answer.get("hits") if isinstance(answer, dict) else None
+        if (not isinstance(hits, list) or not all(type(n) is int for n in hits)
+                or hits != sorted(set(hits))
+                or (hits and not 0 <= hits[0] <= hits[-1] < len(lines))):
+            self.close()
+            raise WorkspaceRefused("search_failed", "the matcher answered something else")
+        return hits
+
+    def close(self) -> None:
+        process, self.process = self.process, None
+        if process is None:
+            return
+        try:
+            process.kill()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:  # never seen: kill cannot be ignored
+            pass
+        for pipe in (process.stdin, process.stdout):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except OSError:
+                pass
+
+    def _read(self) -> None:
+        process = self.process
+        try:
+            assert process is not None and process.stdout is not None
+            for line in process.stdout:
+                self.answers.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.answers.put(None)
+
+    def _send(self, message: dict[str, Any]) -> None:
+        process = self.process
+        try:
+            assert process is not None and process.stdin is not None
+            process.stdin.write(json.dumps(message).encode("ascii") + b"\n")
+            process.stdin.flush()
+        except (OSError, ValueError, AssertionError):
+            self.close()
+            raise WorkspaceRefused("search_failed", "the matcher stopped answering") from None
+
+    def _receive(self, seconds: float, slow: str, detail: str) -> Any:
+        left = self.deadline - time.monotonic()
+        wait = min(seconds, left)
+        if wait <= 0:
+            self.close()
+            raise OutOfTime
+        try:
+            line = self.answers.get(timeout=wait)
+        except queue.Empty:
+            self.close()
+            if wait < seconds:
+                raise OutOfTime from None
+            raise WorkspaceRefused(slow, detail) from None
+        if line is None:
+            self.close()
+            raise WorkspaceRefused("search_failed", "the matcher stopped answering")
+        try:
+            return json.loads(line)
+        except ValueError:
+            self.close()
+            raise WorkspaceRefused("search_failed", "the matcher answered something else") \
+                from None
