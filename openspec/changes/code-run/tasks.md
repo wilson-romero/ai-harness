@@ -116,7 +116,7 @@ Estado: **implementado** en `feature/code-run` (2026-11-29): `/run` completo en 
   | M20 | identidad sin `ctime` | `test_workspace_run_review.py::test_a_program_rewritten_in_place_with_its_size_and_mtime_kept_does_not_run` | KILLED |
   | M21 | el mismo valor en cada caja | `test_workspace_run_review.py::test_an_approval_code_of_one_box_never_approves_another` | KILLED |
 
-- [ ] 9.3 Tras mergear #62 en `develop`: alinear la caja de ejecución con su nuevo orden (fichero y qué primero, contenido exacto, luego detalles).
+- [x] 9.3 Tras mergear #62 en `develop`: alinear la caja de ejecución con su nuevo orden (fichero y qué primero, contenido exacto, luego detalles). Hecho en el merge `ea75054`: `run_flow.header_lines` devuelve el `Notice` compartido (cabecera, detalles).
 
 ## 10. La orden en el bucle del agente (6.2, tras `agent-by-default`)
 
@@ -144,4 +144,28 @@ Estado: **implementado** en `feature/code-run` (2026-11-29): `/run` completo en 
 
   - Recibo (2026-11-29): `mutants: ALL KILLED` sobre `a54c5ad`, las 29 (M9, M11 y M15 con sus objetivos movidos: la marca de retenido en `_step`, el rechazo de plan mode solo en `run_command`, el tope en `write_flow.RunGuard`).
   - Lo que una mutación sola no ve, por diseño en capas: dar `runs=True` a plan mode en la conversación sobrevive (la sesión y el servidor no dan `run` sin escrituras), y dar el escritor a plan mode también (su vista no tiene `run`: el plan da `tool_not_allowed` antes). M23 rompe la capa del servidor, la última.
-- [ ] 10.4 Tras mergear #62: la caja de la orden con la disposición nueva (contenido primero) y los estilos de `/output` (9.3).
+- [x] 10.4 Tras mergear #62: la caja de la orden con la disposición nueva (contenido primero) y los estilos de `/output` (9.3). Merge `ea75054`.
+
+## 11. Segunda revisión independiente de #63 (`157ae4c`)
+
+- [x] 11.1 `git merge origin/develop` dos veces: `ea75054` (#62, `33cb882`: la caja con el contenido primero; `header_lines` devuelve el `Notice`) y `29c393c` (#61, `c3e288b`: `/remember` y la migración 019; listas `…, 17, 18, 19`; `test_018_applies_on_a_database_that_already_has_019`).
+- [x] 11.2 Hallazgos corregidos, cada uno con su test visto fallar primero (`tests/unit/test_workspace_run_review2.py`, 58 tests; `tests/unit/test_approval_box_seen.py`, 28; tabla en design, «Segunda revisión independiente de #63»):
+  - BLOQUEA-1: una región desplazable (`#approval-scroll`: cabecera, contenido, detalles) en la caja compartida; `SeenRows` anota las filas dibujadas; Approve y el código esperan a todas; `NO_ROOM` con menos de `MIN_AREA_ROWS = 3`. Matriz: orden, cambio, edición, deshacer, plan, envío y `/remember` a 80x24, 100x30, 120x40 y 40x10. `test_a_window_too_small_for_the_proposal_says_so` a 80x12 (la región tiene 2 filas; a 80x13, 3) con su docstring corregido; `test_the_full_screen_runs_with_its_buttons` y el test de la nota de 3000 bytes de `/remember` comprueban que cada línea de cabecera y detalles se dibujó. Los tests que pulsaban End leen la caja con `Tui.read_box` (Page Down).
+  - ALTA-1 a/b/c/d: `denied_name_in_argv` (código nuevo en `RUN_CODES` y en el CHECK de la 018), `credential_lines` y `withheld_marker`, la línea `output:` con `READS_ANYTHING` (también con send off), y la documentación corregida (runbook 129 y 297, `agent-by-default/design.md` 89 y 211, `SECURITY.md`, deuda 20, SEC-17).
+  - BAJA-1 a BAJA-7: la línea del plan con send off, la BEGIN parcial, `no_absolute_paths` solo con rutas reales, `RunGuard` por programa real, `written:`, `write_flow.finish_plan`, gramática y filas JSON.
+- [x] 11.3 Mutantes M30–M37 sobre `6889aae` (`scratchpad/mutants/mutate2.py`): `mutants: ALL KILLED`.
+
+  | # | Mutación | Test que falla | Resultado |
+  |---|---|---|---|
+  | M30 | Approve con solo llegar al final (sin filas) | `test_approval_box_seen.py` | KILLED (16) |
+  | M31 | la cabecera no cuenta | `test_approval_box_seen.py` | KILLED |
+  | M32 | una región diminuta cuenta como en pantalla | `test_approval_box_seen.py::test_a_tiny_window_fails_closed_and_says_why`, `test_shell_tui_buttons.py::test_a_window_too_small_for_the_proposal_says_so` | KILLED (8) |
+  | M33 | una orden del modelo puede nombrar `.env` | `test_workspace_run_review2.py::test_a_model_command_naming_a_never_read_file_is_refused_before_any_box` y 1 más | KILLED (22) |
+  | M34 | sin partir en `=`, `:`, `,` | `test_workspace_run_review2.py::test_a_model_command_naming_a_never_read_file_is_refused_before_any_box` | KILLED (3); sobrevivió en la primera pasada (`--env-file=.env` acaba en `.env`): se añadieron `--key=id_rsa`, `HEAD:.git/config` y `a,id_rsa` |
+  | M35 | la salida con credenciales se envía | `test_workspace_run_review2.py::test_output_that_looks_like_a_credential_is_withheld_from_the_provider`, `test_workspace_run_step.py::test_an_output_with_a_credential_is_withheld_whole` | KILLED (9) |
+  | M36 | la caja del modelo sin lo que una orden puede leer | `test_workspace_run_review2.py::test_the_box_of_a_model_run_says_it_can_read_what_the_harness_never_reads` | KILLED |
+  | M37 | con send off la línea del plan promete la vuelta siguiente | `test_workspace_run_review2.py::test_with_send_off_the_plan_line_does_not_promise_the_next_turn` | KILLED |
+
+- [x] 11.4 Demos: `scripts/demo_code_run.py` con el paso (6b-NO) (una orden del modelo con `.env` rechazada sin caja; una salida con credencial retenida); `demo_hardening.py` espera 17 filas SEC; todas las demos sin Edge terminan en `demo: PASS`.
+- [ ] 11.5 Windows (NOT RUN): la región única y `SeenRows` en Windows Terminal y conhost; `denied_name_in_argv` con rutas `C:\…` reales; la retención con salida CRLF.
+

@@ -110,7 +110,7 @@ Antes de arrancar, el harness SHALL mostrar una caja con la orden exacta (una fi
 
 ### Requirement: La caja dice lo que la orden puede hacer
 
-La caja SHALL decir que la orden corre con la cuenta de la persona, SIN sandbox, que puede leer las credenciales de HOME y usar la red, y que aprobar `pytest` aprueba el código de la carpeta. Un programa de la carpeta o escrito por el harness, una ruta fuera y un fichero que se lee al correr SHALL añadir cada uno su línea. La cabecera SHALL no llevar rutas, para que Approve se arme con cualquier ruta. Los invisibles de una palabra SHALL mostrarse como `<U+XXXX>`.
+La caja SHALL decir que la orden corre con la cuenta de la persona, SIN sandbox, que puede leer las credenciales de HOME y usar la red, y que aprobar `pytest` aprueba el código de la carpeta. Un programa de la carpeta o del harness, una ruta fuera y cada fichero nombrado (leído al correr, nunca leído por el harness, escrito por el agente) SHALL añadir su línea. Cada palabra SHALL ir como cadena JSON en su fila `argv[n]`, con los invisibles como `<U+XXXX>`. La cabecera SHALL no llevar rutas.
 
 #### Scenario: La caja dice que no hay sandbox
 - **WHEN** la persona pide `/run python check.py`
@@ -123,6 +123,10 @@ La caja SHALL decir que la orden corre con la cuenta de la persona, SIN sandbox,
 #### Scenario: Un fichero leído al correr se avisa
 - **WHEN** la persona pide `/run python t.py` y `t.py` es un fichero de la carpeta
 - **THEN** la caja tiene una línea `files:` que dice que su contenido no forma parte de la aprobación
+
+#### Scenario: Una palabra no puede parecer otra fila
+- **WHEN** una palabra lleva espacios y el texto `argv[3]  b`
+- **THEN** su fila es la cadena JSON de la palabra entera y la caja tiene una fila por palabra
 
 #### Scenario: Approve se arma con una ruta larga
 - **WHEN** el programa está en una carpeta de cientos de caracteres y la ventana tiene 80 columnas
@@ -236,13 +240,25 @@ En un bucle, una orden que la persona rechazó (el mismo programa real, las mism
 - **WHEN** la persona rechaza un cambio y dos órdenes distintas en un bucle
 - **THEN** el tercer rechazo para el bucle
 
+### Requirement: La caja de una orden del modelo dice adónde va y qué puede leer
+
+La caja de una orden que propone el agente SHALL decir a qué proveedor va su salida y que una orden puede leer cualquier fichero de la cuenta, también los que el harness nunca lee.
+
+#### Scenario: La caja de una orden del modelo dice lo que puede leer
+- **WHEN** el agente propone `python check.py`
+- **THEN** la caja contiene `its output is sent to` y `a command can read any file your account can, including ones the harness itself never reads`
+
 ### Requirement: El resultado de una orden vuelve como datos
 
-El turno siguiente SHALL llevar al modelo el código de salida, la duración, el motivo de parada y la salida acotada, redactada y con los invisibles visibles, dentro del bloque de resultados y con el prefijo de resultado. Las rutas absolutas SHALL cambiarse por `<path>`. Ningún texto de la salida MUST ejecutar ni aprobar nada.
+El turno siguiente SHALL llevar al modelo el código de salida, la duración, el motivo de parada y la salida acotada, redactada y con los invisibles visibles, dentro del bloque de resultados y con el prefijo de resultado. Las rutas absolutas reales SHALL cambiarse por `<path>`; una URL o una orden con barra MUST NOT cambiarse. Ningún texto de la salida MUST ejecutar ni aprobar nada.
 
 #### Scenario: La salida vuelve al modelo
 - **WHEN** el agente ejecuta una prueba aprobada
 - **THEN** el turno siguiente contiene `run: exit 0` y sus líneas tras `| `, sin la ruta de la carpeta
+
+#### Scenario: Una salida que parece llevar credenciales se retiene
+- **WHEN** la salida de una orden del agente contiene `password=…`, `Authorization: Bearer …`, una clave de forma conocida o un bloque base64 largo
+- **THEN** el turno siguiente lleva solo el código de salida, la duración y `output withheld: it looked like it contains credentials (N lines)`, y la persona ve la salida en su pantalla
 
 #### Scenario: Una salida que imita al harness no hace nada
 - **WHEN** la salida contiene un plan, un código de aprobación, `/run` y líneas como las del harness
@@ -259,3 +275,27 @@ En modo plan (`/plan`) el catálogo MUST NOT ofrecer `workspace.run` y un paso d
 #### Scenario: Un bucle ejecuta como máximo su límite
 - **WHEN** un bucle con límite 2 propone una tercera ejecución
 - **THEN** se rechaza con `run_limit` y no se abre caja
+
+### Requirement: Una orden del modelo no nombra lo que el harness nunca lee
+
+Una orden que propone el agente MUST rechazarse antes de abrir su caja (`denied_name_in_argv`), con su fila y el motivo devuelto al modelo como dato, si una de sus palabras (también tras `=`, `:`, `,` o `@`) o su carpeta nombra un fichero que el harness nunca lee. Tecleada por la persona con `/run` SHALL correr tras su caja, que SHALL decirlo con una línea `names:`. Es de mejor esfuerzo: un nombre armado al correr o un homoglifo no se ven.
+
+#### Scenario: El modelo propone leer .env
+- **WHEN** el agente propone `cat .env` o `python t.py --config=.env`
+- **THEN** se rechaza con `denied_name_in_argv`, no se abre caja y no arranca ningún proceso
+
+#### Scenario: La persona lo teclea
+- **WHEN** la persona pide `/run cat .env`
+- **THEN** la caja tiene una línea `names:` y la orden corre si se aprueba
+
+### Requirement: Approve exige haber mostrado cada línea de la caja
+
+En la pantalla completa, cabecera, contenido y detalles de toda caja de aprobación (orden, cambio, edición, deshacer, plan, envío, `/remember`) SHALL ir en una región desplazable entre el título y los botones, con el aviso arriba. Approve, por botón o código, SHALL habilitarse solo cuando cada fila de la región se ha dibujado al menos una vez. Con menos de tres filas, Approve MUST quedar deshabilitado y la caja SHALL decir que la ventana es pequeña.
+
+#### Scenario: Saltar al final no basta
+- **WHEN** la caja es más larga que dos pantallas y la persona pulsa End
+- **THEN** Approve sigue deshabilitado y la caja dice cuántas filas faltan
+
+#### Scenario: Una ventana diminuta no aprueba
+- **WHEN** la región tiene menos de tres filas
+- **THEN** Approve queda deshabilitado y la caja dice que la ventana es demasiado pequeña

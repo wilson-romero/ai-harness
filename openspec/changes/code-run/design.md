@@ -243,6 +243,27 @@ Sin camino para ejecutar sin caja ni para ejecutar otro binario que el aprobado.
 | 11 | Approve no se arma con una ruta larga | cabecera sin rutas y cabecera desplazable de media caja (D9) |
 | 12 | «sin tokens» no protege las credenciales en disco | dicho en la caja, `SECURITY.md`, el runbook y la deuda 20 |
 
+## Segunda revisión independiente de #63 (`157ae4c`)
+
+Merge NO hasta corregir. Antes, `git merge origin/develop` dos veces: `33cb882` (#62: la caja con el contenido primero y su `Notice`; la caja de la orden la toma) y `c3e288b` (#61: `/remember` con su caja y la migración 019; la 018 rellena el hueco y se aplica en una base que ya tiene la 019). Lo que salió de cada hallazgo (cada test se vio fallar primero; mutantes M30–M37 de `tasks.md` 11.3):
+
+| # | Hallazgo | Quedó |
+|---|---|---|
+| BLOQUEA-1 | la cabecera cortada y sin desplazar, y Approve habilitado | una sola región desplazable (cabecera, contenido, detalles) entre el título y los botones, en la caja compartida de todas las aprobaciones; `SeenRows` anota cada fila que el compositor dibuja y Approve espera a todas (End solo no basta); con menos de 3 filas, `NO_ROOM` y Approve deshabilitado; matriz por tipo de caja y tamaño (`test_approval_box_seen.py`) |
+| ALTA-1 a | una orden del modelo puede leer `.env` | `denied_name_in_argv` antes de la caja, devuelto como dato; `/run` de la persona corre con su línea `names:` |
+| ALTA-1 b | la salida con un secreto vuelve redactada | se retiene entera si algo parece una credencial (`credential_lines`: formas conocidas, asignaciones, `Authorization`, `Bearer`, base64 largo); el modelo recibe código, duración y la marca |
+| ALTA-1 c | la caja no dice lo que una orden puede leer | línea `output:` con el proveedor y «a command can read any file your account can, including ones the harness itself never reads» |
+| ALTA-1 d | documentación que prometía de más | runbook (dos sitios), `agent-by-default/design.md` (dos), `SECURITY.md`, deuda 20 |
+| BAJA-1 | con send off, «how it ended goes back» | «nothing of it is sent: /workspace send off holds it back…» |
+| BAJA-2 | una línea BEGIN cortada por el tope de 2 KiB | una BEGIN parcial al final de la cabeza abre la clave; lo que no se ve, documentado |
+| BAJA-3 | `/run` y las URL se cambiaban por `<path>` | solo rutas reales: unidad, UNC, dos o más componentes o una raíz conocida |
+| BAJA-4 | el rechazo recordado por el nombre escrito | por programa real, palabras y carpeta resuelta |
+| BAJA-5 | sin aviso de un fichero escrito por el agente | línea `written:` |
+| BAJA-6 | un fallo de la base al cerrar el plan acababa la conversación | `finish_plan` dice `uncertain: the plan's own row could not be closed` y sigue (órdenes y cambios) |
+| BAJA-7 | gramática y filas ambiguas | «word N names…/words N and M name…»; filas `argv[n]` como cadena JSON; los homoglifos, límite inherente documentado |
+
+Los rechazos a y la retención b son de mejor esfuerzo: la barrera sigue siendo la caja.
+
 ## Migration Plan
 
 Migración aditiva `018`; las bases anteriores la toman al abrir. Revertir: no usar `/run`; la tabla queda sin filas nuevas.
