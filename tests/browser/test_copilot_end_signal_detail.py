@@ -1,0 +1,248 @@
+"""Why an end-signal send of the probe's `speed` step did not settle (copilot-turn-speed,
+tasks section 11), on the synthetic chat: each candidate cause measured on the real page
+(2026-11-28: sends 5 and 6 waited 300 s on a page that looked finished, and no fast-end rule
+was met on them) is imitated by a fixture behaviour, and the summary line of the send has to
+name it. `--only` reruns chosen fixed prompts without the variants and writes nothing.
+
+Then the provider in the same situations (finding F2 of section 11): what the probe cannot
+settle, the provider may also wait for until its deadline, or answer with the wrong turn.
+Those are recorded as strict expected failures, the debt they describe.
+
+The synthetic server is the oracle: it counts every prompt and holds every reply.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+
+import pytest
+
+from harness.core.contracts import RequestStatus
+from harness.providers.copilot_ui import measurement_path
+from tests.browser.test_copilot_probe import clean_env, load_probe
+from tests.browser.test_copilot_provider import write_ui
+from tests.browser.test_copilot_turn_speed import measured, talk  # noqa: F401 (fixture)
+from tests.copilot_app import CANARIES, make_reply
+
+pytestmark = pytest.mark.edge
+
+TAB_REUSE = {"questions": 1, "measured_at": "2026-11-28T00:00:00Z"}
+
+
+@pytest.fixture
+def only(tmp_path, monkeypatch, copilot_app):
+    """The probe on a measured synthetic chat, with short waits: a send settles 1.7 s after
+    its reply holds still, gives up on decoration after 4 s and on a quiet turn after 5 s, and
+    a send that would wait for its deadline stops at 40 s (so a failing run is short)."""
+    probe = load_probe()
+    data = tmp_path / "data"
+    clean_env(monkeypatch, HARNESS_DATA_DIR=str(data), HARNESS_REQUEST_TIMEOUT_S="40",
+              HARNESS_EDGE_PROFILE=str(tmp_path / "edge-profile"))
+    write_ui(data, stability_window_ms=1000, tab_reuse=TAB_REUSE)
+    for name, value in (("STABLE_WINDOWS_MS", (300, 600, 1200)), ("SETTLE_MS", 500),
+                        ("LATE_READ_S", 0.5), ("SEND_DEADLINE_S", 40.0),
+                        ("DECORATION_GIVE_UP_S", 4.0), ("QUIET_GIVE_UP_S", 5.0)):
+        monkeypatch.setattr(probe, name, value)
+
+    def run(url: str, prompts: str, *, enter: str = "\n") -> tuple[int, str, dict | None]:
+        monkeypatch.setenv("HARNESS_COPILOT_URL", url)
+        monkeypatch.setattr("sys.stdin", io.StringIO(enter))
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = probe.main(["speed", "--only", prompts])
+        files = sorted((data / "copilot").glob("probe-speed-only-*.json"))
+        return code, out.getvalue(), json.loads(files[-1].read_text(encoding="utf-8")) if files else None
+
+    return probe, data, run
+
+
+def details(result: dict) -> list[dict]:
+    return [send["detail"] for send in result["end_sends"]]
+
+
+def send_lines(out: str, number: int) -> str:
+    """The summary lines of one end send: its line and the indented lines under it."""
+    lines = out.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"end send {number} "))
+    block = [lines[start]]
+    for line in lines[start + 1:]:
+        if not line.startswith("  "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+# -- --only -------------------------------------------------------------------------------------
+
+
+def test_only_sends_the_chosen_prompts_once_and_writes_nothing(only, copilot_app):
+    probe, data, run = only
+    before = measurement_path(data).read_bytes()
+    code, out, result = run(copilot_app.url(), "5,6")
+    assert code == 0, out
+    assert copilot_app.prompt_count == 2 == result["sends_used"] == result["sends_planned"]
+    assert [p.prompt for p in copilot_app.prompts] == [probe.SPEED_PROMPTS[4], probe.SPEED_PROMPTS[5]]
+    assert "at most 2 fixed prompts" in out.split("end signals")[0]  # said before sending
+    assert result["complete"] is True and result["write"] == {} and result["arms"] == {}
+    assert measurement_path(data).read_bytes() == before  # tab_reuse and the rest untouched
+    assert not list((data / "copilot").glob("ui-*.json"))
+    assert not list((data / "copilot").glob("probe-speed-[0-9]*.json"))  # never read as a full run
+    assert "ui.json: not written (--only" in out
+    assert [d["end"] for d in details(result)] == ["settled", "settled"]
+    assert [d["prompt"] for d in details(result)] == [5, 6]
+    assert "end send 1 (prompt 5, auto): settled" in out
+    assert "end send 2 (prompt 6, auto): settled" in out
+    for canary in (*CANARIES, "127.0.0.1", "word1"):
+        assert canary not in out
+        assert canary not in json.dumps(result)
+
+
+def test_only_without_the_persons_enter_sends_nothing(only, copilot_app):
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(), "5,6", enter="")
+    assert code != 0 and copilot_app.prompt_count == 0
+    assert "at most 2 fixed prompts" in out and "not confirmed: nothing was sent" in out
+
+
+# -- the candidate causes, named ---------------------------------------------------------------
+
+
+def test_a_counter_after_the_marker_ends_the_send_as_decoration(only, copilot_app):
+    """Text after the marker that changes every 300 ms: the turn never holds still for the
+    longest window, so the send never settles. It ends 4 s after the content up to the marker
+    stopped changing, and says that the change is after the marker, in which element, and
+    that the provider's read changes too (so no rule can be met)."""
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(tick_ms="300"), "1")
+    assert code == 0, out
+    (d,) = details(result)
+    assert d["end"] == "decoration" and d["end_ms"] < 15000
+    assert d["where"] == "after the marker" and d["marker"]["read_turn"] is True
+    assert d["changed"]["path"] == "span" and d["changed"]["control"] is False
+    assert d["end_ms"] - d["reply_last_change_ms"] < 1000  # the provider reads the counter
+    assert d["end_ms"] - d["content_last_change_ms"] >= 4000
+    assert d["rules"]["stop_hidden+500"] == "done, but the provider's text never held still"
+    assert all(not r["met"] for r in result["end_sends"][0]["rules"].values())
+    block = send_lines(out, 1)
+    assert "decoration at" in block and "after the marker" in block and "span" in block
+    assert "stop_hidden: done, but the provider's text never held still" in block
+
+
+def test_without_the_cheaper_end_the_counter_page_waits_for_the_deadline(only, copilot_app,
+                                                                         monkeypatch):
+    """Control, and the owner's observation reproduced (2026-11-28, send 5): a page that looks
+    finished, a send that never settles, and the probe waiting until its deadline."""
+    probe, data, run = only
+    monkeypatch.setattr(probe, "DECORATION_GIVE_UP_S", 1000.0)
+    monkeypatch.setattr(probe, "SEND_DEADLINE_S", 12.0)
+    code, out, result = run(copilot_app.url(tick_ms="300"), "1")
+    (d,) = details(result)
+    assert d["end"] == "deadline" and d["end_ms"] >= 12000
+    assert d["where"] == "after the marker"
+    assert "end send 1 (prompt 1, auto): deadline at" in out
+
+
+def test_a_ticking_control_is_named_and_the_rules_stay_honest(only, copilot_app):
+    """The same counter as the label of a button: the provider skips controls, so its read
+    holds still and the rules are met and not early; the probe's own read of the turn, which
+    includes control labels, is what never settled."""
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(tick_ms="300", tick_in="control"), "1")
+    assert code == 0, out
+    (d,) = details(result)
+    assert d["end"] == "decoration"
+    assert d["changed"]["path"] == "button" and d["changed"]["control"] is True
+    assert d["end_ms"] - d["reply_last_change_ms"] >= 4000  # the provider's read held still
+    rule = result["end_sends"][0]["rules"]["stop_hidden+500"]
+    assert rule["met"] is True and rule["early"] is False
+    assert "control yes" in send_lines(out, 1)
+
+
+def test_a_status_card_before_the_reply_is_named(only, copilot_app):
+    """An element that matches the assistant turn shows before the reply (a "searching"
+    card): the probe reads it, it never holds the marker, and the send ends as quiet instead
+    of waiting for its deadline. The line says another new turn holds the marker, and that
+    the provider would read the same card."""
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(status_turn="1"), "6")
+    assert code == 0, out
+    (d,) = details(result)
+    assert d["end"] == "quiet" and d["end_ms"] < 20000
+    assert d["marker"] == {"read_turn": False, "other_turns": 1, "other_hyphens": False}
+    assert d["turns"]["before"] == 0 and d["turns"]["end"] == 2
+    assert d["provider_turn"] == 0  # the provider takes the same, first, turn
+    assert d["where"] == "no marker in the read turn"
+    assert d["rules"]["stop_hidden+500"] == "fired, but no marker in the read turn at the end"
+    block = send_lines(out, 1)
+    assert "marker in the read turn: no (other new turns with it: 1" in block
+    assert "turns 0 -> 2" in block and "provider reads +0" in block
+
+
+def test_a_list_that_unmounts_old_turns_is_named(only, copilot_app):
+    """A list that keeps one question and answer in the page: on the second send the count
+    of assistant turns never grows past the count before it, so the probe never reads a new
+    turn. It ends as quiet and says so; the provider finds the reply by document order."""
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(keep_pairs="1"), "1,2")
+    assert code == 0, out
+    first, second = details(result)
+    assert first["end"] == "settled"
+    assert second["end"] == "quiet"
+    # The old answer goes before the new one comes: for a moment there is none.
+    assert second["turns"] == {"before": 1, "end": 1, "min": 0, "max": 1}
+    assert second["read_turn"] is False and second["provider_turn"] == -1
+    assert "no new turn was read" in send_lines(out, 2)
+
+
+def test_a_done_control_that_never_shows_and_a_stop_that_stays_are_named(only, copilot_app):
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(nodone="1", stop_stays="1"), "5")
+    assert code == 0, out
+    (d,) = details(result)
+    assert d["end"] == "settled"
+    assert d["signals"]["stop_visible"]["final"] is True
+    # Unreadable until the turn exists, then absent for good: its last change is that moment.
+    assert d["signals"]["done"]["final"] is False and d["signals"]["done"]["last_change_ms"] < 2000
+    assert d["rules"]["stop_hidden+500"] == "busy, never done after"
+    assert d["rules"]["done_control+500"] == "busy, never done after"
+    block = send_lines(out, 1)
+    assert "stop visible yes (last change" in block and "done control no (last change" in block
+    assert "done_control: busy, never done after" in block
+
+
+# -- finding F2: the provider in the same situations --------------------------------------------
+
+
+async def ask(talk, data_dir, url: str, **env: str):  # noqa: F811 (talk is the fixture)
+    measured(data_dir, reuse=False)
+    async with talk(url, **env) as t:
+        return await t.ask(t.session(), "fin ZQX-END-1"), t
+
+
+@pytest.mark.xfail(strict=True, reason="debt F2a (tasks 11.6): the provider takes the first "
+                   "assistant turn after the new user turn, so a card shown before the reply "
+                   "is returned as the answer")
+async def test_finding_a_card_before_the_reply_is_not_returned_as_the_answer(
+        talk, copilot_app, data_dir):  # noqa: F811
+    r, _ = await ask(talk, data_dir, copilot_app.url(status_turn="1"))
+    assert r.status is RequestStatus.COMPLETED and r.text == make_reply("fin ZQX-END-1")
+
+
+@pytest.mark.xfail(strict=True, reason="debt F2b (tasks 11.6): text after the reply that keeps "
+                   "changing keeps the stability window and the fast end from ever holding, "
+                   "so a finished reply ends uncertain at HARNESS_REQUEST_TIMEOUT_S")
+async def test_finding_a_counter_after_the_reply_does_not_hold_the_answer(
+        talk, copilot_app, data_dir):  # noqa: F811
+    r, _ = await ask(talk, data_dir, copilot_app.url(tick_ms="300"), HARNESS_REQUEST_TIMEOUT_S="12")
+    assert r.status is RequestStatus.COMPLETED, r.detail
+
+
+async def test_a_ticking_control_after_the_reply_does_not_hold_the_answer(
+        talk, copilot_app, data_dir):  # noqa: F811
+    """Control of F2b: the provider skips controls, so a counter in a button is not waited
+    for (the probe's own read of the turn includes it, and is what did not settle)."""
+    r, t = await ask(talk, data_dir, copilot_app.url(tick_ms="300", tick_in="control"))
+    assert r.status is RequestStatus.COMPLETED and r.text == make_reply("fin ZQX-END-1")
+    assert copilot_app.prompt_count == 1
