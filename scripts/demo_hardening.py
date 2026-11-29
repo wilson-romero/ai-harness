@@ -31,7 +31,7 @@ def demo() -> list[str]:
         text=True, encoding="utf-8", errors="replace", timeout=300,
     )
     sys.stdout.write(result.stdout + result.stderr)
-    check(result.returncode == 0 and "sec-matrix: PASS (16 rows," in result.stdout,
+    check(result.returncode == 0 and "sec-matrix: PASS (17 rows," in result.stdout,
           "the matrix of the repository does not pass")
 
     step("(b) rows by state")
