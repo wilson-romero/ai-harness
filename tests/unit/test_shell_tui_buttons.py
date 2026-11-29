@@ -16,6 +16,7 @@ from harness.shell.tui import (
     SHOWN_ALL,
     ApprovalScreen,
     ProposalArea,
+    SeenRows,
     TuiTerminal,
 )
 from harness.skills.approvals import ButtonPress
@@ -176,7 +177,7 @@ async def test_approve_waits_until_the_end_of_a_long_proposal_is_shown(tmp_path)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.3)
         assert _button(tui, "approve").disabled
-        assert "more line(s) below" in _text(tui, "approval-more")
+        assert "line(s) of the box not shown yet" in _text(tui, "approval-more")
         await pilot.press("tab")  # the disabled Approve is skipped: Reject, not Approve
         assert tui.app.focused is _button(tui, "reject")
         await pilot.click("#approve")
@@ -186,7 +187,7 @@ async def test_approve_waits_until_the_end_of_a_long_proposal_is_shown(tmp_path)
         await pilot.pause(0.1)
         assert _box(tui).query_one(ProposalArea).scroll_y > 0
         assert _button(tui, "approve").disabled
-        await pilot.press("end")
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         assert SHOWN_ALL in _text(tui, "approval-more")
         await pilot.click("#approve")
@@ -198,22 +199,32 @@ async def test_approve_waits_until_the_end_of_a_long_proposal_is_shown(tmp_path)
 async def test_a_fractional_scroll_short_of_the_end_is_not_the_end(tmp_path):
     """Independent review (2026-11-27): Textual draws at `round(scroll_y)`. A position 0.7
     short of the end (a scrollbar drag with smooth scrolling) draws one row short: the last
-    line is not on the screen, so Approve stays disabled and one line is still below."""
+    row of the box is not drawn, so it does not count as shown and Approve stays disabled.
+    Since the review of #63 (BLOQUEA-1) what counts is each row drawn (`SeenRows`)."""
     tui, effect = _skill_tui(tmp_path, ScriptedProvider({"tarea: demo-echo/draft": LONG_ECHO}))
     async with tui.app.run_test(size=SIZE) as pilot:
         await _approval(tui, pilot)
         await _enabled(tui, pilot, "reject")
-        area = _box(tui).query_one(ProposalArea)
+        box = _box(tui)
+        area = box.query_one(ProposalArea)
         await tui.until(pilot, lambda: area.max_scroll_y > 50)
-        area.scroll_to(y=area.max_scroll_y - 0.7, animate=False)
-        await pilot.pause(0.3)
-        assert area.scroll_offset.y == area.max_scroll_y - 1  # what is drawn
+        # The proposal's frame closes the region: its last text row is the region's last but
+        # one, drawn from `max_scroll_y - 1` on. 0.7 short of that position draws one row
+        # short.
+        for _ in range(2):  # the line under the region may rewrap and change its height
+            area.scroll_to(y=area.max_scroll_y - 1.7, animate=False)
+            await pilot.pause(0.3)
+        assert area.scroll_offset.y == area.max_scroll_y - 2  # what is drawn
+        last = [part for part in box.query(SeenRows) if part.display][-1]
+        assert last.size.height - 1 not in last.seen_rows  # the last row was never drawn
         assert _button(tui, "approve").disabled
-        assert _text(tui, "approval-more").startswith("1 more line(s) below")
         await pilot.click("#approve")
         await pilot.pause(0.1)
-        assert not _box(tui).pressed
-        area.scroll_to(y=area.max_scroll_y, animate=False)  # negative control: the end
+        assert not box.pressed
+        area.scroll_to(y=area.max_scroll_y, animate=False)  # negative control: the end...
+        await pilot.pause(0.1)
+        assert last.size.height - 1 in last.seen_rows
+        await tui.read_box(pilot)  # ...and the rows above it
         await _enabled(tui, pilot, "approve")
         await pilot.press("ctrl+c")
         await _finish(tui, pilot)
@@ -221,16 +232,25 @@ async def test_a_fractional_scroll_short_of_the_end_is_not_the_end(tmp_path):
 
 
 async def test_a_window_too_small_for_the_proposal_says_so(tmp_path):
-    """Independent review (2026-11-27): at 80x24 the header, the question and the buttons
-    left the proposal no rows. Since the review of #62 (finding 4) the proposal keeps rows
-    there (`test_loop_prompt_economy_box`); at 40x14 even its minimum does not fit above the
-    buttons. Approve stays disabled and the box says why."""
+    """Independent review of #63 (BLOQUEA-1): the box has one scrolling region (its header,
+    the proposal, its details), between its title and its buttons. At 80 columns and 12 rows
+    the title, the line under the region, the question and the buttons leave the region two
+    rows, fewer than `MIN_AREA_ROWS`: nothing counts as shown, Approve stays disabled however
+    the region is scrolled, and the box says why. (At 80x13 it has three, and works.)"""
+    from harness.shell.tui import MIN_AREA_ROWS
+
     tui, effect = _skill_tui(tmp_path)
-    async with tui.app.run_test(size=(40, 14)) as pilot:
+    async with tui.app.run_test(size=(80, 12)) as pilot:
         await _approval(tui, pilot)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.3)
-        assert not _box(tui)._area_on_screen(_box(tui).query_one(ProposalArea))
+        area = _box(tui).query_one(ProposalArea)
+        assert 0 < area.scrollable_content_region.height < MIN_AREA_ROWS
+        for y in range(int(area.max_scroll_y) + 1):
+            area.scroll_to(y=y, animate=False)
+            await pilot.pause(0.01)
+        await pilot.pause(0.3)
+        assert not _box(tui).drawn_in_full()
         assert _button(tui, "approve").disabled
         assert NO_ROOM in _text(tui, "approval-more")
         await pilot.press("ctrl+c")
@@ -244,8 +264,12 @@ async def test_the_wheel_to_the_end_counts_as_shown(tmp_path):
         await _approval(tui, pilot)
         area = _box(tui).query_one(ProposalArea)
         await tui.until(pilot, lambda: area.max_scroll_y > 50)
-        for _ in range(200):
+        # The wheel, a notch at a time, as a person turns it: every row passes the screen.
+        for _ in range(400):
             area.post_message(MouseScrollDown(area, 1, 1, 0, 1, 0, False, False, False))
+            await pilot.pause(0.005)
+            if not _button(tui, "approve").disabled:
+                break
         await _enabled(tui, pilot, "approve")
         await pilot.press("ctrl+c")
         await _finish(tui, pilot)
@@ -343,7 +367,7 @@ async def test_a_button_drawn_by_the_reply_is_only_text(tmp_path):
         assert [b.id for b in box.query(Button)] == ["approve", "reject", "reject-back",
                                                     "reject-yes"]
         area = box.query_one(ProposalArea)
-        assert "[ Approve ]" in str(area.query_one(Static).render())
+        assert "[ Approve ]" in str(area.query_one("#approval-proposal", Static).render())
         real = _button(tui, "approve").region
         assert real.y > area.region.bottom  # the real row is below the foreign area
         for x in range(2, 30):

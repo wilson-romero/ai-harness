@@ -303,13 +303,21 @@ async def test_at_80_by_24_a_3000_byte_note_is_approved_only_after_its_end_was_s
     async with tui.app.run_test(size=(80, 24)) as pilot:
         await tui.ready(pilot)
         await tui.send(pilot, f"/remember --project demo-alpha {BIG}")
-        await tui.approval_box(pilot)
+        box = await tui.approval_box(pilot)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.3)
         assert _button(tui, "approve").disabled  # the end of the note is not shown yet
         screen = tui.screen()
         assert "file:" in screen and "Approve" in screen
-        await pilot.press("end")
+        await pilot.press("end")  # the end alone skips the rows in between (review of #63)
+        await pilot.pause(0.3)
+        assert _button(tui, "approve").disabled
+        # Independent review of #63, BLOQUEA-1: every header and details line was drawn.
+        from tests.unit.test_approval_box_seen import _flat, _read_row_by_row
+
+        drawn = _flat(await _read_row_by_row(tui, pilot, box))
+        for line in [*box._header, *box._details]:
+            assert _flat(line) in drawn, line
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: len(added(before, vault)) == 1)
@@ -330,7 +338,7 @@ async def test_the_full_screen_remembers_with_its_buttons(tmp_path, vault):
         await tui.ready(pilot)
         await tui.send(pilot, f"/remember {TEXT}")
         await tui.approval_box(pilot)
-        await pilot.press("end")  # Approve waits until the end of the note is on the screen
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: "remembered: " in tui.text())

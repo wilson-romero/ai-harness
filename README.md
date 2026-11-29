@@ -255,7 +255,7 @@ Dentro de la conversación (las líneas son iguales en las dos terminales; en zs
 
 Son formas cortas: antes de ejecutarse, la conversación muestra `running: /new --project demo-alpha "Demo Corte 9"` y `running: /skill architecture-memory --file source=…`. En la pantalla completa se escriben aún menos: `/new demo-a` y Tab; `/sk`, Tab, `arch`, Tab, y la ruta con Tab en cada carpeta (`tests/fi` Tab, `sk` Tab, `fu` Tab).
 
-Cada pregunta muestra una línea `context: demo-alpha, 7 note(s) included…` y la respuesta del Mock con `| ` delante. `/context` muestra el bloque de memoria. El Skill abre la caja `Approval requested` con la nota entera, su destino `Decisiones/…` y su hash. Cuando la caja dice «The whole proposal has been shown», Tab y Enter, o un clic en «Approve», la aprueban, y se ve `applied: Decisiones/…md` y `skill: run … is completed`. Con `--plain`, el aviso es de texto y se aprueba escribiendo los 8 primeros caracteres del hash. Después, `/status` (anotar el identificador de la sesión) y `/exit`.
+Cada pregunta muestra una línea `context: demo-alpha, 7 note(s) included…` y la respuesta del Mock con `| ` delante. `/context` muestra el bloque de memoria. El Skill abre la caja `Approval requested` con la nota entera, su destino `Decisiones/…` y su hash. Cuando la caja dice «Every line of the box has been shown» (Page Down hasta el final si la caja no cabe), Tab y Enter, o un clic en «Approve», la aprueban, y se ve `applied: Decisiones/…md` y `skill: run … is completed`. Con `--plain`, el aviso es de texto y se aprueba escribiendo los 8 primeros caracteres del hash. Después, `/status` (anotar el identificador de la sesión) y `/exit`.
 
 Para interrumpir una pregunta lenta, se vuelve a entrar en la misma sesión con el Mock lento:
 

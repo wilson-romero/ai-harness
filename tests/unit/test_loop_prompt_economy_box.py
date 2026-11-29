@@ -145,14 +145,17 @@ async def test_the_full_screen_box_puts_the_details_below_and_approve_still_wait
         assert "file:" in header and "warning:" in header and "no sandbox" in header
         assert "hash:" not in header and "folder" not in header
         assert "hash:" in details and box.approval_hash in details and "expires:" in details
+        # One scrolling region, in this order (independent review of #63, BLOQUEA-1).
+        parts = [w.id for w in box.query("#approval-scroll > *")]
+        assert parts == ["approval-header", "approval-content", "approval-details"]
         order = [w.id for w in box.query("#approval-box > *")]
-        assert order.index("approval-header") < order.index("approval-content") < \
-            order.index("approval-details") < order.index("approval-more")
+        assert order.index("approval-scroll") < order.index("approval-more")
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.2)
         assert _button(tui, "approve").disabled  # the end of the diff is not shown yet
-        assert box._key == tuple(box._content)  # what must be seen is the content alone
-        await pilot.press("end")
+        # What must be seen is the whole box: its header and details as well as the diff.
+        assert box._key == (*box._header, "\x00", *box._content, "\x00", *box._details)
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: target.exists())
@@ -195,7 +198,7 @@ async def test_a_small_window_still_shows_the_file_the_warning_and_a_diff_that_s
         assert "file:" in screen and "Approve" in screen
         assert ("warning:" in screen) or not whole_head
         assert _button(tui, "approve").disabled  # the end of the diff is not shown yet
-        await pilot.press("end")
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: target.exists())

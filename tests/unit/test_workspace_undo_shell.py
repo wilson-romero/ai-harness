@@ -124,14 +124,14 @@ async def test_the_full_screen_undoes_with_its_buttons(tmp_path):
         await tui.ready(pilot)
         await tui.send(pilot, ASK_EDIT)
         await tui.approval_box(pilot)
-        await pilot.press("end")  # Approve waits until the end of the diff is on the screen
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: target.read_bytes() == APP_AFTER)
         await tui.ready(pilot)
         await tui.send(pilot, "/undo")
         await tui.approval_box(pilot)
-        await pilot.press("end")  # Approve waits until the end of the diff is on the screen
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: target.read_bytes() == APP_BEFORE)

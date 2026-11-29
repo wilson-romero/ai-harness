@@ -88,6 +88,20 @@ class Tui:
         await self.until(pilot, shown, timeout)
         return self.app.screen  # type: ignore[return-value]
 
+    async def read_box(self, pilot, limit: int = 400) -> None:
+        """Read the open box as a person does: Page Down until every row of it has been drawn
+        (independent review of #63, BLOQUEA-1: End alone skips the rows in between)."""
+        box = self.app.screen
+        assert isinstance(box, ApprovalScreen)
+        if not box.seen_end:
+            await pilot.press("home")
+        for _ in range(limit):
+            await pilot.pause(0.03)
+            if box.seen_end or box.rows_left() == 0:
+                return
+            await pilot.press("pagedown")
+        raise AssertionError(f"the box was never read to its end:\n{self.screen()}")
+
     async def ready(self, pilot) -> None:
         """The core waits for a line and the screen has handled what it posted before that.
 

@@ -202,6 +202,11 @@ def _long_program(tmp_path: Path, length: int) -> str:
                                              ((80, 24), 300)],
                          ids=["default", "80-columns-300", "80-columns-900", "80x24-300"])
 async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
+    """Independent review of #63, BLOQUEA-1: Approve enabling is not enough; every line of
+    the box must have been on the screen first. The rows drawn while it is scrolled hold its
+    whole header (the warning, the source, the program) and its details (the hash)."""
+    from tests.unit.test_approval_box_seen import _flat, _read_row_by_row
+
     work = tmp_path / ("work-" + "w" * min(max(length // 3, 1), 200))
     work.mkdir()
     (work / "mark.py").write_text(MARK, encoding="utf-8")
@@ -214,8 +219,15 @@ async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
         await tui.send(pilot, f"/workspace {work}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
         await tui.send(pilot, "/run python mark.py pantalla")
-        await tui.approval_box(pilot)
-        await pilot.press("end")  # Approve waits until the end of the box is on the screen
+        box = await tui.approval_box(pilot)
+        await _enabled(tui, pilot, "reject")
+        await pilot.pause(0.2)
+        if box.rows_left() > 0 and not box.seen_end:
+            assert box.query_one("#approve").disabled
+        drawn = _flat(await _read_row_by_row(tui, pilot, box))
+        for line in [*box._header, *box._details]:
+            assert _flat(line) in drawn, line  # each was on the screen
+        assert any(line.startswith("  warning:") for line in box._header[:2])
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: runs(work) == 1)

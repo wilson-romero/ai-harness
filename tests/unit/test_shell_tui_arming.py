@@ -339,7 +339,7 @@ async def test_a_paste_restarts_the_silence(tmp_path, clock):
         await _pending(tui, pilot, effect)
 
 
-@pytest.mark.parametrize("widget", ["#approve", "#reject", "#approval-content"])
+@pytest.mark.parametrize("widget", ["#approve", "#reject", "#approval-scroll"])
 async def test_each_widget_of_the_box_filters_input_read_before_the_arming(
         tmp_path, clock, widget):
     """Defence in depth: the proposal and each button judge the read time themselves, not

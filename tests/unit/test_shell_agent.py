@@ -849,7 +849,7 @@ async def test_the_send_box_on_the_full_screen_approves_with_its_button(tmp_path
         assert "Send approval requested" in tui.screen()
         assert provider.calls == 1  # nothing more is sent while the box is open
         approve = tui.app.screen.query_one("#approve", Button)
-        await pilot.press("end")
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await tui.until(pilot, lambda: not approve.disabled)
         await pilot.press("tab", "enter")
         await tui.until(pilot, lambda: "completed (answer), 3 send(s)" in tui.side())

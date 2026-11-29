@@ -281,14 +281,16 @@ async def test_at_80x24_the_box_of_a_change_the_loop_proposed_is_usable(tmp_path
         assert "file:" in screen and "src/app.py" in screen and "warning:" in screen
         assert "--- a/src/app.py" in screen and "Approve" in screen
         assert _button(tui, "approve").disabled  # the end of the diff is not shown yet
-        await pilot.press("end")
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         # The diff scrolls inside its rows; what it holds is the exact diff, to its last row.
         content = [str(row) for row in box._content]
         assert '| -    return f"hello, {name}"' in content and \
             '| +    return f"hola, {name}"' in content
         last = next(row for row in reversed(content) if row.removeprefix("| ").strip())
-        assert last.removeprefix("| ").strip() in tui.screen()
+        assert last.removeprefix("| ").strip()
+        # Every row of the diff was drawn (the details below it come after it in the region).
+        assert box.query_one("#approval-proposal").left() == 0
         assert not _button(tui, "approve").disabled
         await pilot.click("#approve")
         await tui.until(pilot, lambda: target.read_bytes() == APP_AFTER)
