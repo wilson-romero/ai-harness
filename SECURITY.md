@@ -234,7 +234,7 @@ Lo que garantiza:
 - **Lo que `read` no lee, `grep` no lo busca.** Cada fichero pasa por `read_located` y `decode_checked`: con una credencial de forma conocida, binario, de más de 256 KiB, con un segundo enlace duro o cambiado al abrirlo, se salta y se cuenta, nunca se cita. Así el patrón no sirve de oráculo sobre una credencial conocida. Cada línea citada pasa por la misma conversión a visible, redacción y corte que una de `read`.
 - **Topes.** 5 000 entradas recorridas, 200 ficheros, 2 000 ficheros y 8 MiB leídos, 100 coincidencias, líneas de 300 caracteres, 16 KiB de salida y 5 s; la respuesta dice cuál se alcanzó y cuántos resultados más se vieron.
 - **Un patrón no puede colgar la sesión.** La expresión regular se busca en un proceso de Python aparte (`-I -S`, sin shell), que solo recibe las líneas ya leídas y devuelve números de línea. Si tarda más de 1 s con un fichero, se mata y la llamada se rechaza (`pattern_too_slow`). `re` no suelta el GIL ni tiene plazo: un hilo no habría bastado.
-- **Envío y auditoría como `read`.** Con `/workspace send off` no sale nada de una búsqueda, tampoco un rechazo. La auditoría (`tool_calls` y `workspace_events`, migración 015 con los tres códigos nuevos) guarda el código y la ruta como HMAC; el patrón va solo dentro del HMAC de los argumentos.
+- **Envío y auditoría como `read`.** Con `/workspace send off` no sale nada de una búsqueda, tampoco un rechazo. La auditoría (`tool_calls` y `workspace_events`, migración 016 con los tres códigos nuevos) guarda el código y la ruta como HMAC; el patrón va solo dentro del HMAC de los argumentos.
 
 Lo que **no** garantiza:
 

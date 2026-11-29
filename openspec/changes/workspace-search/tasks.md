@@ -6,7 +6,7 @@ Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con l
 
 - [x] 1.1 Medir lo que el diseño da por hecho sobre `origin/develop` = `96bb8b7`: herramientas de `TOOLS`, tamaño del catálogo, `re` en un hilo, la sintaxis de D5 de `workspace-tools` con patrones sin grupos, el arranque de un Python aislado. Hecho: las cifras de `proposal.md` y de `design.md` («Context»).
   - Recibo (scripts del directorio temporal de la sesión, `uv run --frozen python`): `TOOLS` = `list`, `read`, `write`, `edit`; catálogo de las dos lecturas 572 caracteres (el test que lo fija); `(a+)+$` en un hilo con 25 «a»: `main woke after [2.54]` para un `sleep(0.05)`; `a*a*a*b` 0,007/0,086/1,177 s con 100/200/400; `\w*\w*\w*\w*b` 0,014/0,323/8,746 s con 50/100/200; `\w*\w*\w*\w*\w*\w*b` con 200: `TIMEOUT >30s`; arranque de `python -I -S`: 20,5–20,9 ms (5 medidas).
-- [x] 1.2 Comprobar que la migración 015 está libre. Oráculo: `ls harness/storage/migrations/` en `origin/develop` (001–014) y `git diff --stat origin/develop feature/workspace-undo` vacío el 2026-11-28 (la rama de `/undo` aún sin migración). **Si `/undo` añade también una 015, la segunda en fusionarse se renumera.**
+- [x] 1.2 Comprobar que la migración está libre. Oráculo: `ls harness/storage/migrations/` en `origin/develop` (001–014). **Revisado tras la revisión de #55:** `/undo` (#56) se fusiona antes y se queda la 015 (`015_workspace_undos.sql`); esta pasa a ser la **016**. `migrate` salta en silencio un segundo fichero con el mismo número (`harness/storage/database.py`), así que no pueden coincidir.
 
 ## 2. Núcleo: `glob` y `grep` (`harness/workspace/search.py`, `matcher.py`)
 
@@ -14,7 +14,7 @@ Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con l
   - Recibo: los dos primeros, `ModuleNotFoundError: No module named 'harness.workspace.search'` en la recogida (`2 errors during collection`); el de la conversación, `10 failed, 2 passed` (los dos que pasaban eran los de patrones fuera de sus límites, rechazados entonces como herramienta desconocida; se reescribieron para pedir el motivo exacto).
 - [x] 2.2 Implementación hasta que pasan. Oráculo: pytest de los tres ficheros en verde.
   - Recibo: `83 passed` (los tres ficheros, commit `9a8458a`).
-- [x] 2.3 Códigos `pattern_invalid`, `pattern_too_slow` y `search_failed` y migración 015. Oráculo: `tests/unit/test_workspace_audit.py` (el `CHECK` de 015 igual a `EVENT_CODES`; 014 sigue igual a `CODES`; `test_015_keeps_the_rows_and_takes_the_search_codes`: antes de 015 `pattern_too_slow` da `IntegrityError`, después entra). `test_the_code_check_lists_exactly_the_write_result_codes` (012) sin cambios.
+- [x] 2.3 Códigos `pattern_invalid`, `pattern_too_slow` y `search_failed` y migración 016. Oráculo: `tests/unit/test_workspace_audit.py` (el `CHECK` de 016 igual a `EVENT_CODES`; 014 sigue igual a `CODES`; `test_016_keeps_the_rows_and_takes_the_search_codes`: antes de 016 `pattern_too_slow` da `IntegrityError`, después entra). `test_the_code_check_lists_exactly_the_write_result_codes` (012) sin cambios.
   - Recibo: `tests/unit/test_workspace_audit.py` en verde en la ejecución de 2.2 (91 passed con los tres de arriba). Los tests que listan las migraciones aplicadas (`test_storage.py`, `test_response_mode.py`, `test_shell_agent.py`, `test_workspace_write_audit.py`) cambian solo para añadir el 15.
 
 ## 3. Plan y conversación

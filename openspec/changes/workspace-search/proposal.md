@@ -24,7 +24,7 @@ Tres cifras del mismo día deciden el diseño (detalle en `design.md`, D1):
 - **El mismo confinamiento y las mismas reglas que `read`**, con el mismo código: forma de la ruta, camino real sin seguir enlaces, enlaces duros fuera, nombres prohibidos que ni se abren ni se listan, y para `grep` cada fichero pasa las reglas de contenido de `read` (`credential_in_file`, `binary`, `too_large`); el que `read` rechazaría se salta y se cuenta por su código, nunca se cita. Cada línea mostrada pasa por la misma redacción que `read`.
 - **Topes:** 5 000 entradas recorridas, 200 ficheros de `glob`, 2 000 ficheros y 8 MiB leídos por `grep`, 100 coincidencias, líneas cortadas a 300 caracteres, 16 KiB de salida, 5 s por llamada; orden determinista por nombre, y una nota «N more» cuando se corta.
 - **Expresiones sin ReDoS:** el patrón se busca en un proceso de Python aparte, aislado (`-I -S`), que solo recibe las líneas ya leídas bajo las reglas y devuelve números de línea; si un fichero tarda más de 1 s se mata el proceso y la llamada se rechaza con `pattern_too_slow`.
-- **Tres códigos nuevos**, cerrados: `pattern_invalid`, `pattern_too_slow` y `search_failed`, en una migración nueva (**015**) que reconstruye `workspace_events` con su lista.
+- **Tres códigos nuevos**, cerrados: `pattern_invalid`, `pattern_too_slow` y `search_failed`, en una migración nueva (**016**; la 015 es la de `/undo`, #56) que reconstruye `workspace_events` con su lista.
 - **Envío:** como `read` y `list`. Lo que devuelven va al proveedor en `/agent` con el modelo de envío vigente (encendido por defecto) y no sale nada, ni siquiera un rechazo, con `/workspace send off`.
 - **Auditoría:** las mismas dos filas que una lectura (`tool_calls` y `workspace_events`), sin ruta, patrón ni texto.
 - **Demo** `scripts/demo_workspace_search.py` y una sección del runbook.
@@ -56,7 +56,7 @@ Ninguna en `openspec/specs/` (grep de arriba).
 
 ## Impact
 
-- **Código nuevo:** `harness/workspace/search.py` (el recorrido, `glob` y `grep`), `harness/workspace/matcher.py` (el proceso que busca, con su plazo), la migración `015_workspace_search_codes.sql`.
+- **Código nuevo:** `harness/workspace/search.py` (el recorrido, `glob` y `grep`), `harness/workspace/matcher.py` (el proceso que busca, con su plazo), la migración `016_workspace_search_codes.sql`.
 - **Código que cambia:** `harness/workspace/server.py` (dos herramientas y su texto), `codes.py` (tres códigos), `audit.py` (la lista de códigos de `workspace_events`).
 - **Dependencias:** ninguna nueva (`subprocess`, `json`, `re`, `threading`, `queue`).
 - **Documentación:** `SECURITY.md`, `docs/security/sec-matrix.md` (SEC-01, 03, 04 y 15), `docs/security/known-debt.md`, `docs/runbook/workspace-tools.md` («Buscar»), el plan por cortes y el plan por hitos.

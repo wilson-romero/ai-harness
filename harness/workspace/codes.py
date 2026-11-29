@@ -1,7 +1,7 @@
 """Every reason a work-folder tool can refuse with (workspace-tools design D1-D4, B1-5).
 
 Stable strings: they are printed, tested and stored in `workspace_events.code`, whose CHECK
-(migration 015, which rebuilds 014's table) lists exactly `EVENT_CODES`, that is `CODES` and
+(migration 016, which rebuilds 014's table) lists exactly `EVENT_CODES`, that is `CODES` and
 the search's own `SEARCH_CODES` (tests/unit/test_workspace_audit.py compares the two).
 """
 

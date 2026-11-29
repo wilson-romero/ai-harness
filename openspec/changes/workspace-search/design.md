@@ -104,10 +104,10 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B5 de `w
 
 ### D6. Tres códigos nuevos, fuera de los de escritura
 
-- **Qué.** `pattern_invalid`, `pattern_too_slow` y `search_failed` van en `codes.SEARCH_CODES`. `EVENT_CODES` = `CODES` + `SEARCH_CODES` es la lista de `workspace_events`, que la migración **015** reconstruye como hizo la 014. `WRITE_RESULT_CODES` no cambia, así que `workspace_writes` (012) tampoco. `pattern_invalid` se decide con los argumentos solos: se audita como `denied`/`argument_invalid`, igual que un error de forma.
+- **Qué.** `pattern_invalid`, `pattern_too_slow` y `search_failed` van en `codes.SEARCH_CODES`. `EVENT_CODES` = `CODES` + `SEARCH_CODES` es la lista de `workspace_events`, que la migración **016** reconstruye como hizo la 014. `WRITE_RESULT_CODES` no cambia, así que `workspace_writes` (012) tampoco. `pattern_invalid` se decide con los argumentos solos: se audita como `denied`/`argument_invalid`, igual que un error de forma.
 - **Por qué.** Una escritura nunca termina con un código de búsqueda. Meterlos en `CODES` obligaría a reconstruir también `workspace_writes`, que la rama de `/undo` puede estar tocando a la vez.
 - **Alternativas rechazadas.** Reutilizar `forbidden_character` o `unreadable`: el código diría otra cosa que lo que pasó. Un resultado `ok` con una nota para el patrón lento: el modelo no distingue «no hay» de «no se buscó».
-- **Impacto.** `codes.py`, `audit.py`, `015_workspace_search_codes.sql`, `tests/unit/test_workspace_audit.py` (que pasa a leer la 015).
+- **Impacto.** `codes.py`, `audit.py`, `016_workspace_search_codes.sql`, `tests/unit/test_workspace_audit.py` (que pasa a leer la 016; la 015 es la de `/undo`, #56).
 
 ### D7. Envío y auditoría: sin nada nuevo
 

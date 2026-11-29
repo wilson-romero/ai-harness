@@ -2,13 +2,13 @@
 -- The work folder's closed list of reasons grows (workspace-search D6): `pattern_invalid` (a
 -- pattern of `glob` or `grep` outside its grammar or that does not compile), `pattern_too_slow`
 -- (the matcher took longer than its time on one file and was killed) and `search_failed` (the
--- matcher did not start, did not answer or died). Only `glob` and `grep` end with them, so
+-- matcher did not start, did not answer or died). Number 016: 015 is `/undo`'s (#56). Only `glob` and `grep` end with them, so
 -- `workspace_writes` (012) keeps its list. 014 is on `develop` already, so it is not edited.
 -- SQLite cannot change a CHECK in place, so `workspace_events` is rebuilt with the same
 -- columns and rows, as 014 did; nothing refers to it. The first line makes `migrate` run this
 -- file with the foreign keys off and refuse it if a reference were broken afterwards.
 
-CREATE TABLE workspace_events_015 (
+CREATE TABLE workspace_events_016 (
     call_id     TEXT PRIMARY KEY REFERENCES tool_calls (call_id),
     code        TEXT NOT NULL CHECK (code IN
                 ('ok', 'device_path', 'not_absolute', 'root_not_found', 'link',
@@ -28,7 +28,7 @@ CREATE TABLE workspace_events_015 (
     created_at  TEXT NOT NULL
 );
 
-INSERT INTO workspace_events_015 (call_id, code, path_hmac, created_at)
+INSERT INTO workspace_events_016 (call_id, code, path_hmac, created_at)
     SELECT call_id, code, path_hmac, created_at FROM workspace_events;
 DROP TABLE workspace_events;
-ALTER TABLE workspace_events_015 RENAME TO workspace_events;
+ALTER TABLE workspace_events_016 RENAME TO workspace_events;
