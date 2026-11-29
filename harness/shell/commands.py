@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from harness.core.response_mode import ResponseMode
+from harness.memory.remember import NOTE_TYPES as REMEMBER_TYPES
 
 # What an argument position takes, for completion (completion.py) and the short forms
 # (shortforms.py). Values that are typed freely complete nothing.
@@ -31,6 +32,8 @@ OUTPUT = "output"  # /output: an output style (loop-prompt-economy D6): one of O
 # The same words as `harness.shell.output.STYLES` (a test keeps them equal); this table stays
 # pure data with no import of the flows.
 OUTPUT_STYLES: tuple[str, ...] = ("concise", "normal", "explain")
+NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
+NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,9 @@ class CommandSpec:
     # Typed in full only: no start of the name stands for it (code-mode D9: a plan is asked
     # only when the person writes `/plan`). Completion still offers it.
     full_name_only: bool = False
+    # The rest of the line after the name is one argument, exactly as typed: no word splitting
+    # and no quotes taken out (memory-remember, independent review of fdca5f3, BAJA-2).
+    raw_rest: bool = False
 
     @property
     def takes_arguments(self) -> bool:
@@ -81,6 +87,18 @@ TABLE: tuple[CommandSpec, ...] = (
                 positional=(TEXT,)),
     CommandSpec("context", 0, 0, "/context",
                 "the memory block sent with each question of this session"),
+    # memory-remember: a note the person dictates, shown whole in the box of the writes and
+    # written as a new file of the vault's Memoria-CC/ only once approved; nothing is sent.
+    CommandSpec("remember", 1, None,
+                "/remember [--type TYPE] [--project SLUG|--global] TEXT",
+                "save TEXT as a new note of the memory once you approve it whole; only "
+                "/remember writes a note (a message that says remember goes to the agent)",
+                positional=(TEXT,),
+                options=(Option("--type", NOTE_TYPE, "feedback (the default), user, reference "
+                                "or project"),
+                         Option("--project", PROJECT, "the project the note is tagged with "
+                                "(default: the session's)")),
+                raw_rest=True),
     CommandSpec("skill", 1, None, "/skill NAME [NAME=VALUE ...] [--file NAME=PATH ...]",
                 "run a skill in this session",
                 positional=(SKILL, SKILL_INPUT),

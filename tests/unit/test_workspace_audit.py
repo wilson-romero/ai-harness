@@ -149,8 +149,10 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15, 16, 17, 18), [11, 13, 14, 15, 16, 17, 18]),
-                                               ((11, 14, 15, 16, 17, 18), [11, 14, 15, 16, 17, 18])])
+@pytest.mark.parametrize(("absent", "later"), [
+    ((11, 13, 14, 15, 16, 17, 18, 19), [11, 13, 14, 15, 16, 17, 18, 19]),
+    ((11, 14, 15, 16, 17, 18, 19), [11, 14, 15, 16, 17, 18, 19]),  # 017 output style, 018 code-run, 019 memory-remember
+])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with
@@ -172,7 +174,8 @@ def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, lat
     fresh.close()
 
 
-@pytest.mark.parametrize(("absent", "later"), [((), []), ((15, 16, 18), [15, 16, 18]), ((16, 18), [16, 18])],
+@pytest.mark.parametrize(("absent", "later"),
+                         [((), []), ((15, 16, 18, 19), [15, 16, 18, 19]), ((16, 18, 19), [16, 18, 19])],
                          ids=["fresh", "at-014", "with-015"])
 def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path, absent,
                                                                   later):
@@ -185,17 +188,47 @@ def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path
     data.mkdir()
     conn = connect(data)
     migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
-    before = {row for row in _schema(conn) if "workspace_events" not in row[1]
-              and "workspace_runs" not in row[1]}  # 018 (code-run) is absent too
+
+    def others(rows):  # 018 (code-run) and 019 (memory-remember) only add their own tables
+        return {row for row in rows if "workspace_events" not in row[1]
+                and "workspace_runs" not in row[1] and "memory_notes" not in row[1]}
+
+    before = others(_schema(conn))
     assert migrate(conn) == later
-    after = {row for row in _schema(conn) if "workspace_events" not in row[1]
-             and "workspace_runs" not in row[1]}
+    after = others(_schema(conn))
     if 15 not in absent:
         assert after == before  # 016 touched nothing else
     assert any(row[1] == "workspace_undos" for row in after)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
-                                       "ORDER BY version")][-3:] == [16, 17, 18]
+                                       "ORDER BY version")][-5:] == [15, 16, 17, 18, 19]
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    fresh = connect(fresh_dir)
+    migrate(fresh, MIGRATIONS_DIR)
+    assert _schema(conn) == _schema(fresh)
+    conn.close()
+    fresh.close()
+
+
+def test_018_applies_on_a_database_that_already_has_019(tmp_path: Path):
+    """`develop` shipped 019 (memory-remember, #61) before 018 (code-run, #63): a database it
+    made has the gap at 018. 018 then applies alone, adds only `workspace_runs` and its
+    indexes, and the end is the schema of a fresh database."""
+    from harness.storage.database import MIGRATIONS_DIR, connect, migrate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    earlier = migrate(conn, _migrations_without(tmp_path, "develop-at-019", 18))
+    assert earlier[-2:] == [17, 19] and 18 not in earlier
+    before = set(_schema(conn))
+    assert migrate(conn) == [18]
+    after = set(_schema(conn))
+    assert before <= after
+    assert {row[1] for row in after - before} == {
+        "workspace_runs", "idx_workspace_runs_session", "idx_workspace_runs_state"}
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)

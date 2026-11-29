@@ -18,7 +18,8 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/agent {}",  # code-mode A3: without HARNESS_LOOP_PROVIDERS, refused the same
              "/workspace {}", "/workspace send {}",  # workspace-tools B2
              "/run {}", "/run --cwd {} x", "/run --timeout {} x",  # code-run: refused
-             "/detail {}", "/output {}"]  # loop-prompt-economy D3, D6
+             "/detail {}", "/output {}",  # loop-prompt-economy D3, D6
+             "/remember {}", "/remember --type {} x"]  # memory-remember
 
 
 def test_every_command_that_takes_arguments_is_covered():

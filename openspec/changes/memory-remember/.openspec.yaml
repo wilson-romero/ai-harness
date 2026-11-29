@@ -1,5 +1,2 @@
 schema: spec-driven
 created: 2026-11-29
-# Provisional: this change holds only its proposal for now. Remove this line when its
-# specs/ deltas (memory-remember, memory-vault, decision-notes) are written.
-skip_specs: true

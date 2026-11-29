@@ -9,7 +9,8 @@ TABLES = {
     "workspace_events", "workspace_consents",  # workspace-tools B1 and B2 (migration 011)
     "workspace_writes",  # workspace-write (migration 012)
     "workspace_undos",  # workspace-undo (migration 015)
-    "workspace_runs",  # code-run (migration 017)
+    "workspace_runs",  # code-run (migration 018)
+    "memory_notes",  # memory-remember (migration 019)
 }
 
 
