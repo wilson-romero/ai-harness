@@ -1,4 +1,4 @@
-# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3 y B5)
+# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3, B4 y B5)
 
 El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Desde B3, `/plan` y `main.py workspace write|edit` crean y editan ficheros con una caja por fichero («Probar escribir y editar»). Diseño: `openspec/changes/workspace-tools/design.md` y `openspec/changes/workspace-write/design.md`.
 
@@ -187,9 +187,35 @@ Qué mirar:
 - `n` y después `reject` rechaza; no contestar o Ctrl+C deja la caja sin decidir; en los dos casos no se escribe nada;
 - un plan con lecturas y escrituras a la vez se rechaza (`mixed_plan`): primero un `/plan` que lea, luego otro que edite;
 - `/agent` nunca ofrece ni ejecuta escrituras;
-- la copia previa de cada cambio queda en `$HARNESS_DATA_DIR/workspace-undo/` (las 20 últimas); `/undo` llegará en el tramo B4.
+- la copia previa de cada cambio queda en `$HARNESS_DATA_DIR/workspace-undo/` (las 20 últimas); `/undo` la usa (abajo, tramo B4).
 
 La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_write.py` y termina en `demo: PASS`.
+
+## Probar deshacer (tramo B4)
+
+`/undo`, en la conversación, deshace la **última escritura que `/plan` aplicó en esta sesión** y solo esa (change `workspace-undo`). Se teclea entero (`/u` no lo ejecuta) y no lleva argumentos. Con la misma sesión preparada que arriba:
+
+```sh
+#   /workspace <la ruta que imprime>
+#   /plan lee el modulo de demo
+#   /plan cambia el saludo          (escribe el código de la caja)
+#   /undo                           (la caja muestra el diff de vuelta; escribe su código)
+#   /undo                           (nothing_to_undo: un solo nivel)
+```
+
+Qué mirar:
+- la caja dice `Undo approval requested`, qué escritura deshace (los 8 primeros caracteres de su llamada), y el diff va de lo que hay ahora a lo de antes: las líneas `-` son las que escribió el harness y las `+` las que vuelven; la cabecera dice `mode … kept`;
+- tras aprobarla, `undone: src/app.py, back to sha256 …` con el SHA-256 de antes de la edición;
+- un segundo `/undo` dice `nothing_to_undo` hasta que `/plan` escriba algo nuevo; no hay rehacer;
+- si el fichero cambió después de la escritura (edítalo a mano y prueba), `changed_since_apply` y no se toca;
+- si la última escritura creó un fichero (`/plan crea una nota`), `created_file`: `/undo` nunca borra; se borra a mano;
+- con otra carpeta de trabajo, `other_folder`; con `/workspace off`, `no_workspace`; si la copia ya no está (las 20 últimas), `pre_image_missing`;
+- un plan que pida `workspace.undo` se rechaza con `tool_not_allowed`: solo tú lo pides;
+- `/undo` mientras un plan o un bucle está en curso: `workspace_busy`, con su fila;
+- si la línea que vuelve tenía un tabulador, se escribe con él y la caja lo muestra como `<U+0009>`;
+- la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT code, approval, state FROM workspace_undos"`; ninguna columna guarda la ruta ni el texto.
+
+La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_undo.py` y termina en `demo: PASS`.
 
 ## Buscar: `workspace.glob` y `workspace.grep` (tramo B5)
 
@@ -240,6 +266,8 @@ uv run pytest tests/unit/test_workspace_paths.py tests/unit/test_workspace_root.
 uv run python scripts/demo_workspace.py
 uv run pytest tests/unit/test_workspace_write.py tests/security/test_workspace_write_confinement.py tests/unit/test_workspace_write_shell.py tests/unit/test_workspace_write_audit.py tests/integration/test_workspace_write_cli.py -rs
 uv run python scripts/demo_workspace_write.py
+uv run pytest tests/unit/test_workspace_undo.py tests/unit/test_workspace_undo_shell.py tests/unit/test_workspace_undo_audit.py -rs
+uv run python scripts/demo_workspace_undo.py
 ```
 
 Qué hay que mirar allí:
@@ -251,6 +279,7 @@ Qué hay que mirar allí:
 
 - (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
 - (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
+- (B4) `/undo` de un fichero abierto en otro programa: tiene que dar `target_busy` y dejarlo como estaba.
 - (B5) `uv run pytest tests/unit/test_workspace_search.py tests/security/test_workspace_search_confinement.py tests/unit/test_workspace_search_shell.py -rs` y `uv run python scripts/demo_workspace_search.py`: que el proceso que busca arranca desde el entorno de `uv` con solo `SYSTEMROOT`, que `(a+)+$` lo deja muerto (`pattern_too_slow`) en menos de 3 s, que el temporizador de `faulthandler` lo cierra solo (`test_a_matcher_left_searching_ends_itself`) y que el listado sin descriptor ve una carpeta cambiada (`test_a_folder_replaced_by_another_after_its_check_is_not_listed[identity-after]`). Con `-rs` se ven los dos que se omiten allí: el tope de procesador y el harness que sale en mitad de una búsqueda.
 
 Los tests de enlaces simbólicos se omiten si la cuenta no puede crearlos.

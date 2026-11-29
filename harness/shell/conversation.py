@@ -57,6 +57,7 @@ from harness.mcp.plan_flow import (
     auto_read_setting,
     box_option,
     run_plan,
+    withdraw_pending_interrupt,
 )
 from harness.mcp.plan_prompt import PlanUnavailable, build_catalogue, shown_instructions
 from harness.memory.config import MemorySettings, ensure_data_dir_outside_vault
@@ -107,7 +108,7 @@ from harness.storage.database import transaction
 from harness.storage.locks import SessionLock
 from harness.workspace import session as workspace
 from harness.workspace.audit import SERVER as WORKSPACE_SERVER
-from harness.workspace import write_flow
+from harness.workspace import undo_flow, write_flow
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder, folder_hmac
@@ -1348,6 +1349,30 @@ class Conversation:
             self._say(f"workspace: send: on for {name}; /agent sends what reads of this folder "
                       "return without asking; each turn is still shown before it goes")
         self._refresh_panel()
+
+    # -- /undo (workspace-undo) ---------------------------------------------------------------
+
+    def _cmd_undo(self) -> None:
+        """`/undo`: the last write `/plan` applied in this session, back to its copy, after its
+        own box with the exact diff (workspace-undo D1-D9). Typed by the person only; one
+        level, no redo. Every outcome is one short line and its rows."""
+        folder = self._workspace
+
+        def recheck(root: Root) -> Root:
+            return workspace.choose(str(root.path), data_dir=self._deps.data_dir,
+                                    environ=self._environ(), vault=self._vault())
+
+        clock = self._deps.clock
+        asker = write_flow.Asker(
+            terminal=self._terminal, show=self._plan_approval, say=self._say,
+            ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
+            interrupted=withdraw_pending_interrupt,
+            **({"clock": clock} if clock is not None else {}))
+        outcome = undo_flow.run_undo(self._deps.conn, key=args_key(self._deps.data_dir),
+                                     data_dir=self._deps.data_dir, session_id=self._session_id,
+                                     folder=folder, recheck=recheck, asker=asker,
+                                     busy=self._plan_busy)
+        self._say(undo_flow.outcome_line(outcome))
 
     def _refresh_panel(self) -> None:
         refresh = getattr(self._terminal, "refresh_panel", None)

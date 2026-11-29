@@ -83,7 +83,13 @@ def migrate(conn: sqlite3.Connection, migrations_dir: Path = MIGRATIONS_DIR) -> 
         "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
     )
     applied: list[int] = []
-    for path in sorted(migrations_dir.glob("[0-9][0-9][0-9]_*.sql")):
+    shipped = sorted(migrations_dir.glob("[0-9][0-9][0-9]_*.sql"))
+    numbers = [path.name[:3] for path in shipped]
+    twice = sorted({number for number in numbers if numbers.count(number) > 1})
+    if twice:  # review of #56, finding 2: the second file of a number was skipped silently
+        raise MigrationError(f"two migration files share the number {', '.join(twice)}; "
+                             "nothing was applied")
+    for path in shipped:
         version = int(path.name[:3])
         script = path.read_text(encoding="utf-8")
         rebuilds = script.startswith(FOREIGN_KEYS_OFF)

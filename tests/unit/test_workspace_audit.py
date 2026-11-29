@@ -38,7 +38,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 16))
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15, 16))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
@@ -48,7 +48,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     kept = call("home")
     with pytest.raises(sqlite3.IntegrityError):
         call("home_unknown")
-    assert migrate(conn) == [14, 16]
+    assert migrate(conn) == [14, 15, 16]  # 015 (workspace-undo) and 016 (workspace-search) after
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home")]
     for code in ("home_unknown", "system_folder", "too_large_to_check"):
@@ -149,8 +149,8 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 16), [11, 13, 14, 16]),
-                                               ((11, 14, 16), [11, 14, 16])])
+@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15, 16), [11, 13, 14, 15, 16]),
+                                               ((11, 14, 15, 16), [11, 14, 15, 16])])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with
@@ -163,6 +163,37 @@ def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, lat
     earlier = migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
     assert 11 not in earlier and earlier[-1] == (13 if 13 not in absent else 12)
     assert migrate(conn) == later
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    fresh = connect(fresh_dir)
+    migrate(fresh, MIGRATIONS_DIR)
+    assert _schema(conn) == _schema(fresh)
+    conn.close()
+    fresh.close()
+
+
+@pytest.mark.parametrize(("absent", "later"), [((), []), ((15, 16), [15, 16]), ((16,), [16])],
+                         ids=["fresh", "at-014", "with-015"])
+def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path, absent,
+                                                                  later):
+    """`/undo`'s 015 (#56) and this 016 on a fresh database, on one at 014 and on one that
+    already has 015: the same schema as a fresh one, and 016 leaves every object but
+    `workspace_events` exactly as 015 made it (nothing of `workspace_undos` is undone)."""
+    from harness.storage.database import MIGRATIONS_DIR, connect, migrate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
+    before = {row for row in _schema(conn) if "workspace_events" not in row[1]}
+    assert migrate(conn) == later
+    after = {row for row in _schema(conn) if "workspace_events" not in row[1]}
+    if 15 not in absent:
+        assert after == before  # 016 touched nothing else
+    assert any(row[1] == "workspace_undos" for row in after)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
+                                       "ORDER BY version")][-2:] == [15, 16]
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)

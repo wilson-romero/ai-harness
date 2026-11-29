@@ -105,7 +105,27 @@ WRITE_CODES = (
     "auto_run_target",  # review of 1adfc1f, finding 7: .pth, sitecustomize, site-packages
 )
 WRITE_RESULT_CODES = tuple(dict.fromkeys((*CODES, *WRITE_CODES)))
-REFUSAL_CODES = frozenset(WRITE_RESULT_CODES) | frozenset(SEARCH_CODES)
+
+# What only `/undo` can end with (workspace-undo D5). Kept apart again: an undo's code goes to
+# `workspace_undos` (015), whose CHECK lists exactly UNDO_RESULT_CODES
+# (tests/unit/test_workspace_undo_audit.py); an undo can also end with any write code.
+UNDO_CODES = (
+    "no_workspace",
+    "nothing_to_undo",
+    "last_write_uncertain",
+    "created_file",
+    "pre_image_missing",
+    "pre_image_invalid",
+    "other_folder",
+    "changed_since_apply",
+    # Review of #56: the loser of two undos of one write (finding 3), and /undo while a plan
+    # or a loop is in course (finding 6).
+    "already_undone",
+    "workspace_busy",
+)
+UNDO_RESULT_CODES = tuple(dict.fromkeys((*WRITE_RESULT_CODES, *UNDO_CODES)))
+# What a refusal can carry: any write or undo code, and the three of `glob` and `grep`.
+REFUSAL_CODES = frozenset(UNDO_RESULT_CODES) | frozenset(SEARCH_CODES)
 
 
 class WorkspaceRefused(HarnessError):

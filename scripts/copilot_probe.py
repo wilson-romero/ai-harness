@@ -14,8 +14,11 @@ Usage (see docs/runbook/copilot.md):
     uv run python scripts/copilot_probe.py response-mode
                                                         # the response-mode selector, no sends
     uv run python scripts/copilot_probe.py speed [--questions N] [--rounds 1|2] [--skip-headless]
-                                                        # end signals (8 sends), then N questions
+                                                        # end signals (12 sends), then N questions
                                                         # off, on and on without a window (3N)
+    uv run python scripts/copilot_probe.py speed --only 5,6
+                                                        # only those end-signal prompts (2 sends),
+                                                        # with why each one ended; writes nothing
 
 The probe sends only the fixed prompts below and accepts no prompt of its own from arguments,
 environment or standard input. It writes its measurements only under
@@ -85,6 +88,7 @@ from harness.providers.copilot_ui import (  # noqa: E402
 )
 from harness.providers.copilot_ui import load_measurement, measurement_path  # noqa: E402
 from harness.providers.copilot_web import REPLY_MAX_CHARS, REPLY_TEXT_JS, read_reply  # noqa: E402
+from harness.providers.copilot_web import ANSWER_AFTER_JS, NEW_USER_JS  # noqa: E402
 from harness.providers.copilot_web import CopilotWebProvider, TurnSpeed, _ModeSelector  # noqa: E402
 from harness.providers.copilot_timings import PHASES  # noqa: E402
 from harness.providers.copilot_ui import FastEnd  # noqa: E402
@@ -141,6 +145,13 @@ SAMPLE_INTERVAL_S = 0.1
 STABLE_WINDOWS_MS = (1000, 2000, 4000)
 SETTLE_MS = 3000  # after the longest window, how long to wait for a late structural signal
 SEND_DEADLINE_S = 300.0
+# `speed` end sends (tasks 11): a send that cannot settle ends sooner than its deadline when
+# the content up to the marker has not changed for DECORATION_GIVE_UP_S and only the text
+# after it keeps changing, or when the read turn has no marker and nothing on the page has
+# changed or grown for QUIET_GIVE_UP_S. The summary says which.
+DECORATION_GIVE_UP_S = 20.0
+QUIET_GIVE_UP_S = 30.0
+DETAIL_WINDOW_MS = 10000  # how far back the summary counts changes and growth
 RESUBMIT_AFTER_MS = 4000  # no turn added and the editor still full: the key press was lost
 TURNS_SETTLE_S = 5.0
 LOGIN_HOST_SETTLE_S = 3.0
@@ -347,16 +358,101 @@ class Sample:
     late_digest: str | None = None  # set on the last sample: the reply read LATE_READ_S later
     resubmitted: bool = False  # set on the last sample: the first key press was lost
     confirmed: bool = False  # set on the last sample: the prompt left the editor
+    # `speed` end sends (tasks 11): counts, lengths and structure only, never text.
+    turns: int = 0  # assistant turns on the page
+    text_len: int = 0  # the read turn's text, its part up to the marker, the provider's read
+    content_len: int = 0
+    reply_len: int = 0
+    changed: str | None = None  # path (tags and roles) of the element whose text changed last
+    changed_control: bool = False  # ... inside a control (a button, a toolbar, a menu)
+    changed_live: bool = False  # ... inside an aria-live region
+    marker_elsewhere: int = 0  # other new assistant turns that hold the marker
+    marker_variant: bool = False  # the read turn holds the marker only with other hyphens
+    ended: str | None = None  # set on the last sample: settled, decoration, quiet or deadline
+    turns_before: int = 0  # set on the last sample: assistant turns before sending
+    provider_turn: int | None = None  # set on the last sample: the provider's turn - before
+
+
+# `speed` end sends (tasks 11), every sample, over the assistant turns: how many new turns
+# other than the read one hold the marker, whether the read one holds it only with other
+# hyphens or spaces, and the structural path (tag names, and roles that are plain words) of
+# the deepest element of the read turn whose text changed since the previous sample. The text
+# is compared inside the page and never leaves it.
+DETAIL_JS = r"""
+(turns, [before, marker, serial]) => {
+  const CONTROLS = "button,[role=button],[role=toolbar],[role=menu],[role=menubar],[role=menuitem]";
+  const ROLE = /^[a-z]{1,24}$/, TAG = /^[a-z][a-z0-9-]{0,40}$/;
+  const norm = (s) => s.replace(/[\u2010-\u2015\u2212\u00AD\uFE58\uFE63\uFF0D]/g, "-")
+    .replace(/[\u00A0\u2007\u202F]/g, " ").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
+  const read = turns[before] || null;
+  let others = 0;
+  for (let i = before; i < turns.length; i++) {
+    if (turns[i] !== read && (turns[i].innerText || "").includes(marker)) others += 1;
+  }
+  const out = { others, variant: false, path: null, control: false, live: false };
+  if (!read) return out;
+  const text = read.innerText || "";
+  out.variant = !text.includes(marker) && norm(text).includes(marker);
+  let state = window.__aiHarnessProbeDetail;
+  if (!state || state.serial !== serial) {
+    state = window.__aiHarnessProbeDetail = { serial, el: null, seen: null };
+  }
+  const primed = state.el === read;
+  if (!primed) { state.el = read; state.seen = new WeakMap(); }
+  const name = (e) => {
+    const tag = e.tagName.toLowerCase(), role = e.getAttribute("role");
+    return (TAG.test(tag) ? tag : "x") + (role && ROLE.test(role) ? "[" + role + "]" : "");
+  };
+  let deepest = null, deepestAt = -1, nodes = 0;
+  const walk = (e, depth) => {
+    if (++nodes > 5000 || depth > 64) return;
+    const now = e.textContent, was = state.seen.get(e);
+    state.seen.set(e, now);
+    if (primed && was !== now && (was !== undefined || now.trim()) && depth > deepestAt) {
+      deepest = e; deepestAt = depth;
+    }
+    for (const c of e.children) walk(c, depth + 1);
+  };
+  walk(read, 0);
+  if (deepest) {
+    const parts = [];
+    for (let e = deepest; e && e !== read && parts.length < 8; e = e.parentElement) parts.unshift(name(e));
+    out.path = parts.length ? parts.join("/") : "(the turn itself)";
+    const control = deepest.closest(CONTROLS), live = deepest.closest("[aria-live]");
+    out.control = !!control && read.contains(control);
+    out.live = !!live && read.contains(live);
+  }
+  return out;
+}
+"""
+TURN_ITSELF = "(the turn itself)"
+PATH_PART = re.compile(r"(?:[a-z][a-z0-9-]{0,40}|x)(?:\[[a-z]{1,24}\])?")
+
+
+def safe_path(raw: object) -> str | None:
+    """A path from DETAIL_JS only if it is tag names and plain roles, at most 8 levels."""
+    if raw is None:
+        return None
+    if raw == TURN_ITSELF:
+        return TURN_ITSELF
+    if not isinstance(raw, str) or len(raw) > 600:
+        return "<unsafe>"
+    parts = raw.split("/")
+    if not 1 <= len(parts) <= 8 or not all(PATH_PART.fullmatch(p) for p in parts):
+        return "<unsafe>"
+    return raw
 
 
 async def sample_send(
     page: Page, locators: Locators, prompt: str, marker: str, *, filled: bool = False,
-    provider_text: bool = False, late_s: float = 0.0,
+    provider_text: bool = False, late_s: float = 0.0, detail: bool = False,
 ) -> list[Sample]:
     """Send one prompt and sample the page every SAMPLE_INTERVAL_S until it settles.
 
     Only hashes, lengths and booleans are kept; the text itself is never stored. With
-    `provider_text` each sample also hashes the reply as the provider reads it, last.
+    `provider_text` each sample also hashes the reply as the provider reads it, last. With
+    `detail` (the end sends of `speed`) each sample also keeps counts and the structural path
+    of what changed (DETAIL_JS), and a send that cannot settle may end sooner (`gave_up`).
     """
     code_label = locators.code_language.css_selector() if locators.code_language else None
     assistant = locators.assistant_turn.resolve(page)
@@ -367,6 +463,9 @@ async def sample_send(
     users = locators.user_turn.resolve(page)
     before = await assistant.count()
     users_before = await users.count()
+    serial = uuid.uuid4().hex
+    last_user = (await users.nth(users_before - 1).element_handle()
+                 if detail and users_before else None)
     path_before = urlsplit(page.url).path
     expected = len(prompt) if not filled else await read_length(composer)
     if not filled:
@@ -397,11 +496,12 @@ async def sample_send(
         # few milliseconds between the reads can pass unnoticed; the provider's stability
         # window covers that.
         turn = digest = content_digest = busy = done = reply_digest = None
-        text = ""
+        text = reply = ""
         stop_visible = await stop.is_visible() if stop else None
         send_ready = (send is None or await send.is_visible()) and await composer.is_editable()
         busy = await region_busy(region) if region is not None else None
-        if await assistant.count() > before:
+        turns = await assistant.count()
+        if turns > before:
             turn = assistant.nth(before)
             if region is None:
                 busy = await turn.get_attribute("aria-busy")
@@ -413,6 +513,7 @@ async def sample_send(
             if provider_text:
                 reply, _ = await read_reply(turn, code_label)
                 reply_digest = text_hash(reply)
+        info = await assistant.evaluate_all(DETAIL_JS, [before, marker, serial]) if detail else {}
         samples.append(
             Sample(
                 t_ms=t_ms,
@@ -427,12 +528,33 @@ async def sample_send(
                 busy=busy,
                 new_path=urlsplit(page.url).path != path_before,
                 reply_digest=reply_digest,
+                turns=turns,
+                text_len=len(text),
+                content_len=len(content_up_to(text, marker)),
+                reply_len=len(reply),
+                changed=safe_path(info.get("path")),
+                changed_control=info.get("control") is True,
+                changed_live=info.get("live") is True,
+                marker_elsewhere=int(info.get("others") or 0),
+                marker_variant=info.get("variant") is True,
             )
         )
-        if settled(samples, locators) or t_ms > SEND_DEADLINE_S * 1000:
+        ended = None
+        if settled(samples, locators):
+            ended = "settled"
+        elif detail and (reason := gave_up(samples, confirmed=confirmed)):
+            ended = reason
+        elif t_ms > SEND_DEADLINE_S * 1000:
+            ended = "deadline"
+        if ended is not None:
             if samples:
                 samples[-1].resubmitted = resubmitted
                 samples[-1].confirmed = confirmed
+                samples[-1].ended = ended
+                samples[-1].turns_before = before
+                if detail:
+                    samples[-1].provider_turn = await provider_turn(assistant, users, last_user,
+                                                                    before)
                 if provider_text and late_s and turn is not None:
                     # A second read, later (review 2026-11-28, 1d): a block that came after
                     # the page settled makes the fast end that fired before it early.
@@ -441,6 +563,20 @@ async def sample_send(
                     samples[-1].late_digest = text_hash(reply)
             return samples
         await asyncio.sleep(SAMPLE_INTERVAL_S)
+
+
+async def provider_turn(assistant: Locator, users: Locator, last_user: object,
+                        before: int) -> int | None:
+    """Which assistant turn the provider would read, found as the provider finds it (its
+    NEW_USER_JS from the last user turn before sending, then the first assistant turn after
+    that one in document order), relative to the one the probe reads (`before`); None when
+    it would find no new user turn or no turn after it."""
+    index = await users.evaluate_all(NEW_USER_JS, last_user)
+    if index < 0:
+        return None
+    handle = await users.nth(index).element_handle()
+    answer = await assistant.evaluate_all(ANSWER_AFTER_JS, handle)
+    return None if answer < 0 else int(answer) - before
 
 
 async def submit(composer: Locator, send: Locator | None, locators: Locators) -> None:
@@ -644,6 +780,7 @@ class Probe:
     questions: int = 5  # `speed`: questions per arm
     rounds: int = 2  # `speed`: new conversations with the end-signal prompts
     skip_headless: bool = False  # `speed`: without the arm without a window
+    only: tuple[int, ...] | None = None  # `speed --only`: these SPEED_PROMPTS indices only
 
     @property
     def copilot_host(self) -> str:
@@ -1529,7 +1666,9 @@ def analyse_fast(samples: list[Sample], locators: Locators, *, late_digest: str 
                 or (late_digest is not None
                     and next(s.reply_digest for s in samples if s.t_ms == fired) != late_digest))
             rules[f"{signal}+{confirm}"] = {
-                "met": met, "early": early,
+                # `fired` without `met`: it fired on a send whose end cannot be judged (no
+                # marker in the read turn), so nobody can say it was not early there.
+                "met": met, "early": early, "fired": fired is not None,
                 "delay_ms": round(fired - truth) if met else None,
             }
     return {"truth_ms": round(truth) if truth is not None else None, "rules": rules,
@@ -1537,30 +1676,218 @@ def analyse_fast(samples: list[Sample], locators: Locators, *, late_digest: str 
             "mode": mode}
 
 
+def gave_up(samples: list[Sample], *, confirmed: bool) -> str | None:
+    """Why a `speed` end send that has not settled may end before its deadline (tasks 11):
+    `decoration` when the reply up to the marker has not changed for DECORATION_GIVE_UP_S and
+    the text after the marker changed since; `quiet` when the read turn has no marker, the
+    prompt left the editor, and for QUIET_GIVE_UP_S nothing sampled changed (turn counts,
+    signals), nothing grew and nothing shows busy. Neither changes what the samples say about
+    the rules: they are analysed as they are, and a send without its marker has no truth, so
+    no rule is ever met on it."""
+    last = samples[-1]
+    if last.has_marker:
+        content_since = stable_since(samples, "content_digest")
+        if (last.t_ms - content_since >= DECORATION_GIVE_UP_S * 1000
+                and stable_since(samples, "digest") > content_since):
+            return "decoration"
+        return None
+    if not confirmed or last.t_ms < QUIET_GIVE_UP_S * 1000:
+        return None
+    window = [x for x in samples if x.t_ms >= last.t_ms - QUIET_GIVE_UP_S * 1000]
+
+    def state(x: Sample) -> tuple:
+        return (x.turns, x.turn, x.has_text, x.stop_visible, x.send_ready, x.done, x.busy)
+
+    first = window[0]
+    if (all(state(x) == state(first) for x in window) and last.stop_visible is not True
+            and last.busy != "true" and max(x.text_len for x in window) <= first.text_len):
+        return "quiet"
+    return None
+
+
+def last_change(samples: list[Sample], key: str) -> float | None:
+    """When `key` last changed from one sample to the next; None if it never did."""
+    at = None
+    for previous, sample in zip(samples, samples[1:]):
+        if getattr(sample, key) != getattr(previous, key):
+            at = sample.t_ms
+    return at
+
+
+def fast_why(samples: list[Sample], signal: str, confirm_ms: int, truth: float | None) -> str:
+    """Why a fast-end rule was not met on one send, in fixed words; `met` when it was."""
+    states = [(x, fast_state(x, signal)) for x in samples]
+    if all(state is None for _, state in states):
+        return "never readable"
+    busy = next((x.t_ms for x, state in states if state is False and x.turn), None)
+    if busy is None:
+        return "never busy with the reply on the page"
+    if not any(state is True for x, state in states if x.t_ms > busy):
+        return "busy, never done after"
+    if fast_fire(samples, signal, confirm_ms) is None:
+        return "done, but the provider's text never held still"
+    if truth is None:
+        return "fired, but no marker in the read turn at the end"
+    return "met"
+
+
+def early_why(samples: list[Sample], signal: str, confirm_ms: int, truth: float | None,
+              late_digest: str | None) -> str:
+    """Why a met rule was early (analyse_fast), in fixed words."""
+    fired = fast_fire(samples, signal, confirm_ms)
+    if fired is not None and truth is not None and fired < truth:
+        return "fired before the reply held still"
+    if fired is not None and any(fast_state(x, signal) is False for x in samples if x.t_ms > fired):
+        return "busy again after it fired"
+    return f"the read {LATE_READ_S:g} s later differs"
+
+
+def end_detail(samples: list[Sample], locators: Locators, *, prompt: int, mode: str,
+               before: int) -> dict:
+    """What one end send says (tasks 11), in times, counts, lengths, booleans, fixed words and
+    the structural path of DETAIL_JS: how it ended, when the read turn's text, its part up to
+    the marker and the provider's read last changed, where the last change was, the final
+    state of each signal and when it last changed, the assistant turns, the marker, and why
+    each rule was or was not met. Never text."""
+    last = samples[-1]
+    text_at = last_change(samples, "digest")
+    content_at = last_change(samples, "content_digest")
+    recent = [x for x in samples if x.t_ms >= last.t_ms - DETAIL_WINDOW_MS]
+    span_s = (last.t_ms - recent[0].t_ms) / 1000
+    if not last.has_marker:
+        where = "no marker in the read turn"
+    elif text_at is None:
+        where = "nothing changed"
+    elif content_at is not None and content_at >= text_at:
+        where = "up to the marker"
+    else:
+        where = "after the marker"
+    changed = next((x for x in reversed(samples) if x.changed), None)
+    truth = stable_since(samples, "reply_digest") if last.has_marker else None
+    analysis = analyse_fast(samples, locators, late_digest=last.late_digest)
+    rules = {}
+    for signal in STRUCTURAL:
+        if not applicable(signal, locators):
+            continue
+        for confirm in CONFIRM_WINDOWS_MS:
+            why = fast_why(samples, signal, confirm, truth)
+            if why == "met":
+                if analysis["rules"][f"{signal}+{confirm}"]["early"]:
+                    why = "early: " + early_why(samples, signal, confirm, truth, last.late_digest)
+            rules[f"{signal}+{confirm}"] = why
+
+    def rounded(value: float | None) -> int | None:
+        return None if value is None else round(value)
+
+    return {
+        "prompt": prompt, "mode": mode, "end": last.ended or "deadline", "end_ms": round(last.t_ms),
+        "text_last_change_ms": rounded(text_at), "content_last_change_ms": rounded(content_at),
+        "reply_last_change_ms": rounded(last_change(samples, "reply_digest")),
+        "where": where,
+        "growth_cps": round((last.text_len - recent[0].text_len) / span_s, 1) if span_s else None,
+        "changes_last_10s": sum(1 for a, b in zip(recent, recent[1:]) if a.digest != b.digest),
+        "lengths": {"turn": last.text_len, "up_to_marker": last.content_len,
+                    "provider": last.reply_len},
+        "changed": ({"path": changed.changed, "control": changed.changed_control,
+                     "live": changed.changed_live, "at_ms": round(changed.t_ms)}
+                    if changed else None),
+        "signals": {key: {"final": getattr(last, key), "last_change_ms": rounded(last_change(samples, key))}
+                    for key in ("stop_visible", "send_ready", "done", "busy")},
+        "turns": {"before": before, "end": last.turns, "min": min(x.turns for x in samples),
+                  "max": max(x.turns for x in samples)},
+        "read_turn": last.turn,
+        "provider_turn": last.provider_turn,
+        "marker": {"read_turn": last.has_marker, "other_turns": last.marker_elsewhere,
+                   "other_hyphens": last.marker_variant},
+        "rules": rules,
+    }
+
+
+CHECK_PROMPTS = (5, 6)  # 1-based numbers in SPEED_PROMPTS: the long prompt and the search one
+NOT_FIRED = {"met": False, "early": False, "fired": False, "delay_ms": None}
+
+
+def judge_fast(rows: list[tuple[str, int | None, dict]], planned: int) -> tuple[list[str], list[str]]:
+    """The modes a fast-end rule is valid in when present, and why it is not, in fixed words
+    (D11 and the review of 99d55e7). `rows` are (mode, prompt, result) of every end send.
+
+    On the whole run: every planned send made, never early, never fired where the end could
+    not be judged (no marker in the read turn); otherwise no mode. Then in each mode: met on
+    at least half of that mode's sends, and met (judged, not early) on each of the prompts
+    5 and 6 the mode sent, at least one of them. Where the signal does not show, the
+    provider ends by the stability window, as without the rule."""
+    reasons = []
+    if len(rows) != planned or planned <= 0:
+        reasons.append("not every planned send was made")
+    early = sum(r["early"] for _, _, r in rows)
+    unjudged = sum(bool(r.get("fired", r["met"])) and not r["met"] for _, _, r in rows)
+    if early:
+        reasons.append("early")
+    if unjudged:
+        reasons.append(f"fired {unjudged} time(s) where the end could not be judged")
+    whole_run = list(reasons)  # a reason of the whole run refuses the rule in every mode
+    modes = []
+    for mode in sorted({m for m, _, _ in rows}):
+        mine = [(prompt, r) for m, prompt, r in rows if m == mode]
+        met = sum(r["met"] for _, r in mine)
+        why = []
+        if met == 0 or 2 * met < len(mine):
+            why.append("met on fewer than half")
+        checked = [n for n in CHECK_PROMPTS if any(prompt == n for prompt, _ in mine)]
+        if not checked:
+            why.append("neither prompt 5 nor 6 sent")
+        for n in checked:
+            if not any(prompt == n and r["met"] and not r["early"] for prompt, r in mine):
+                why.append(f"prompt {n} never met")
+        if why:
+            reasons += [f"{mode}: {w}" for w in why]
+        else:
+            modes.append(mode)
+    return ([] if whole_run else modes), reasons
+
+
 def summarise_fast(sends: list[dict], planned: int) -> dict:
     names = sorted({name for send in sends for name in send["rules"]})
     summary = {}
     for name in names:
-        results = [send["rules"].get(name, {"met": False, "early": False, "delay_ms": None})
-                   for send in sends]
+        rows = [(send.get("mode", "auto"), (send.get("detail") or {}).get("prompt"),
+                 send["rules"].get(name, NOT_FIRED)) for send in sends]
+        results = [r for _, _, r in rows]
         delays = [r["delay_ms"] for r in results if r["met"] and not r["early"]]
         met, early = sum(r["met"] for r in results), sum(r["early"] for r in results)
-        summary[name] = {"met": met, "early": early, "sends": len(results),
-                         "valid": len(results) == planned and met == planned and early == 0,
+        unjudged = sum(bool(r.get("fired", r["met"])) and not r["met"] for r in results)
+        modes, reasons = judge_fast(rows, planned)
+        summary[name] = {"met": met, "early": early, "unjudged": unjudged, "sends": len(results),
+                         "planned": planned, "valid": bool(modes), "modes": modes,
+                         "reasons": reasons,
                          "mean_delay_ms": round(statistics.fmean(delays)) if delays else None}
     return summary
 
 
 def choose_fast(summary: dict, preferred: str | None = None) -> dict | None:
-    """The valid rule that ends soonest after the truth; on a tie the shorter window, then
-    the signal `measure` already chose (`preferred`)."""
+    """The valid rule that ends soonest after the truth; on a tie the one met on more sends,
+    then the shorter window, then the signal `measure` already chose (`preferred`)."""
     valid = [name for name, s in summary.items() if s["valid"]]
     if not valid:
         return None
-    best = min(valid, key=lambda n: (summary[n]["mean_delay_ms"] or 0, int(n.split("+")[1]),
-                                     n.split("+")[0] != preferred))
+    best = min(valid, key=lambda n: (summary[n]["mean_delay_ms"] or 0, -summary[n]["met"],
+                                     int(n.split("+")[1]), n.split("+")[0] != preferred))
     signal, confirm = best.split("+")
     return {"signal": signal, "confirm_ms": int(confirm)}
+
+
+def fast_verdict(s: dict, *, only: bool = False) -> str:
+    """One rule of the summary, in fixed words: the reasons are those of `judge_fast`. An
+    `--only` run judges nothing, and says so."""
+    counts = (f"met {s['met']}/{s['sends']}, early {s['early']}, mean delay "
+              f"{s['mean_delay_ms']} ms")
+    if only:
+        return f"{counts} (--only: not judged)"
+    reasons = s.get("reasons") or []
+    if s["valid"]:
+        return (f"valid when present ({counts}) in {', '.join(s['modes'])}"
+                + (f"; not in {'; '.join(reasons)}" if reasons else ""))
+    return f"not valid ({counts}" + (f"; {', '.join(reasons)}" if reasons else "") + ")"
 
 
 class _ArmEvents:
@@ -1670,10 +1997,40 @@ async def end_sends(page: Page, probe: Probe, locators: Locators, prompts: tuple
     for number, index in enumerate(prompts):
         say(f"  send {number + 1}/{len(prompts)}")
         samples = await sample_send(page, locators, SPEED_PROMPTS[index], marker_of(index),
-                                    provider_text=True, late_s=LATE_READ_S)
-        result["end_sends"].append(analyse_fast(samples, locators, mode=mode,
-                                                late_digest=samples[-1].late_digest))
+                                    provider_text=True, late_s=LATE_READ_S, detail=True)
+        analysis = analyse_fast(samples, locators, mode=mode, late_digest=samples[-1].late_digest)
+        analysis["detail"] = end_detail(samples, locators, prompt=index + 1, mode=mode,
+                                        before=samples[-1].turns_before)
+        say(f"    ended: {analysis['detail']['end']} at {samples[-1].t_ms / 1000:.1f} s")
+        result["end_sends"].append(analysis)
     return True
+
+
+def only_sends(only: tuple[int, ...], *, rounds: int) -> int:
+    """Every send of `speed --only`: the chosen prompts in `rounds` new conversations."""
+    return rounds * len(only)
+
+
+async def step_speed_only(probe: Probe, result: dict, measurement: UiMeasurement) -> None:
+    """`speed --only` (tasks 11): the chosen fixed end-signal prompts, in auto, sampled and
+    explained like those of a full run, without deep and without the variants. A diagnostic
+    run: it never proposes a rule and never writes to ui.json."""
+    locators = measurement.locators
+    only = probe.only or ()
+    result["only"] = [index + 1 for index in only]
+    planned = only_sends(only, rounds=probe.rounds)
+    result["sends_planned"] = result["end_sends_planned"] = planned
+    say(f"speed --only: {planned} fixed sends: prompt(s) {', '.join(map(str, result['only']))} "
+        f"in {probe.rounds} new conversation(s); no deep, no variants, nothing written to ui.json")
+    if not await confirm_sends(planned):
+        raise ProbeFailure("not confirmed: nothing was sent")
+    async with probe.launcher().open() as context:
+        result.setdefault("edge_version", edge_version(context))
+        page = first_page(context)
+        for number in range(probe.rounds):
+            await end_sends(page, probe, locators, only, result,
+                            label=f"conversation {number + 1}/{probe.rounds}")
+    result["fast_rules"] = summarise_fast(result["end_sends"], planned)
 
 
 async def step_speed(probe: Probe, result: dict) -> None:
@@ -1682,11 +2039,14 @@ async def step_speed(probe: Probe, result: dict) -> None:
     The number of sends is said, and the person presses Enter, before anything is sent."""
     measurement = load_measurement(probe.settings.data_dir)  # complete, or it says what is missing
     locators = measurement.locators
+    result["locators"] = locators.model_dump(mode="json", exclude_none=True)
+    result["rounds"] = probe.rounds
+    if probe.only:
+        await step_speed_only(probe, result, measurement)
+        return
     questions = probe.questions
     deep = deep_measured(measurement)
-    result["locators"] = locators.model_dump(mode="json", exclude_none=True)
     result["questions"] = questions
-    result["rounds"] = probe.rounds
     result["skip_headless"] = probe.skip_headless
     result["sends_planned"] = speed_sends(questions, rounds=probe.rounds,
                                           headless=not probe.skip_headless, deep=deep)
@@ -1712,7 +2072,8 @@ async def step_speed(probe: Probe, result: dict) -> None:
     chosen = choose_fast(summary, measurement.end_signal.name if measurement.end_signal else None)
     fast = None
     if chosen is not None:
-        chosen["modes"] = sorted({send["mode"] for send in result["end_sends"]})
+        # Only the modes where the rule passed (review of 99d55e7): never one it was not met in.
+        chosen["modes"] = summary[f"{chosen['signal']}+{chosen['confirm_ms']}"]["modes"]
         fast = FastEnd(**chosen, sends=len(result["end_sends"]), measured_at=now_iso())
     result["fast_end_candidate"] = chosen
     on = TurnSpeed(reuse_tab=True, fast_end=fast)
@@ -1734,6 +2095,15 @@ def finish_speed(result: dict) -> None:
     """What the run measured, and what of it goes into ui.json: a fast end only if its rule
     was never early and every answer of both arms came whole; tab reuse only if every
     follow-up question of the second arm took it and came whole."""
+    if result.get("only"):
+        # A diagnostic run (tasks 11): fewer sends than a rule needs, no variants. It never
+        # writes, so it never removes what a full run wrote either.
+        ends = len(result.get("end_sends") or [])
+        result["sends_used"] = ends
+        result["write"] = {}
+        result["missing"] = [] if ends == result.get("end_sends_planned") else ["end_sends"]
+        result["complete"] = not result["missing"]
+        return
     questions = result.get("questions") or SPEED_QUESTIONS
     arms = result.get("arms") or {}
     off, on = arms.get("off") or [], arms.get("on") or []
@@ -1807,22 +2177,93 @@ def median_or_none(values: list[int]) -> int | None:
     return round(statistics.median(values)) if values else None
 
 
+def _secs(ms: float | None) -> str:
+    return "never changed" if ms is None else f"{ms / 1000:.1f} s"
+
+
+def _yes(value: object) -> str:
+    return "-" if value is None else ("yes" if value is True else "no" if value is False else str(value))
+
+
+def send_detail_lines(number: int, d: dict, locators: dict | None = None) -> list[str]:
+    """The summary lines of one end send (tasks 11): one line always; when it did not settle
+    or a rule was not met, what kept changing, the signals and why each rule failed."""
+    m, turns = d["marker"], d["turns"]
+    provider = "no turn" if d.get("provider_turn") is None else f"{d['provider_turn']:+d}"
+    lines = [
+        f"end send {number} (prompt {d['prompt']}, {d['mode']}): {d['end']} at "
+        f"{d['end_ms'] / 1000:.1f} s; marker in the read turn: {_yes(m['read_turn'])} (other new "
+        f"turns with it: {m['other_turns']}, other hyphens: {_yes(m['other_hyphens'])}); turns "
+        f"{turns['before']} -> {turns['end']} (min {turns['min']}, max {turns['max']}); "
+        + ("" if d.get("read_turn", True) else "no new turn was read; ")
+        + f"provider reads {provider}"]
+    failed = {name: why for name, why in d["rules"].items() if why != "met"}
+    if d["end"] == "settled" and not failed:
+        return lines
+    lengths = d["lengths"]
+    lines.append(
+        f"  text of the read turn: last change {_secs(d['text_last_change_ms'])}, {d['where']}; "
+        f"{d['growth_cps']} chars/s and {d['changes_last_10s']} changes in the last "
+        f"{DETAIL_WINDOW_MS // 1000} s; up to the marker: last change "
+        f"{_secs(d['content_last_change_ms'])}; provider's read: last change "
+        f"{_secs(d['reply_last_change_ms'])}; lengths: turn {lengths['turn']}, up to the marker "
+        f"{lengths['up_to_marker']}, provider {lengths['provider']}")
+    changed = d.get("changed")
+    lines.append("  last change in: " + (
+        f"{changed['path']} (control {_yes(changed['control'])}, live region "
+        f"{_yes(changed['live'])}) at {_secs(changed['at_ms'])}" if changed else "-"))
+    sig = d["signals"]
+    busy_of = "busy region" if (locators or {}).get("busy_region") else "turn"
+    lines.append(
+        "  signals at the end: "
+        + ", ".join(f"{label} {_yes(sig[key]['final'])} (last change {_secs(sig[key]['last_change_ms'])})"
+                    for label, key in (("stop visible", "stop_visible"), ("send ready", "send_ready"),
+                                       ("done control", "done"), (f"aria-busy ({busy_of})", "busy"))))
+    if failed:
+        grouped: dict[str, list[tuple[str, str]]] = {}
+        for name, why in d["rules"].items():
+            grouped.setdefault(name.split("+")[0], []).append((name, why))
+        parts = []
+        for signal, entries in grouped.items():
+            whys = {why for _, why in entries}
+            if whys == {"met"}:
+                continue
+            if len(whys) == 1:
+                parts.append(f"{signal}: {whys.pop()}")
+            else:
+                parts += [f"{name}: {why}" for name, why in entries]
+        lines.append("  rules: " + "; ".join(parts))
+    return lines
+
+
 def speed_lines(result: dict) -> list[str]:
-    """The phase table of both arms (medians of the follow-up questions) and the counts."""
+    """The phase table of both arms (medians of the follow-up questions) and the counts; for
+    every end send, its line (tasks 11)."""
+    only = result.get("only")
     lines = [f"sends: {result.get('sends_used')} used of {result.get('sends_planned')} planned "
-             f"({result.get('end_sends_planned')} for the end signals, {result.get('questions')} "
-             "questions per arm)",
-             f"early endings in the questions (fast end found early, reply kept whole): "
-             f"{result.get('early_endings', 0)}",
-             "end-signal sends whose reply changed after it settled (read again "
-             f"{LATE_READ_S:.0f} s later): "
-             f"{sum(bool(s.get('late_changed')) for s in result.get('end_sends') or [])}"]
+             + (f"(--only: prompt(s) {', '.join(map(str, only))}; no variants)" if only else
+                f"({result.get('end_sends_planned')} for the end signals, {result.get('questions')} "
+                "questions per arm)")]
+    if not only:
+        lines.append(f"early endings in the questions (fast end found early, reply kept whole): "
+                     f"{result.get('early_endings', 0)}")
+    lines.append("end-signal sends whose reply changed after it settled (read again "
+                 f"{LATE_READ_S:.0f} s later): "
+                 f"{sum(bool(s.get('late_changed')) for s in result.get('end_sends') or [])}")
     for name, s in (result.get("fast_rules") or {}).items():
-        lines.append(f"  fast end {name} ms: {'VALID' if s['valid'] else 'not valid'} (met "
-                     f"{s['met']}/{s['sends']}, early {s['early']}, mean delay {s['mean_delay_ms']} ms)")
+        lines.append(f"  fast end {name} ms: {fast_verdict(s, only=bool(only))}")
     chosen = result.get("fast_end_candidate")
-    lines.append("fast end chosen: " + (f"{chosen['signal']} + {chosen['confirm_ms']} ms" if chosen
-                                        else "none (the stability window stays)"))
+    if only:
+        lines.append("fast end chosen: none (--only never proposes one)")
+    else:
+        lines.append("fast end chosen: " + (f"{chosen['signal']} + {chosen['confirm_ms']} ms" if chosen
+                                            else "none (the stability window stays)"))
+    for number, send in enumerate(result.get("end_sends") or [], start=1):
+        if send.get("detail"):
+            lines += send_detail_lines(number, send["detail"], result.get("locators"))
+    if only:
+        lines.append("to ui.json: nothing (--only)")
+        return lines
     arms = result.get("arms") or {}
     follow = {arm: rows[1:] for arm, rows in arms.items()}
     usable = result.get("headless") == "usable"
@@ -2158,12 +2599,31 @@ def build_parser() -> argparse.ArgumentParser:
     speed = steps.add_parser("speed", help=speed_help, description=speed_help)
     speed.add_argument("--questions", type=questions_arg, default=SPEED_QUESTIONS,
                        help=f"questions per variant, 2 to {SPEED_QUESTIONS} (default {SPEED_QUESTIONS})")
-    speed.add_argument("--rounds", type=int, choices=(1, 2), default=SPEED_CONVERSATIONS,
+    speed.add_argument("--rounds", type=int, choices=(1, 2), default=None,
                        help=f"new conversations with the {len(SPEED_PROMPTS)} fixed end-signal "
-                            f"prompts (default {SPEED_CONVERSATIONS})")
+                            f"prompts (default {SPEED_CONVERSATIONS}; 1 with --only)")
+    speed.add_argument("--only", type=only_arg, default=None, metavar="N[,N...]",
+                       help=f"only these fixed end-signal prompts, by number (1 to "
+                            f"{len(SPEED_PROMPTS)}, e.g. 5,6), once in each of --rounds new "
+                            "conversations, in auto: no deep, no variants. Prints why each "
+                            "send ended; writes nothing to ui.json. The number of sends is said, "
+                            "and Enter awaited, before anything is sent")
     speed.add_argument("--skip-headless", action="store_true",
                        help="leave out the variant without a window (it never writes to ui.json)")
     return parser
+
+
+def only_arg(raw: str) -> tuple[int, ...]:
+    """`--only 5,6`: numbers of SPEED_PROMPTS, each once, in the order given (0-based)."""
+    chosen: list[int] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part.isdigit() or not 1 <= int(part) <= len(SPEED_PROMPTS):
+            raise argparse.ArgumentTypeError(
+                f"prompt numbers from 1 to {len(SPEED_PROMPTS)}, separated by commas")
+        if int(part) - 1 not in chosen:
+            chosen.append(int(part) - 1)
+    return tuple(chosen)
 
 
 def questions_arg(raw: str) -> int:
@@ -2191,8 +2651,10 @@ def main(argv: list[str] | None = None) -> int:
         probe = Probe(settings, settings.require_copilot_url(), settings.data_dir / MEASUREMENT_DIR,
                       session=getattr(args, "session", None),
                       questions=getattr(args, "questions", SPEED_QUESTIONS),
-                      rounds=getattr(args, "rounds", SPEED_CONVERSATIONS),
-                      skip_headless=getattr(args, "skip_headless", False))
+                      rounds=getattr(args, "rounds", None)
+                      or (1 if getattr(args, "only", None) else SPEED_CONVERSATIONS),
+                      skip_headless=getattr(args, "skip_headless", False),
+                      only=getattr(args, "only", None))
         ensure_unversionable(probe.out_dir)
     except HarnessError as exc:
         say(f"probe: error: {exc}")
@@ -2241,7 +2703,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         result["complete"] = result.get("controllable") is True and bool(result.get("confirmed_by_person"))
         result["missing"] = [] if result["complete"] else ["login"]
-    write_json(probe.out_dir, f"probe-{args.step}-{stamp()}.json", result)
+    # A `speed --only` run is filed apart, so that nothing reads it as a full `speed` run.
+    name = "speed-only" if result.get("only") else args.step
+    write_json(probe.out_dir, f"probe-{name}-{stamp()}.json", result)
     ui_status = None
     if args.step in ("measure", "login-state", "sizes"):
         _, ui_status = assemble(probe.out_dir)
@@ -2249,6 +2713,8 @@ def main(argv: list[str] | None = None) -> int:
         ui_status = add_code_language(probe.out_dir, probe.settings.data_dir, result["code_language"])
     elif args.step == "response-mode" and result["complete"]:
         ui_status = add_response_mode(probe.out_dir, probe.settings.data_dir, result["response_mode"])
+    elif args.step == "speed" and result.get("only"):
+        ui_status = "not written (--only runs only the chosen end-signal prompts)"
     elif args.step == "speed" and code == EXIT_OK:
         ui_status = add_turn_speed(probe.out_dir, probe.settings.data_dir, result)
     print_summary(args.step, result, ui_status)

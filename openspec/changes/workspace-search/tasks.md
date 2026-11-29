@@ -77,7 +77,12 @@ Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con l
 
 La revisión no encontró fugas de confinamiento ni de contenido. Cada hallazgo se comprobó antes de arreglarlo, con un test que fallaba primero (D10 de `design.md`).
 
-- [x] 7.0 Migración renumerada a la 016: `/undo` (#56) se fusiona antes y se queda la 015. `migrate` salta en silencio un segundo fichero con el mismo número. Commit `4fc8727`. **Pendiente:** fusionar `develop` cuando #56 esté allí; la aserción de `WorkspaceRefused` tiene que aceptar también `UNDO_RESULT_CODES`.
+- [x] 7.0 Migración renumerada a la 016: `/undo` (#56) se fusiona antes y se queda la 015. `migrate` salta en silencio un segundo fichero con el mismo número. Commit `4fc8727`. **Hecho tras fusionar `develop` (`82f23e8`, con #56):**
+  - `REFUSAL_CODES` = `UNDO_RESULT_CODES` + `SEARCH_CODES` es lo que acepta la aserción de `WorkspaceRefused`.
+  - Las listas de migraciones de los tests acaban en `15, 16`.
+  - 015 nunca escribe en `workspace_events`: `undo_flow` inserta en `tool_calls` y `workspace_undos`. Y 016 solo reconstruye `workspace_events`, que nada de 015 referencia.
+  - `test_016_applies_after_015_and_rebuilds_only_workspace_events[fresh|at-014|with-015]`: el mismo esquema que una base nueva, sin fallos de claves ajenas, y con 015 ya aplicada, 016 no cambia ningún otro objeto.
+  - `migrate` ya no admite números repetidos (`MigrationError`, de `develop`), y 015 + 016 pasan.
 - [x] 7.1 Buscador huérfano (alta). Comprobado en macOS con el guion del revisor: tras salir el padre, el proceso seguía vivo con `PPID 1` y `%CPU 100.0`. Tests: `test_a_harness_that_exits_mid_search_leaves_no_matcher_behind` (fallaba: «the matcher outlived the harness»), `test_a_matcher_left_searching_ends_itself`, `test_a_matcher_out_of_processor_time_ends_itself`, `test_an_idle_matcher_ends_itself_after_its_idle_time`, `test_an_idle_matcher_ends_when_its_input_closes` y `test_leaving_kills_a_matcher_still_searching`.
   - Recibo: antes de escribir el código, `faulthandler.dump_traceback_later(1, exit=True)` cortó `re.search(r"^(a|aa)*$", "a"*60+"!")` en 1,02 s (`rc=1`), y `RLIMIT_CPU` (1, 2) lo cortó en 1,01 s (`rc=152`, `SIGXCPU`).
   - Después: con una salida normal del padre, el proceso ya no existe a los 0,3 s. Con `os._exit` del padre (sin `atexit`), sigue vivo a 1 s y ya no a los 3,5 s.
