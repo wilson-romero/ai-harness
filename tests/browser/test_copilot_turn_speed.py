@@ -749,8 +749,9 @@ async def test_a_page_that_unmounts_old_turns_answers_every_question_whole(
         assert [x.path for x in t.timings].count("reuse") >= 5 * 5 - 5, t.paths()
 
 
+@pytest.mark.parametrize("unmount_at", ["reply", "end"])
 async def test_a_turn_that_moves_while_it_is_taken_is_taken_again(
-        talk, copilot_app, data_dir, monkeypatch):
+        talk, copilot_app, data_dir, monkeypatch, unmount_at):
     """The same race, widened: every element is taken 300 ms after its index was found, so the
     page removes the oldest pair in between. An index then names nothing (a Locator would
     wait 30 s) or another turn; the provider takes the turn again, never waits for it (the
@@ -764,7 +765,7 @@ async def test_a_turn_that_moves_while_it_is_taken_is_taken_again(
 
     monkeypatch.setattr(Locator, "element_handle", slow)
     outcomes = []
-    async with talk(copilot_app.url(keep_pairs="4", unmount_at="end", chunk_ms="120"),
+    async with talk(copilot_app.url(keep_pairs="4", unmount_at=unmount_at, chunk_ms="120"),
                     HARNESS_COPILOT_REUSE_TAB="off") as t:
         s = t.session("S")
         for n in range(1, 7):

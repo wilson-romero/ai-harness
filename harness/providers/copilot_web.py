@@ -1366,22 +1366,28 @@ class _Turn:
         confirmed = resubmitted = False
         expected = editor_length(self.request.prompt)
         digest, since = None, time.monotonic()
-        held: ElementHandle | None = None
+        new_user: ElementHandle | None = None
+        turn: ElementHandle | None = None
         while True:
             if self.remaining() <= 0:
                 raise ProviderUncertain(
                     "the answer did not finish before the deadline (HARNESS_REQUEST_TIMEOUT_S)"
                 )
             self.try_bind(page)
-            new_user, answer = await reply_turn(users, assistants, last_user)
-            # The reply element itself, taken once per poll: every read below is of that
-            # element wherever the page moves it, never of whatever is now at its index.
-            if held is not None:
+            # The new user turn and its reply as elements: every read below is of that element
+            # wherever the page moves it, never of whatever is now at its index. Each poll
+            # checks they still are what a fresh search would find (one call each) and takes
+            # them again only when not, so a poll costs no more page calls than before.
+            if new_user is None or not await users.evaluate_all(IS_NEW_USER_JS,
+                                                                [last_user, new_user]):
+                new_user = await _new_user_turn(users, last_user)
+            if turn is not None and (new_user is None or not await assistants.evaluate_all(
+                    IS_ANSWER_JS, [new_user, turn])):
                 with contextlib.suppress(PlaywrightError):
-                    await held.dispose()  # last poll's handle: this poll takes it again
-            turn = held = await reply_element(assistants, new_user) if answer is not None else None
+                    await turn.dispose()
+                turn = None
             if turn is None:
-                answer = None  # it moved while it was taken: found again on the next poll
+                turn = await reply_element(assistants, new_user)
             if fast is not None:
                 # The signal is read before the text: a reply only grows, so text read after
                 # the signal is at least as complete as it was when the signal was read.
@@ -1400,7 +1406,7 @@ class _Turn:
                 if (
                     not confirmed
                     and not resubmitted
-                    and answer is None
+                    and turn is None
                     # The thread did not change at all: a page that shows an error or a usage
                     # notice as a turn and puts the prompt back is never sent to twice.
                     and await assistants.count() == self.assistants_at_send
@@ -1601,8 +1607,9 @@ async def reply_turn(users: Locator, assistants: Locator,
     first assistant turn after it in document order; None for what is not there yet.
 
     Found by document order, not by counting: a page that unmounts older turns while it
-    replies keeps the count where it was. The probe's `speed` step calls this very function,
-    so the turn it judges is the turn read here (bugfix/probe-long-prompts)."""
+    replies keeps the count where it was. The probe's `speed` step calls this very function
+    and then `reply_element`, as `await_reply` takes the same two turns (`_new_user_turn`,
+    `reply_element`), so the turn it judges is the turn read there (bugfix/probe-long-prompts)."""
     new_user = await _new_user_turn(users, last_user)
     answer = await _answer_after(assistants, new_user) if new_user is not None else None
     return new_user, answer
