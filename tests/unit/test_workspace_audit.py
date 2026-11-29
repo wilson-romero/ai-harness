@@ -38,7 +38,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15, 16, 17, 18))
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15, 16, 17, 18, 20))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
@@ -48,7 +48,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     kept = call("home")
     with pytest.raises(sqlite3.IntegrityError):
         call("home_unknown")
-    assert migrate(conn) == [14, 15, 16, 17, 18]  # 015 (workspace-undo), 016 (workspace-search), 017, 018 (code-run) after
+    assert migrate(conn) == [14, 15, 16, 17, 18, 20]  # 020 rebuilds 018 (third review of #63); 015 (workspace-undo), 016 (workspace-search), 017, 018 (code-run) after
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home")]
     for code in ("home_unknown", "system_folder", "too_large_to_check"):
@@ -63,7 +63,7 @@ def test_016_keeps_the_rows_and_takes_the_search_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-016", 16, 18))
+    migrate(conn, _migrations_without(tmp_path, "before-016", 16, 18, 20))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="grep", canonical_args=b'{"pattern":"a"}',
@@ -72,7 +72,7 @@ def test_016_keeps_the_rows_and_takes_the_search_codes(tmp_path: Path):
     kept = call("home_unknown")
     with pytest.raises(sqlite3.IntegrityError):
         call("pattern_too_slow")
-    assert migrate(conn) == [16, 18]  # and 018 (code-run)
+    assert migrate(conn) == [16, 18, 20]  # and 018 (code-run), 020 its codes
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home_unknown")]
     for code in SEARCH_CODES:
@@ -150,8 +150,8 @@ def _schema(conn) -> list[tuple]:
 
 
 @pytest.mark.parametrize(("absent", "later"), [
-    ((11, 13, 14, 15, 16, 17, 18, 19), [11, 13, 14, 15, 16, 17, 18, 19]),
-    ((11, 14, 15, 16, 17, 18, 19), [11, 14, 15, 16, 17, 18, 19]),  # 017 output style, 018 code-run, 019 memory-remember
+    ((11, 13, 14, 15, 16, 17, 18, 19, 20), [11, 13, 14, 15, 16, 17, 18, 19, 20]),
+    ((11, 14, 15, 16, 17, 18, 19, 20), [11, 14, 15, 16, 17, 18, 19, 20]),  # 017 output style, 018 code-run, 019 memory-remember, 020 its codes
 ])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
@@ -175,7 +175,8 @@ def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, lat
 
 
 @pytest.mark.parametrize(("absent", "later"),
-                         [((), []), ((15, 16, 18, 19), [15, 16, 18, 19]), ((16, 18, 19), [16, 18, 19])],
+                         [((), []), ((15, 16, 18, 19, 20), [15, 16, 18, 19, 20]),
+                          ((16, 18, 19, 20), [16, 18, 19, 20])],
                          ids=["fresh", "at-014", "with-015"])
 def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path, absent,
                                                                   later):
@@ -201,7 +202,7 @@ def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path
     assert any(row[1] == "workspace_undos" for row in after)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
-                                       "ORDER BY version")][-5:] == [15, 16, 17, 18, 19]
+                                       "ORDER BY version")][-6:] == [15, 16, 17, 18, 19, 20]
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)
@@ -220,10 +221,10 @@ def test_018_applies_on_a_database_that_already_has_019(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    earlier = migrate(conn, _migrations_without(tmp_path, "develop-at-019", 18))
+    earlier = migrate(conn, _migrations_without(tmp_path, "develop-at-019", 18, 20))
     assert earlier[-2:] == [17, 19] and 18 not in earlier
     before = set(_schema(conn))
-    assert migrate(conn) == [18]
+    assert migrate(conn) == [18, 20]  # 020 rebuilds 018's table (third review of #63)
     after = set(_schema(conn))
     assert before <= after
     assert {row[1] for row in after - before} == {
