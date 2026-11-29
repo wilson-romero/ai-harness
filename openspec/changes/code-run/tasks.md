@@ -1,6 +1,6 @@
 # Tasks
 
-Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run` completo en la conversación y la costura del bucle (`run_step`) sin conectar a `loop_flow`. Las decisiones están en `design.md` (D1–D14 y «Decisiones del dueño tomadas por defecto»). Reemplaza el plan del 2026-11-27 (bloques de código de la respuesta). Cada test nuevo se vio fallar antes de escribir su código.
+Estado: **implementado** en `feature/code-run` (2026-11-29): `/run` completo en la conversación y, tras mergear `agent-by-default`, la orden como tercer tipo de paso del agente (6.2, sección 10). Las decisiones están en `design.md` (D1–D14 y «Decisiones del dueño tomadas por defecto»). Reemplaza el plan del 2026-11-27 (bloques de código de la respuesta). Cada test nuevo se vio fallar antes de escribir su código.
 
 ## 1. Antes de escribir código
 
@@ -50,8 +50,7 @@ Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run`
 - [x] 6.1 `harness/workspace/run_step.py`: `RUN_ENTRY`, `RunBudget`, `StepContext`, `run_step` y `run_flow.refuse_run`.
   - Oráculo: `tests/unit/test_workspace_run_step.py` (entrada válida y fuera de `TOOLS`, misma caja con su origen, salida redactada al proveedor, send off retiene, sin aprobación no corre, modo plan sin caja, límite del bucle, argumentos que no son lista).
   - Control negativo: mutantes M9, M11 y M15.
-- [ ] 6.2 Conectar en `loop_flow` cuando `agent-by-default` esté en `develop`: `RUN_ENTRY` en la vista del bucle, un paso `workspace.run` de un turno aprobado despachado a `run_step` con el `StepContext` de la conversación, y el presupuesto por bucle.
-  - Se ve hecho: un test de conversación donde el bucle propone `python check.py`, la caja se aprueba y el siguiente turno del Mock recibe la salida; y con `send off`, no la recibe. **Corte siguiente.**
+- [x] 6.2 Conectada (D11, revisada): `workspace.run` en la vista del agente (`WorkspaceServer(runs=True)`), nunca en plan mode; `plan.mixed_plan` con un paso de orden por plan; `PlanSetting.run_writes` despacha un plan de orden a `run_step.run_plan` (la caja de `/run`, filas enlazadas con `plan_id`/`plan_step`); `write_flow.RunGuard` por bucle (5 órdenes, rechazos por efecto); `loop.results_block` devuelve la línea y la salida como datos, sin rutas absolutas. Tests: `tests/unit/test_workspace_run_loop.py` (escritos con el cableado: sin él no hay herramienta `run` que probar). Demo extendida.
 
 ## 7. Verificación
 
@@ -88,7 +87,7 @@ Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run`
 
 ## 8. Demo del corte
 
-- [x] 8.1 `uv run python scripts/demo_code_run.py` (Mock, carpeta y datos temporales, órdenes sintéticas sin red): `/run` de un check que falla (exit 1) → `/plan` edita `calc.py` tras su caja → `/run` otra vez (exit 0) → los NO (rechazo, tubería, `--cwd ..`, `/ru`, respuesta del modelo que dice `/run`, terminal no interactivo) → plazo de 2 s con un hijo que se termina → la costura del bucle con send off → la auditoría sin argumentos ni salida.
+- [x] 8.1 `uv run python scripts/demo_code_run.py` (Mock, carpeta y datos temporales, órdenes sintéticas sin red): `/run` de un check que falla (exit 1) → un mensaje normal lee `calc.py`, lo edita tras su caja, corre el check tras la caja de la orden (exit 0) y recibe la salida → una orden rechazada y repetida para el bucle sin caja → `/plan` no ejecuta → los NO (rechazo, tubería, `--cwd ..`, `/ru`, respuesta del modelo que dice `/run`, terminal no interactivo) → plazo de 2 s con un hijo que se termina → la costura del bucle con send off → la auditoría sin argumentos ni salida.
   - Estado: **PASS** en macOS arm64 (2026-11-29); la última línea es `demo: PASS`. Wilson la reproduce con el SHA del PR. Windows: **NOT RUN**.
 
 ## 9. Revisión independiente de #63 (`496db91`)
@@ -118,3 +117,31 @@ Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run`
   | M21 | el mismo valor en cada caja | `test_workspace_run_review.py::test_an_approval_code_of_one_box_never_approves_another` | KILLED |
 
 - [ ] 9.3 Tras mergear #62 en `develop`: alinear la caja de ejecución con su nuevo orden (fichero y qué primero, contenido exacto, luego detalles).
+
+## 10. La orden en el bucle del agente (6.2, tras `agent-by-default`)
+
+- [x] 10.1 `git merge origin/develop` (`ad49434`, `agent-by-default`): conflictos en el runbook (las dos secciones) y en la matriz (la línea de límites de SEC-16 de `develop`); la migración sigue siendo 018.
+- [x] 10.2 Tabla de conducta del bucle:
+
+  | | lectura | cambio de fichero | orden |
+  |---|---|---|---|
+  | mensaje normal | por regla (`auto_read`, argumentos acotados), sin caja | su diff en una caja, uno a uno | su caja de `/run`, una por plan |
+  | `/agent` | igual (`--box` pide caja también para las lecturas) | igual | igual |
+  | `/plan` | por regla, sin caja | no se ofrece: `tool_not_allowed` | no se ofrece: `tool_not_allowed` |
+
+- [x] 10.3 Mutantes M22–M29 sobre una copia de `HEAD` (`scratchpad/mutants/mutate.py`):
+
+  | # | Mutación | Test que falla | Resultado |
+  |---|---|---|---|
+  | M22 | la orden del bucle corre sin su caja concedida | `test_workspace_run_loop.py::test_a_rejected_run_goes_back_and_the_same_run_again_stops_without_a_box` y 2 más | KILLED (3) |
+  | M23 | la vista sin escrituras (plan mode) con `run` (`server.WorkspaceServer`) | `test_workspace_run_loop.py::test_the_view_without_writes_never_has_run_even_when_asked` | KILLED |
+  | M24 | sin límite de órdenes por bucle | `test_workspace_run_loop.py::test_a_loop_runs_at_most_five_commands` | KILLED |
+  | M25 | con send off la caja dice que la salida se envía | `test_workspace_run_loop.py::test_with_send_off_the_person_sees_the_output_and_nothing_of_it_is_sent` (la retención en `run_step` es M9) | KILLED |
+  | M26 | una orden rechazada en otra forma se pide otra vez | `test_workspace_run_loop.py::test_the_same_command_in_other_words_is_still_the_rejected_one` | KILLED |
+  | M27 | el mismo paso rechazado llega a la ejecución | `test_workspace_run_loop.py::test_a_rejected_run_goes_back_and_the_same_run_again_stops_without_a_box` | KILLED |
+  | M28 | dos órdenes en un plan | `test_workspace_run_loop.py::test_a_plan_mixing_kinds_or_two_commands_is_refused` | KILLED |
+  | M29 | la salida vuelve con rutas absolutas | `test_workspace_run_loop.py::test_a_plain_message_reads_edits_runs_and_answers_with_the_output` | KILLED |
+
+  - Recibo (2026-11-29): `mutants: ALL KILLED` sobre `a54c5ad`, las 29 (M9, M11 y M15 con sus objetivos movidos: la marca de retenido en `_step`, el rechazo de plan mode solo en `run_command`, el tope en `write_flow.RunGuard`).
+  - Lo que una mutación sola no ve, por diseño en capas: dar `runs=True` a plan mode en la conversación sobrevive (la sesión y el servidor no dan `run` sin escrituras), y dar el escritor a plan mode también (su vista no tiene `run`: el plan da `tool_not_allowed` antes). M23 rompe la capa del servidor, la última.
+- [ ] 10.4 Tras mergear #62: la caja de la orden con la disposición nueva (contenido primero) y los estilos de `/output` (9.3).

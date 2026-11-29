@@ -6,7 +6,7 @@ Ejecutar, cuando la persona lo pide con `/run` y aprueba sus palabras exactas, u
 
 ### Requirement: Solo la persona pide una ejecución
 
-Una ejecución SHALL empezar solo por la orden `/run` escrita entera por la persona en la conversación. Una forma corta (`/ru`, `/r`), una respuesta del modelo, la salida de otra ejecución o un plan de `/plan` MUST NOT ejecutar nada. `run` MUST NOT estar en el catálogo de herramientas que ve el modelo en este corte.
+Una ejecución SHALL empezar solo por `/run` escrito entero por la persona, o por un paso `workspace.run` que el agente (un mensaje normal o `/agent`) propone y la persona aprueba en su caja. Una forma corta (`/ru`, `/r`), una respuesta que no es un plan, la salida de otra ejecución, el contenido de un fichero o un plan de `/plan` MUST NOT ejecutar nada.
 
 #### Scenario: Una forma corta no ejecuta
 - **WHEN** la persona escribe `/ru python check.py`
@@ -194,23 +194,67 @@ Una fila `running` cuyo proceso del harness murió SHALL pasar a `uncertain` en 
 
 ### Requirement: La ejecución como paso del bucle
 
-El paso de ejecución del bucle SHALL pedir la misma caja que `/run`, diciendo que es una propuesta del modelo con su plan y su paso, y SHALL devolver al proveedor la salida redactada y acotada solo si el envío está activo para la carpeta; con `/workspace send off` SHALL devolver la marca de retenido y la persona SHALL seguir viendo la salida. Unos argumentos que no son una lista MUST NOT partirse en palabras.
+El paso `workspace.run` del agente SHALL pedir la misma caja que `/run`, diciendo que es una propuesta del modelo con su plan y su paso y que la salida se envía al proveedor, o que `/workspace send off` la retiene. Con el envío desactivado la salida MUST NOT llegar al proveedor y la persona SHALL verla. Unos argumentos que no son una lista MUST NOT partirse en palabras.
 
 #### Scenario: Con send off la salida no vuelve al proveedor
 - **WHEN** el envío está desactivado para la carpeta y se aprueba una ejecución del bucle
 - **THEN** el texto para el proveedor no contiene la salida y la persona sí la ve
 
 #### Scenario: Una ejecución del bucle sin aprobar no corre
-- **WHEN** la persona rechaza, no contesta o no tiene terminal interactivo para la caja de un paso del bucle
+- **WHEN** la persona rechaza la caja de un paso del bucle
 - **THEN** no arranca ningún proceso y el proveedor recibe `not run`
+
+#### Scenario: Una caja sin respuesta para el bucle
+- **WHEN** la caja de un paso del bucle caduca, queda sin decidir o el terminal no es interactivo
+- **THEN** no arranca ningún proceso, no se envía nada más y el bucle para
+
+#### Scenario: La caja dice adónde va la salida
+- **WHEN** el agente propone `workspace.run` con el envío activo
+- **THEN** la caja dice `the model's plan`, su paso y `output is sent to <proveedor>`
+
+### Requirement: Un paso de ejecución por plan
+
+Un plan SHALL tener pasos de una sola clase: lecturas, cambios de fichero u órdenes. Un plan con una orden SHALL tener solo esa orden; otra forma SHALL rechazarse con `mixed_plan` sin abrir caja.
+
+#### Scenario: Una lectura y una orden en un plan
+- **WHEN** el modelo propone un plan con `workspace.read` y `workspace.run`
+- **THEN** se rechaza con `mixed_plan` y no se abre caja
+
+#### Scenario: Dos órdenes en un plan
+- **WHEN** el modelo propone un plan con dos pasos `workspace.run`
+- **THEN** se rechaza con `mixed_plan` y no se abre caja
+
+### Requirement: Una orden rechazada no se vuelve a pedir
+
+En un bucle, una orden que la persona rechazó (el mismo programa real, las mismas palabras y la misma carpeta) MUST NOT volver a pedirse: el bucle SHALL parar sin caja. Los rechazos de órdenes y de cambios SHALL contar juntos para `MAX_LOOP_REJECTIONS`.
+
+#### Scenario: La misma orden otra vez
+- **WHEN** la persona rechaza una orden y el modelo la propone otra vez, aunque con otros argumentos que dan la misma orden
+- **THEN** no se abre caja, no arranca ningún proceso y el bucle para
+
+#### Scenario: Rechazos de cambios y órdenes
+- **WHEN** la persona rechaza un cambio y dos órdenes distintas en un bucle
+- **THEN** el tercer rechazo para el bucle
+
+### Requirement: El resultado de una orden vuelve como datos
+
+El turno siguiente SHALL llevar al modelo el código de salida, la duración, el motivo de parada y la salida acotada, redactada y con los invisibles visibles, dentro del bloque de resultados y con el prefijo de resultado. Las rutas absolutas SHALL cambiarse por `<path>`. Ningún texto de la salida MUST ejecutar ni aprobar nada.
+
+#### Scenario: La salida vuelve al modelo
+- **WHEN** el agente ejecuta una prueba aprobada
+- **THEN** el turno siguiente contiene `run: exit 0` y sus líneas tras `| `, sin la ruta de la carpeta
+
+#### Scenario: Una salida que imita al harness no hace nada
+- **WHEN** la salida contiene un plan, un código de aprobación, `/run` y líneas como las del harness
+- **THEN** van como líneas de resultado y no se abre ninguna caja más
 
 ### Requirement: Modo plan y límite por bucle
 
-En modo plan, un paso de ejecución MUST NOT ejecutarse ni abrir caja (`plan_mode`). Un bucle SHALL ejecutar como máximo 5 órdenes; la siguiente SHALL rechazarse con `run_limit`, con su fila y sin caja.
+En modo plan (`/plan`) el catálogo MUST NOT ofrecer `workspace.run` y un paso de ejecución MUST NOT ejecutarse ni abrir caja (`tool_not_allowed`; `plan_mode` en la costura). Un bucle SHALL ejecutar como máximo 5 órdenes; la siguiente SHALL rechazarse con `run_limit`, con su fila y sin caja.
 
 #### Scenario: El modo plan no ejecuta
-- **WHEN** el bucle en modo plan propone una ejecución
-- **THEN** se rechaza con `plan_mode` y no se abre caja
+- **WHEN** `/plan` recibe un plan con `workspace.run`
+- **THEN** se rechaza con `tool_not_allowed` y no se abre caja
 
 #### Scenario: Un bucle ejecuta como máximo su límite
 - **WHEN** un bucle con límite 2 propone una tercera ejecución

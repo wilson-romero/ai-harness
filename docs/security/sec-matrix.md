@@ -772,7 +772,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 
 ## SEC-17 · Ejecución de órdenes en la carpeta de trabajo
 
-**Propiedad:** el harness solo ejecuta un programa en la carpeta de trabajo cuando la persona lo pide con `/run` (o, cuando se conecte, el bucle lo propone) y aprueba en su caja las palabras exactas, el programa resuelto, la carpeta, los nombres del entorno y los límites, con el aviso de que no hay sandbox; sin shell, con el entorno por lista blanca, stdin cerrado, un plazo que termina su grupo de procesos, una orden a la vez y la salida acotada y redactada como texto ajeno, que `/run` no envía a nadie; ni el modelo ni una salida disparan o aprueban una ejecución, y las filas no guardan palabras, rutas ni salida.
+**Propiedad:** el harness solo ejecuta un programa en la carpeta de trabajo cuando la persona lo pide con `/run` o el agente lo propone (un mensaje normal o `/agent`, nunca `/plan`), y la persona aprueba en su caja las palabras exactas, el programa resuelto, la carpeta, los nombres del entorno y los límites, con el aviso de que no hay sandbox; sin shell, con el entorno por lista blanca, stdin cerrado, un plazo que termina su grupo de procesos, una orden a la vez y la salida acotada y redactada como texto ajeno, que `/run` no envía a nadie; ni el modelo ni una salida disparan o aprueban una ejecución, y las filas no guardan palabras, rutas ni salida.
 **Estado:** parcial
 **Requisitos:**
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Solo la persona pide una ejecución
@@ -790,6 +790,9 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Una ejecución interrumpida queda incierta
 - `openspec/changes/code-run/specs/code-execution/spec.md` · La ejecución como paso del bucle
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Modo plan y límite por bucle
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Un paso de ejecución por plan
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Una orden rechazada no se vuelve a pedir
+- `openspec/changes/code-run/specs/code-execution/spec.md` · El resultado de una orden vuelve como datos
 **Tests:**
 - `tests/unit/test_workspace_run.py::test_argv_outside_its_shape_is_refused`
 - `tests/unit/test_workspace_run.py::test_shell_characters_inside_a_word_are_plain_text`
@@ -848,8 +851,22 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_run_review.py::test_an_outside_path_after_an_equals_or_an_at_is_noticed`
 - `tests/unit/test_workspace_run_review.py::test_the_box_says_the_home_files_are_readable`
 - `tests/unit/test_workspace_run_review.py::test_the_header_holds_no_path_so_any_path_length_fits`
+- `tests/unit/test_workspace_run_loop.py::test_a_plain_message_reads_edits_runs_and_answers_with_the_output`
+- `tests/unit/test_workspace_run_loop.py::test_the_box_is_the_run_box_and_says_the_output_goes_to_the_provider`
+- `tests/unit/test_workspace_run_loop.py::test_plan_mode_offers_no_run_and_refuses_one`
+- `tests/unit/test_workspace_run_loop.py::test_a_rejected_run_goes_back_and_the_same_run_again_stops_without_a_box`
+- `tests/unit/test_workspace_run_loop.py::test_the_same_command_in_other_words_is_still_the_rejected_one`
+- `tests/unit/test_workspace_run_loop.py::test_rejections_of_writes_and_runs_count_together`
+- `tests/unit/test_workspace_run_loop.py::test_a_non_interactive_terminal_shows_the_box_runs_nothing_and_stops`
+- `tests/unit/test_workspace_run_loop.py::test_a_box_not_answered_runs_nothing_and_stops_the_loop`
+- `tests/unit/test_workspace_run_loop.py::test_a_loop_runs_at_most_five_commands`
+- `tests/unit/test_workspace_run_loop.py::test_a_plan_mixing_kinds_or_two_commands_is_refused`
+- `tests/unit/test_workspace_run_loop.py::test_with_send_off_the_person_sees_the_output_and_nothing_of_it_is_sent`
+- `tests/unit/test_workspace_run_loop.py::test_output_that_forges_a_plan_a_code_or_harness_lines_causes_nothing`
+- `tests/unit/test_workspace_run_loop.py::test_a_file_that_asks_for_a_run_cannot_run_one_without_its_box`
+- `tests/unit/test_workspace_run_loop.py::test_the_view_without_writes_never_has_run_even_when_asked`
 - `tests/security/test_workspace_run_structure.py::test_the_work_folder_and_the_conversation_have_one_way_to_a_process`
 - `tests/security/test_workspace_run_structure.py::test_the_command_is_started_exactly_once_with_a_list`
-**Control negativo:** la tabla de mutaciones de `openspec/changes/code-run/tasks.md` 7.1 y 9.2 (21 mutaciones, todas muertas sobre `2e0a65a`: sin aprobación, `sh -c`, operadores aceptados, shells por nombre, solo el líder, stdin abierto, todo el entorno, PATH relativo, send off, carpeta sin confinar, modo plan, dos a la vez, programa sin comprobar, redacción por líneas, límite por bucle, un segundo sitio de proceso, `shutil.which`, la carpeta actual primero, una clave cortada sin enmascarar, la identidad sin `ctime` y el mismo valor en cada caja); `tests/security/test_workspace_run_structure.py::test_the_oracle_flags_every_form`.
+**Control negativo:** la tabla de mutaciones de `openspec/changes/code-run/tasks.md` 7.1, 9.2 y 10.3 (29 mutaciones; M22–M29 del agente: caja obligatoria en el bucle, plan mode sin `run`, límite por bucle, send off, una orden rechazada que no se vuelve a pedir por las dos vías, una orden por plan y la salida sin rutas absolutas; las 21 primeras, todas muertas sobre `2e0a65a`: sin aprobación, `sh -c`, operadores aceptados, shells por nombre, solo el líder, stdin abierto, todo el entorno, PATH relativo, send off, carpeta sin confinar, modo plan, dos a la vez, programa sin comprobar, redacción por líneas, límite por bucle, un segundo sitio de proceso, `shutil.which`, la carpeta actual primero, una clave cortada sin enmascarar, la identidad sin `ctime` y el mismo valor en cada caja); `tests/security/test_workspace_run_structure.py::test_the_oracle_flags_every_form`.
 **Windows:** NOT RUN (`feature/code-run`, 2026-11-29). El fin del grupo por Job Object, stderr por tubería con `create_windows_process`, la búsqueda a mano con el `PATHEXT` fijado (simulada en macOS), la identidad del programa (allí `st_ctime` es la creación), el rechazo de `.bat`/`.cmd`, `os.access(X_OK)`, la salida con CRLF y la pantalla completa de `/run` no se han ejecutado allí; los tests con enlaces simbólicos se omiten donde la cuenta no puede crearlos. El código no tiene ramas por plataforma.
-**Límites:** **no hay sandbox**: la orden aprobada puede leer, cambiar y borrar ficheros, leer las credenciales de HOME (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig`, el llavero), usar la red y lanzar procesos, y `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo pudo escribir. Solo se liga el fichero del programa: lo que lee al correr (`t.py`) no (línea `files:`). Un proceso que llama a `setsid` o se demoniza sale del grupo y sobrevive; si el harness muere, en POSIX el grupo queda huérfano (la fila pasa a `uncertain`). El rechazo de shells y elevaciones por nombre es una comodidad, no un control; el aviso `paths:` es aproximado. No hay «permitir siempre» y el bucle aún no usa la costura (`run_step`). Deuda conocida 20.
+**Límites:** **no hay sandbox**: la orden aprobada puede leer, cambiar y borrar ficheros, leer las credenciales de HOME (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig`, el llavero), usar la red y lanzar procesos, y `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo pudo escribir. Solo se liga el fichero del programa: lo que lee al correr (`t.py`) no (línea `files:`). Un proceso que llama a `setsid` o se demoniza sale del grupo y sobrevive; si el harness muere, en POSIX el grupo queda huérfano (la fila pasa a `uncertain`). El rechazo de shells y elevaciones por nombre es una comodidad, no un control; el aviso `paths:` es aproximado. No hay «permitir siempre». El agente puede proponer órdenes: el texto que lee puede convencerlo de proponer una dañina, y la caja es la única barrera; su salida vuelve al proveedor mientras `/workspace send` esté activo. Deuda conocida 20.

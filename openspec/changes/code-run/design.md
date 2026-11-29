@@ -129,12 +129,27 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 - **Alternativas rechazadas:** reglas por prefijo o por programa (`pytest *`: cualquier argumento, `--rootdir=/`); reglas en un fichero de la carpeta (el modelo las escribiría).
 - **Impacto:** ninguno en las specs de este corte; deuda 20.
 
-### D11 · La costura del bucle, sin conectar
+### D11 · La ejecución como tercer tipo de paso del agente (tarea 6.2)
 
-- **Qué:** `harness/workspace/run_step.py` define `RUN_ENTRY` (un `ToolEntry` `write`, nunca `auto_read`: `argv` como `lines` de 1–32 palabras de hasta 256 caracteres, `cwd` con el patrón de ruta, `timeout_s` 1–600), `RunBudget` (5 por bucle), `StepContext` y `run_step`, que llama al mismo `run_flow.run_command` con `source="model"`, la etiqueta «the model's plan X, step N (a proposal: you decide)» y adónde irá la salida, y devuelve el texto para el proveedor: la salida redactada y acotada con `/workspace send on`, `session.SEND_OFF` con `off`. El modo plan responde `plan_mode` sin caja; superar el presupuesto, `run_limit` con su fila. `RUN_ENTRY` **no** está en `TOOLS` y `loop_flow` no lo usa.
-- **Por qué:** `agent-by-default` (en curso) cambia `loop_flow`, el catálogo y la caja: conectar ahora chocaría con esa rama. La costura deja probada la conducta que importa (misma caja, modo plan, límite, send off) para que conectar sea poner `RUN_ENTRY` en la vista del bucle y despachar `workspace.run` a `run_step` (tarea 6.2).
-- **Alternativas rechazadas:** conectar en `loop_flow` ahora (conflicto seguro); esperar a `agent-by-default` (deja el MVP sin ejecutar).
-- **Impacto:** spec «La ejecución como paso del bucle»; mutantes M9, M11 y M15.
+- **Qué (conectada tras mergear `agent-by-default`, `ad49434`):** el agente (un mensaje normal o `/agent`) conoce tres tipos de paso: lectura (por regla, sin caja), cambio de fichero (su diff en una caja) y **orden** (sus palabras en la caja de `/run`).
+  - **Catálogo.** `workspace.run` (`server.RUN_ENTRY`, `operation: write`, nunca `auto_read`: `argv` como `lines` de 1–32 palabras de hasta 256 caracteres, `cwd` con el patrón de ruta, `timeout` 1–600) está **solo** en la vista del agente (`WorkspaceServer(runs=True)`, `with_workspace(runs=...)`), con una línea corta y una regla corta (`plan_prompt.RUN_RULE`) por economía de prompt. `TOOLS` no lo tiene; plan mode (`/plan`) tampoco: su plan da `tool_not_allowed`.
+  - **Despacho.** La política lo deniega como cualquier escritura (`write_requires_approval`), así que ni la pasarela ni `execute_plan` pueden ejecutarlo. `approve_and_run` lo entrega al escritor del agente (`PlanSetting.run_writes`), que manda un plan de orden a `run_step.run_plan`: su fila de `plan_runs`, la misma `run_flow.run_command` que `/run` (misma caja, mismas filas, `source = model`), y un `PlanReport` con la forma del de las escrituras.
+  - **Tres capas para plan mode**, como el escritor: la vista sin `run` (en la conversación, la sesión y el servidor: `WorkspaceServer(writes=False)` nunca lo tiene), sin escritor (`writes_not_offered`) y `run_command` con `plan_mode` (`plan_mode`, su fila, sin caja).
+  - **Límites del bucle.** `write_flow.RunGuard`, uno por bucle: como mucho `MAX_RUNS_PER_LOOP = 5` órdenes (`run_limit`, con su fila, sin caja: vuelve al modelo como dato), y las órdenes que la persona rechazó, conocidas por lo que ejecutarían (programa real, palabras, carpeta). Repetir el mismo paso para el bucle antes de la caja; otra forma de la misma orden se para tras resolverla (`already_rejected`, fila `not_asked`). Los rechazos cuentan con los de los cambios para `MAX_LOOP_REJECTIONS`. Una caja sin respuesta (caducada, sin decidir, Ctrl+C, terminal no interactivo) para el bucle. Las órdenes no cuentan para `MAX_LOOP_WRITES`.
+  - **El resultado.** Vuelve en el turno siguiente (`loop.results_block`): la línea del harness (código de salida, duración, motivo de parada, el grupo terminado) y la salida acotada, redactada y con los invisibles visibles, como líneas de resultado `| ` del bloque de datos, con 4 KiB como cualquier paso. Las rutas absolutas se cambian por `<path>` en las dos (`no_absolute_paths`, como `write_state`); eso también borra una palabra como `/run`.
+  - **La caja** dice «the model's plan X, step 1 (a proposal: you decide); output is sent to <proveedor> as data in the next turn of this loop», o «is shown here only: /workspace send off holds it back from <proveedor>». Con `send off` y un proveedor de fuera, el bucle para antes de componer el turno (B2-12, igual que ante una lectura de la carpeta): no sale nada. `run_step` da además `session.SEND_OFF` como resultado, por si el turno se compusiera.
+  - **Auditoría.** `tool_calls.plan_id` y `plan_step` enlazan la orden con el plan y el paso del bucle.
+- **Mezcla de tipos (decisión por defecto):** un plan tiene pasos de **una sola clase** (`mixed_plan`), y un plan con una orden tiene **solo esa orden**. Por qué:
+  - el modelo debe ver la salida de una orden antes de proponer la siguiente: una prueba que falla hace inútil la siguiente;
+  - una caja por turno mantiene el tope de 5 con sentido;
+  - un cambio y una orden en el mismo turno harían que la persona aprobara la orden sin ver si el cambio se escribió.
+  Se lee primero, se cambia en un turno y se ejecuta en otro.
+- **Alternativas rechazadas:**
+  - varias órdenes por plan (la segunda se aprobaría sin ver la primera);
+  - cambios y órdenes en un plan;
+  - contar las órdenes en `MAX_LOOP_WRITES` (son de otra clase, con su propio tope);
+  - mandar la marca de retenido con `send off` a un proveedor de fuera en vez de parar (la regla B2-12 de la carpeta para el bucle).
+- **Impacto:** spec «La ejecución como paso del bucle», «Un paso de ejecución por plan», «Una orden rechazada no se vuelve a pedir», «El resultado de una orden vuelve como datos» y «Modo plan y límite por bucle»; mutantes M9, M11, M15 y M22–M29. **Pendiente:** PR #62 cambia la caja y los estilos; al mergearla, la caja de la orden sigue su disposición (`run_flow.header_lines` y `content_rows` son las únicas piezas).
 
 ### D12 · Auditoría: qué en claro y qué con HMAC
 
@@ -167,7 +182,7 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 7. Plazo 120 s por defecto, 600 s máximo; grupo de procesos terminado al vencer, con Ctrl+C y tras salir; lo que sale del grupo no se sigue y se dice.
 8. Salida: 2 KiB + 6 KiB y 120 líneas (30 de cabeza) por flujo, 400 caracteres por línea, con marca.
 9. Aprobación por ejecución, con un valor aleatorio por caja; sin «permitir siempre» (diseño en D10).
-10. `/run` muestra la salida y no la envía; el bucle la enviará según `/workspace send`.
+10. `/run` muestra la salida y no la envía; el agente la envía según `/workspace send` (con `send off` y un proveedor de fuera, el bucle para).
 11. Auditoría: programa en claro si es un nombre simple; argv y carpeta con HMAC; la salida nunca.
 12. Migración 018; fila SEC-17.
 13. Una ejecución a la vez por proceso; otra se rechaza con `workspace_busy`.
@@ -175,6 +190,12 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 15. Máximo 5 ejecuciones por bucle.
 16. La cabecera de la caja sin rutas; las rutas enteras en las filas; la cabecera de toda caja de la pantalla completa, como mucho media caja y desplazable.
 17. Avisos `files:` (palabras que nombran ficheros de la carpeta) y `paths:` (aproximado), sin rechazar nada.
+18. `workspace.run` solo en la vista del agente (mensaje normal y `/agent`), nunca en plan mode; argumentos `argv`, `cwd` y `timeout`.
+19. Un plan con una orden tiene solo esa orden; nunca cambios y órdenes en el mismo turno.
+20. Una orden rechazada se conoce por su programa real, sus palabras y su carpeta; repetirla para el bucle sin caja; sus rechazos cuentan con los de los cambios.
+21. `run_limit` vuelve al modelo como dato (no para el bucle); una caja sin respuesta sí lo para.
+22. La salida que vuelve al modelo lleva las rutas absolutas como `<path>`.
+23. Las órdenes no cuentan para el tope de 10 cambios por mensaje.
 
 ## Risks / Trade-offs
 

@@ -264,7 +264,7 @@ Decisión del dueño del 2026-11-29: como Claude Code, Codex y OpenCode, **escri
 
 | Situación | Mensaje normal | `/plan PREGUNTA` | `/agent PREGUNTA` |
 |---|---|---|---|
-| Con carpeta (o lectura MCP) y el proveedor permitido (sin variable: todos) | el agente: lee por regla, propone cambios, cada uno con su caja, y responde | modo plan: lee y responde con lo que haría; no se escribe nada | igual que el mensaje; `--box` pide caja también para las lecturas |
+| Con carpeta (o lectura MCP) y el proveedor permitido (sin variable: todos) | el agente: lee por regla, propone cambios y órdenes (code-run), cada uno con su caja, y responde | modo plan: lee y responde con lo que haría; no se escribe ni se ejecuta nada | igual que el mensaje; `--box` pide caja también para las lecturas |
 | Sin ninguna herramienta (sin carpeta ni lista MCP, o tras `/workspace off`) | la conversación de siempre: una pregunta | se rechaza: no hay herramienta; no se envía nada | se rechaza; no se envía nada |
 | `HARNESS_LOOP_PROVIDERS=none`, en blanco, o una lista sin el proveedor | la conversación de siempre; la cabecera lo dice | la pregunta única de code-mode: lee y lo muestra solo aquí, sin escribir | se rechaza; no se envía nada |
 | La lista MCP no se puede leer | la conversación de siempre, con un aviso | se rechaza con el motivo | se rechaza con el motivo |
@@ -322,7 +322,24 @@ Qué mirar:
 
 `HOME` pasa: la orden puede leer `~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig` y el llavero de macOS. Lo que necesitan las herramientas habituales con la lista blanca del entorno: `uv` y `npm` usan `HOME` y `PATH`; `pytest`, solo `PATH`. Un `.venv` activado no se hereda (`VIRTUAL_ENV` no pasa): usa `uv run pytest` o `.venv/bin/python -m pytest`. Un `uv sync` o `npm install` detrás de un proxy falla: los proxies no pasan.
 
-La demo completa, con los casos negativos y el plazo, es `uv run python scripts/demo_code_run.py` y termina en `demo: PASS`.
+El agente también propone órdenes (un mensaje normal o `/agent`; nunca `/plan`):
+
+```sh
+#   /workspace <la ruta>
+#   arregla la suma y corre las pruebas      (lee, propone el cambio con su caja, propone la orden con su caja)
+```
+
+Qué mirar:
+- la primera vuelta dice `… and 1 run tool (each command asks you in its own box)`;
+- la caja de la orden es la de `/run`, con `source:   the model's plan <id>, step 1 (a proposal: you decide); output is sent to <proveedor> as data in the next turn of this loop`;
+- aprobada, la vuelta siguiente lleva `--- paso 1 de 1 (r): workspace.run …: run: exit N in X s; …` y la salida tras `| `, con las rutas absolutas como `<path>`;
+- rechazada (`n` y `reject`), el modelo recibe `not run: the person rejected it in its box`; si vuelve a proponer la misma orden: `the model proposed again a command you rejected in this loop …, and the loop stops`, sin caja;
+- un plan con una lectura y una orden, o con dos órdenes: `plan refused: mixed_plan`;
+- la sexta orden de un mensaje: `refused: run_limit: this loop already ran 5 commands`, sin caja;
+- `/plan` con una orden: `tool_not_allowed`, sin caja;
+- la auditoría enlaza la orden con su plan: `SELECT r.source, r.approval, c.plan_id IS NOT NULL, c.plan_step FROM workspace_runs r JOIN tool_calls c USING (call_id)`.
+
+La demo completa, con los casos negativos, el plazo y el agente, es `uv run python scripts/demo_code_run.py` y termina en `demo: PASS`.
 
 ## Windows
 

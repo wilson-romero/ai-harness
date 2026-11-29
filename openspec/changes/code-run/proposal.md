@@ -27,14 +27,13 @@ Medido en macOS arm64 el 2026-11-29 con `scratchpad/measure/m.py` (fuera del rep
 - **Límites:** plazo por defecto de 120 s (máximo 600 s); al vencer, con Ctrl+C y también tras una salida limpia se termina **su grupo de procesos** (grupo en POSIX, Job Object en Windows, con las utilidades del SDK de MCP que ya usa el supervisor). stdin cerrado. Una orden a la vez en todo el proceso. Salida acotada por flujo (2 KiB de cabeza + 6 KiB de cola, 120 líneas, 400 caracteres por línea) con una marca de lo que no se muestra.
 - **Salida como texto ajeno:** se redacta (también una clave privada partida en varias líneas), los invisibles y bidi se muestran como `<U+XXXX>`, y nunca se interpreta. Con `/run` se muestra y **no se envía a nadie**. Se informan el código de salida y la duración.
 - **Auditoría** en una migración nueva, `018_workspace_runs.sql` (`develop` llega a 016 y PR #62 toma 017): el nombre del programa en claro, argv y carpeta como HMAC con clave local, tamaños, código de salida, duración, motivo de la parada. La salida nunca se guarda. Una ejecución que deja `running` un proceso muerto pasa a `uncertain` y no se repite.
-- **Costura para el bucle del agente** (`harness/workspace/run_step.py`): el tercer tipo de paso (lectura / escritura / **ejecución**) con su `ToolEntry`, el mismo `run_flow`, el modo plan que no ejecuta, un máximo de 5 ejecuciones por bucle y la salida devuelta al proveedor solo con `/workspace send on`. **No se conecta a `loop_flow` en este corte** (D11).
+- **La orden como paso del agente** (`harness/workspace/run_step.py`, conectada tras `agent-by-default`): el tercer tipo de paso (lectura / escritura / **ejecución**), `workspace.run` solo en la vista del agente, la misma caja y filas que `/run`, plan mode que no ejecuta, una orden por plan, un máximo de 5 por bucle, una orden rechazada que no se vuelve a pedir, y la salida devuelta al proveedor como datos solo con `/workspace send on` (D11).
 - **Fila nueva de la matriz: SEC-17, «Ejecución de órdenes en la carpeta de trabajo»**, con `scripts/check_sec_matrix.py` y `docs/security/sec-states.json`.
 
 ## Qué NO entra en el alcance
 
 - **No hay sandbox.** La orden aprobada puede leer, cambiar y borrar ficheros de la persona, usar la red y lanzar procesos. Un proceso que se sale de su grupo (`setsid` dentro de un script, un demonio) sobrevive al fin del árbol. La red **no** se bloquea. No se limita memoria ni CPU. La caja lo dice.
 - **No hay «permitir siempre»** ni reglas guardadas; el diseño seguro queda escrito para el corte siguiente (D10).
-- **No se conecta al bucle del agente** en este corte: `agent-by-default` está cambiando `loop_flow`, el catálogo y la caja. Queda la costura con sus tests (D11).
 - No hay órdenes interactivas, entrada por stdin, terminal (pty), ventanas ni servidores de larga vida que se quieran dejar corriendo: el árbol se termina siempre.
 - No hay ejecución desde la CLI (`main.py`), un Skill, `/plan` ni `ask`.
 - No se prueba con la página real de Copilot ni con Edge.
