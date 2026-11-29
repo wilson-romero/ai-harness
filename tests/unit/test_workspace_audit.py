@@ -36,7 +36,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-014", 14))
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
@@ -46,7 +46,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     kept = call("home")
     with pytest.raises(sqlite3.IntegrityError):
         call("home_unknown")
-    assert migrate(conn) == [14]
+    assert migrate(conn) == [14, 15]  # 015 (workspace-undo) comes after
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home")]
     for code in ("home_unknown", "system_folder", "too_large_to_check"):
@@ -123,8 +123,8 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14), [11, 13, 14]),
-                                               ((11, 14), [11, 14])])
+@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15), [11, 13, 14, 15]),
+                                               ((11, 14, 15), [11, 14, 15])])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with

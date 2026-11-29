@@ -101,6 +101,29 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
     ]
 
 
+def ask(asker: Asker, header: list[str], rows: list[str], approval_hash: str,
+        asked: datetime, *, button_question: str = WRITE_BUTTON_QUESTION
+        ) -> tuple[str, str | None]:
+    """Show one box and decide it: (`granted`, `rejected`, `expired` or `undecided`, and the
+    means of a decision). Only a grant answered before `asked + ttl_s`, on an interactive
+    terminal and with no Ctrl+C while the box was open, is `granted`. The writes and `/undo`
+    (workspace-undo D2) decide through here, so there is one guard to keep."""
+    shown = asker.show(header, rows)
+    if asker.terminal.is_interactive():
+        verdict = decide(asker.terminal, shown, approval_hash,
+                         confirm_rejection=asker.confirm_rejection,
+                         button_question=button_question)
+    else:
+        asker.terminal.show(shown)  # seen, never approved: no code can be typed here
+        verdict = Verdict("undecided")
+    if asker.interrupted():
+        verdict = Verdict("undecided")  # whatever was typed after the Ctrl+C grants nothing
+    state = verdict.decision
+    if state == "granted" and asker.clock() > asked + timedelta(seconds=asker.ttl_s):
+        state = "expired"  # answered after the approval expired: it grants nothing
+    return state, (verdict.means if state != "undecided" else None)
+
+
 def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
                data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
                source: str, asker: Asker) -> WriteOutcome:
@@ -146,33 +169,20 @@ def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, con
              "new_bytes": len(change.new_raw), "diff_bytes": change.diff_bytes}
     header = header_lines(change, where=str(root.path), folder=folder, source=source,
                           approval_hash=approval_hash, expires=expires)
-    shown = asker.show(header, list(change.diff))
-    if asker.terminal.is_interactive():
-        verdict = decide(asker.terminal, shown, approval_hash,
-                         confirm_rejection=asker.confirm_rejection,
-                         button_question=WRITE_BUTTON_QUESTION)
-    else:
-        asker.terminal.show(shown)  # seen, never approved: no code can be typed here
-        verdict = Verdict("undecided")
-    if asker.interrupted():
-        verdict = Verdict("undecided")  # whatever was typed after the Ctrl+C grants nothing
-    state = verdict.decision
-    if state == "granted" and asker.clock() > asked + timedelta(seconds=asker.ttl_s):
-        state = "expired"  # answered after the approval expired: it grants nothing
+    state, means = ask(asker, header, list(change.diff), approval_hash, asked)
     if state != "granted":
         # The box was shown and the harness refused nothing: the code is `ok`, and what the
         # person decided is the `approval` column.
         call_id = record_write(conn, key, call, kind=kind, code=OK, state="not_approved",
-                               approval=state,
-                               means=verdict.means if state != "undecided" else None,
-                               approval_hash=approval_hash, duration_ms=took(), **sizes)
+                               approval=state, means=means, approval_hash=approval_hash,
+                               duration_ms=took(), **sizes)
         return WriteOutcome("not_approved", state, "nothing was written", call_id)
     call_id = new_call_id()
     lock = call_lock(data_dir, call_id)
     lock.acquire()
     try:
         record_write(conn, key, call, kind=kind, code="uncertain", state="applying",
-                     approval="granted", means=verdict.means, approval_hash=approval_hash,
+                     approval="granted", means=means, approval_hash=approval_hash,
                      duration_ms=took(), call_id=call_id, **sizes)
         try:
             applied = apply_change(root, change,

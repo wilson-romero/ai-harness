@@ -98,12 +98,27 @@ WRITE_CODES = (
 )
 WRITE_RESULT_CODES = tuple(dict.fromkeys((*CODES, *WRITE_CODES)))
 
+# What only `/undo` can end with (workspace-undo D5). Kept apart again: an undo's code goes to
+# `workspace_undos` (015), whose CHECK lists exactly UNDO_RESULT_CODES
+# (tests/unit/test_workspace_undo_audit.py); an undo can also end with any write code.
+UNDO_CODES = (
+    "no_workspace",
+    "nothing_to_undo",
+    "last_write_uncertain",
+    "created_file",
+    "pre_image_missing",
+    "pre_image_invalid",
+    "other_folder",
+    "changed_since_apply",
+)
+UNDO_RESULT_CODES = tuple(dict.fromkeys((*WRITE_RESULT_CODES, *UNDO_CODES)))
+
 
 class WorkspaceRefused(HarnessError):
     """A controlled refusal. `detail` is written by the harness and never holds file text."""
 
     def __init__(self, code: str, detail: str = "") -> None:
-        assert code in WRITE_RESULT_CODES and code not in (OK, "uncertain"), code
+        assert code in UNDO_RESULT_CODES and code not in (OK, "uncertain"), code
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail
