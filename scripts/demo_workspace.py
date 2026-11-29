@@ -177,9 +177,11 @@ def demo_b2(base: Path, built) -> None:
     data = base / "data-b2"
     folder = str(built.root)
 
-    def converse(lines, responses, *, synthetic=True, approvals=(), launch=None):
+    def converse(lines, responses, *, synthetic=True, approvals=(), launch=None, off=False):
         """`launch`: the folder `chat` stands started in (B2-10); without it the demo types
-        `/workspace <folder>` first, as B2 did."""
+        `/workspace <folder>` first, as B2 did. `off`: the agent off (agent-by-default), so
+        that `/plan` is the one question of code-mode slice 2, its results shown only here;
+        with no variable the agent runs for every provider."""
         conn = open_database(data)
         try:
             provider = Recording(responses, synthetic)
@@ -187,7 +189,7 @@ def demo_b2(base: Path, built) -> None:
             terminal = ScriptedTerminal([*first, *lines], list(approvals))
             conversation, _, _ = make_conversation(
                 conn, data, terminal, provider, columns=10_000,
-                environ={"HARNESS_LOOP_PROVIDERS": "mock"},
+                environ={"HARNESS_LOOP_PROVIDERS": "none"} if off else {},
                 mcp_config=lambda: LoadedConfig(None), launch_folder=launch)
             asyncio.run(conversation.run())
         finally:
@@ -210,14 +212,15 @@ def demo_b2(base: Path, built) -> None:
 
     step("(B2-a) /workspace: set and shown; the repository and the data dir refused")
     text, _ = converse(["/workspace", f"/workspace {ROOT}", f"/workspace {data}", "/status"], {})
-    check("the model may read files here and /agent sends what it reads" in text
+    check("type what you want: the model may read files here and what it reads goes" in text
           and "/workspace refused: harness_repo"
           in text and "/workspace refused: data_dir" in text,
           "the folder was not set, or a protected folder was accepted")
     check(text.count(f"workspace: {Path(folder).resolve()}") >= 2, "the folder is not shown")
 
     step("(B2-b) /plan reads two files by rule, shown only here")
-    text, provider = converse([f"/plan {QUESTION}"], {QUESTION: plan_reply(app, util)})
+    text, provider = converse([f"/plan {QUESTION}"], {QUESTION: plan_reply(app, util)},
+                              off=True)
     check("running plan:" in text and "Plan approval requested" not in text,
           "the reads did not run by rule")
     check("def greet(name: str) -> str:" in text and "def add(a: int, b: int)" in text,
@@ -255,7 +258,8 @@ def demo_b2(base: Path, built) -> None:
                          "refused: link"))
     for title, plan_step, said in refusals:
         step(f"(B2) {title} in a /plan")
-        text, _ = converse([f"/plan {QUESTION}"], {QUESTION: plan_reply(plan_step)})
+        text, _ = converse([f"/plan {QUESTION}"], {QUESTION: plan_reply(plan_step)},
+                           off=True)
         check(said in text and "secret" not in text.replace("../outside/secret.txt", ""),
               f"{title} was not refused with {said}")
 
@@ -285,8 +289,8 @@ def demo_b2(base: Path, built) -> None:
     step("(B2-g) chat started inside the folder: it is the work folder, said at start")
     launched = "the folder chat started in"
     text, provider = converse(["/workspace", f"/plan {QUESTION}"],
-                              {QUESTION: plan_reply(app)}, launch=Path(folder))
-    check(f"workspace: {Path(folder).resolve()} ({launched}); the model may read files here"
+                              {QUESTION: plan_reply(app)}, launch=Path(folder), off=True)
+    check(f"workspace: {Path(folder).resolve()} ({launched}); the agent is off for mock"
           in text and f"(from {launched})" in text, "the launch folder was not taken or said")
     check("def greet(name: str) -> str:" in text and len(provider.prompts) == 1,
           "the launch folder was not read by rule, or more was sent")
@@ -301,14 +305,14 @@ def demo_b2(base: Path, built) -> None:
     check("it stays off for this run" in text and text.count(f"({launched})") == 1,
           "the launch folder came back after /workspace off")
 
-    step("(B2-h) the launch line says plainly that /agent sends what it reads")
-    text, provider = converse([f"/agent {QUESTION}"], {_turn(1): plan_reply(app),
-                                                       _turn(2): FINAL},
+    step("(B2-h) the launch line says plainly what a message sends and that changes ask")
+    text, provider = converse([QUESTION], {_turn(1): plan_reply(app), _turn(2): FINAL},
                               synthetic=False, launch=Path(folder))
-    check(f"({launched}); the model may read files here and /agent sends what it reads to mock "
-          "without asking; /plan can propose workspace.write and workspace.edit, each file in "
-          "its own box for your approval; /workspace send off stops sending; /workspace off "
-          "removes it" in text
+    check(f"({launched}); type what you want: the model may read files here and what it reads "
+          "goes to mock without asking; changes always ask: a message can propose to create "
+          "or edit files, each one shown as its exact diff in its own box, and nothing is "
+          "written unless you approve it; /plan only plans; /workspace send off stops sending; "
+          "/workspace off removes it" in text
           and len(provider.prompts) == 2, "the launch line did not say it, or nothing went")
 
     step("(B2-f) what is stored: no path and no file text")
@@ -343,7 +347,7 @@ def prepare(target: Path) -> int:
         QUESTION: plan_reply(app, util), _turn(1): plan_reply(_step("l", "list")),
         _turn(2): plan_reply(app), _turn(3): FINAL}, ensure_ascii=False), encoding="utf-8")
     env = {"HARNESS_DATA_DIR": target / "data", "HARNESS_PROVIDER": "mock",
-           "HARNESS_MOCK_RESPONSES": responses, "HARNESS_LOOP_PROVIDERS": "mock"}
+           "HARNESS_MOCK_RESPONSES": responses}
     settings = " ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
     print(f"{settings} uv run python main.py chat")
     print(f"then type: /workspace {shlex.quote(str(built.root))}")
@@ -351,8 +355,8 @@ def prepare(target: Path) -> int:
     print(f"cd {shlex.quote(str(built.root))} && {settings} uv run --project "
           f"{shlex.quote(str(ROOT))} python {shlex.quote(str(ROOT / 'main.py'))} chat")
     print("and type:  /workspace")
+    print(f"           dime {QUESTION}")
     print(f"           /plan {QUESTION}")
-    print(f"           /agent dime {QUESTION}")
     return 0
 
 
