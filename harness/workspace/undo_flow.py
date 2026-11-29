@@ -1,5 +1,6 @@
-"""`/undo`: the last write `/plan` applied in this session, back to its pre-image, one level
-(workspace-undo D1-D8).
+"""`/undo`: the last write the agent applied in this session, back to its pre-image, one level
+(workspace-undo D1-D8). Since agent-by-default the writes come from the agent (a plain message
+or `/agent`), not from `/plan`; a write of any plan of the session counts (D6 there).
 
 `run_undo` is the whole of one `/undo`: pick the write (`last_write`), refuse what cannot be
 undone, load and check its pre-image (`undo.load`), check the folder again, build the change
@@ -145,7 +146,8 @@ def recover_undos(conn: sqlite3.Connection, data_dir: Path) -> int:
 
 
 def last_write(conn: sqlite3.Connection, session_id: str) -> Target | None:
-    """The newest write of a plan of this session that may have changed a file."""
+    """The newest write of a plan of this session that may have changed a file: a plan of
+    the agent's loop is a plan of the session like any other (agent-by-default D6)."""
     row = conn.execute(
         "SELECT w.call_id, w.kind, w.state, w.path_hmac, w.old_bytes, w.new_bytes "
         "FROM workspace_writes w "
@@ -264,7 +266,7 @@ def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_i
         return refuse("no_workspace", "no work folder is set; /workspace PATH sets one")
     target = last_write(conn, session_id)
     if target is None:
-        return refuse("nothing_to_undo", "no write of /plan was applied in this session")
+        return refuse("nothing_to_undo", "no write of the agent was applied in this session")
     if target.state != "applied":
         return refuse("last_write_uncertain", "the last write of this session is uncertain: "
                       "its file may or may not have changed; check it by hand", target)

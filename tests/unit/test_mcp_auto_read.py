@@ -52,11 +52,17 @@ def mcp(tmp_path, hang_guard) -> McpList:  # noqa: F811
     return McpList(tmp_path / "mcp", tools=AUTO)
 
 
+# agent-by-default D2: with the agent on, `/plan` is plan mode (a loop); these tests are
+# the one question of code-mode slice 2, so the agent is off.
+AGENT_OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
+
+
 def _run(conn, data_dir, mcp, provider, lines, approvals=(), **options):
     terminal = ScriptedTerminal(list(lines), list(approvals))
+    environ = {**AGENT_OFF, **options.pop("environ", {})}
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
                                            mcp_config=options.pop("mcp_config", mcp.load),
-                                           **options)
+                                           environ=environ, **options)
     asyncio.run(conversation.run())
     return terminal
 
@@ -327,7 +333,7 @@ def test_a_command_changed_while_the_box_is_open_refuses_the_plan(conn, data_dir
     terminal = Editing([PLAN_LINE], [CODE])
     conversation, _, _ = make_conversation(conn, data_dir, terminal,
                                            scripted_mock(plan_reply(ALPHA)),
-                                           mcp_config=mcp.load)
+                                           mcp_config=mcp.load, environ=AGENT_OFF)
     asyncio.run(conversation.run())
     assert mcp.starts() == 0
     assert _plans(conn) == [("failed", "consumed", "code", "persona-local", "list_changed", 1)]
@@ -476,7 +482,8 @@ async def test_the_full_screen_runs_a_plan_by_rule_without_the_box(tmp_path, mcp
 
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
-    tui = Tui(data_dir, scripted_mock(plan_reply(ALPHA, BETA)), mcp_config=mcp.load)
+    tui = Tui(data_dir, scripted_mock(plan_reply(ALPHA, BETA)), mcp_config=mcp.load,
+              environ=AGENT_OFF)
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.send(pilot, PLAN_LINE)
         await tui.until(pilot, lambda: any("completed: 2 of 2" in t

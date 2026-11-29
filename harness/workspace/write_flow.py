@@ -8,7 +8,9 @@ lock, so that a process that dies mid-write leaves a row the next write marks `u
 
 `run_write_plan` runs the steps of a plan of writes in order, one box each, and stops at the
 first one that is not applied. It is what `PlanSetting.run_writes` points to in the
-conversation; it never runs inside `/agent` (`plan_flow.approve_and_run` refuses first).
+conversation, for the agent only (a plain message or `/agent`, agent-by-default D3): what
+became of each change goes back to the model in the loop's next turn. A Ctrl+C at a box ends
+the plan as `interrupted`, which stops the loop.
 """
 
 from __future__ import annotations
@@ -262,9 +264,17 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
     total = len(plan.steps)
     view.say(f"plan: {plan_id}: {total} file change(s); each one is shown as its exact diff "
              "and asked on its own, in order; the first one not written stops the plan")
+    cut: list[bool] = []
+
+    def interrupted() -> bool:  # agent-by-default D5: a Ctrl+C at a box stops the loop too
+        hit = withdraw_pending_interrupt()
+        if hit:
+            cut.append(True)
+        return hit
+
     asker = Asker(terminal=terminal, show=view.approval, say=view.say, ttl_s=setting.ttl_s,
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
-                  interrupted=withdraw_pending_interrupt)
+                  interrupted=interrupted)
     results: list[StepResult] = []
     stopped: WriteOutcome | None = None
     stopped_at: int | None = None
@@ -302,10 +312,13 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
     status = "completed" if stopped is None else "failed"
     error = None if stopped is None else (stopped.code if stopped.status == "not_approved"
                                           else "tool_error")
+    if cut:
+        status, error = "interrupted", "interrupted"
     _plan_finished(conn, plan_id, setting.clock(), status, stopped_at, error)
     written = sum(r.status == "completed" for r in results)
-    view.say(f"plan: {plan_id}: {written} of {total} file change(s) written; nothing was sent "
-             "to the provider")
+    sent = ("nothing was sent to the provider" if setting.loop_to is None or cut else
+            f"what became of each change goes back to {setting.loop_to} in the next turn")
+    view.say(f"plan: {plan_id}: {written} of {total} file change(s) written; {sent}")
     return PlanOutcome("ran", PlanReport(plan_id, status, tuple(results), stopped_at, error,
                                          stopped.detail if stopped is not None else ""))
 
