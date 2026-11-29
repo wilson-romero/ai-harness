@@ -9,8 +9,9 @@ Same code on every platform. The synthetic work folder is built in a temporary d
 outside them is read or written. Part 1 runs `main.py workspace write|edit` as a subprocess,
 which has no terminal: the box is shown and nothing is written. Part 2 drives the plain
 conversation in this process with the scripted Mock and the scripted terminal the tests use:
-`/plan` reads a file, then edits it after the typed code; a rejection, an unread file, a path
-outside and `/agent` write nothing. Every refusal case must say NO. The second form runs
+a plain message reads a file, then another edits it after the typed code (agent-by-default: a
+message is the agent); a rejection, an unread file, a path outside and `/plan` (plan mode)
+write nothing. Every refusal case must say NO. The second form runs
 nothing: it builds the synthetic folder and a Mock script in DIR (outside the repository) and
 prints the commands to try it by hand.
 """
@@ -146,8 +147,7 @@ def demo_plan(base: Path, built, builder) -> None:
             terminal = ScriptedTerminal([f"/workspace {folder}", *lines], list(approvals))
             conversation, _, _ = make_conversation(
                 conn, data, terminal, provider, columns=10_000,
-                environ={"HARNESS_LOOP_PROVIDERS": "mock"},
-                mcp_config=lambda: LoadedConfig(None))
+                environ={}, mcp_config=lambda: LoadedConfig(None))
             asyncio.run(conversation.run())
         finally:
             conn.close()
@@ -166,32 +166,32 @@ def demo_plan(base: Path, built, builder) -> None:
     note = _step("w", "write", path="docs/nota.md", lines=["# Nota", "- sintetica"])
     original = app.read_bytes()
 
-    step("(2-NO) /plan edit of a file not read in this session")
-    text, _ = converse([f"/plan {ASK_EDIT}"], {ASK_EDIT: plan_reply(edit)}, [CODE])
+    step("(2-NO) a message edits a file not read in this session")
+    text, _ = converse([ASK_EDIT], {ASK_EDIT: plan_reply(edit)}, [CODE])
     check("not_read" in text and "Edit approval requested" not in text
           and app.read_bytes() == original, "an unread file was edited")
 
-    step("(2-NO) /plan rejected box: nothing written")
-    text, _ = converse([f"/plan {ASK_WRITE}"], {ASK_WRITE: plan_reply(note)}, ["n", "reject"])
+    step("(2-NO) a message's rejected box: nothing written")
+    text, _ = converse([ASK_WRITE], {ASK_WRITE: plan_reply(note)}, ["n", "reject"])
     check("Write approval requested" in text and not (built.root / "docs" / "nota.md").exists(),
           "a rejected write was written")
 
-    step("(2-NO) /agent: the model asks for an edit, nothing is written")
-    text, provider = converse([f"/agent {ASK_AGENT}"], {
+    step("(2-NO) /plan is plan mode: the model asks for an edit, nothing is written")
+    text, provider = converse([f"/plan {ASK_AGENT}"], {
         "vuelta 1 de": plan_reply(read), "vuelta 2 de": plan_reply(edit),
         "vuelta 3 de": "Respuesta final sintetica."}, [CODE, CODE])
     check(app.read_bytes() == original and "Edit approval requested" not in text
-          and "workspace.edit(" not in provider.prompts[0], "/agent could write")
+          and "workspace.edit(" not in provider.prompts[0], "/plan could write")
 
-    step("(2) /plan reads src/app.py, then edits it after its box with the exact diff")
-    text, _ = converse([f"/plan {ASK_READ}", f"/plan {ASK_EDIT}"],
+    step("(2) a message reads src/app.py, another edits it after its box with the exact diff")
+    text, _ = converse([ASK_READ, ASK_EDIT],
                        {ASK_READ: plan_reply(read), ASK_EDIT: plan_reply(edit)}, [CODE])
     check("Edit approval requested" in text and f"-{OLD}" in text and f"+{NEW}" in text
           and "no sandbox" in text, "the box did not show the exact diff")
     check(app.read_bytes() == original.replace(b"hello", b"hola"), "the edit was not applied")
 
-    step("(2) /plan creates docs/nota.md after its box")
-    text, _ = converse([f"/plan {ASK_WRITE}"], {ASK_WRITE: plan_reply(note)}, [CODE])
+    step("(2) a message creates docs/nota.md after its box")
+    text, _ = converse([ASK_WRITE], {ASK_WRITE: plan_reply(note)}, [CODE])
     check((built.root / "docs" / "nota.md").read_bytes() == b"# Nota\n- sintetica\n",
           "the new file is not what the box showed")
 
@@ -235,9 +235,9 @@ def prepare(target: Path) -> int:
     print(" ".join(f"{name}={shlex.quote(str(value))}" for name, value in env.items())
           + " uv run python main.py chat")
     print(f"then type: /workspace {shlex.quote(str(built.root))}")
-    print(f"           /plan {ASK_READ}")
-    print(f"           /plan {ASK_EDIT}      (type the code of the box)")
-    print(f"           /plan {ASK_WRITE}")
+    print(f"           {ASK_READ}")
+    print(f"           {ASK_EDIT}      (type the code of the box)")
+    print(f"           {ASK_WRITE}")
     return 0
 
 

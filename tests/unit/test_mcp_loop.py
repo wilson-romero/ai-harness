@@ -89,10 +89,34 @@ def _report(plan, *texts: str, status: str = "completed") -> PlanReport:
 # -- the settings --------------------------------------------------------------------------------
 
 
-def test_the_settings_default_to_five_turns_and_no_provider():
+def test_the_settings_default_to_five_turns_and_every_provider():
+    """agent-by-default D1 (owner decision of 2026-11-29): real use needs no variable. Before
+    it, unset meant no provider (code-mode A3)."""
     settings = loop_settings({})
-    assert (settings.max_turns, settings.providers) == (5, frozenset())
-    assert not settings.allows("mock")
+    assert (settings.max_turns, settings.providers) == (5, None)
+    assert settings.allows("mock") and settings.allows("copilot")
+
+
+@pytest.mark.parametrize("value", ["", "  ", " , ", "\t"])
+def test_a_variable_set_but_blank_allows_no_provider(value):
+    """Independent review of #60, BAJA-3: only an unset variable means every provider; one
+    written and left blank never opens more than `none`."""
+    settings = loop_settings({"HARNESS_LOOP_PROVIDERS": value})
+    assert settings.providers == frozenset()
+    assert not settings.allows("mock") and not settings.allows("copilot")
+
+
+@pytest.mark.parametrize("raw", ["none", " none ", "none,"])
+def test_none_turns_the_agent_off_for_every_provider(raw):
+    settings = loop_settings({"HARNESS_LOOP_PROVIDERS": raw})
+    assert settings.providers == frozenset()
+    assert not settings.allows("mock") and not settings.allows("copilot")
+    assert not settings.allows("none")
+
+
+def test_none_beside_a_name_is_only_a_name():
+    settings = loop_settings({"HARNESS_LOOP_PROVIDERS": "none,mock"})
+    assert settings.allows("mock") and not settings.allows("copilot")
 
 
 @pytest.mark.parametrize("raw, turns", [("1", 1), ("10", 10), (" 3 ", 3), ("07", 7)])

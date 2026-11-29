@@ -1,7 +1,8 @@
-"""`/undo`: the last write `/plan` applied in this session, back to its pre-image, one level
-(workspace-undo D1-D8).
+"""`/undo`: the last write the agent applied in this session, back to its pre-image, one level
+(workspace-undo D1-D8). Since agent-by-default the writes come from the agent (a plain message
+or `/agent`), not from `/plan`; a write of any plan of the session counts (D6 there).
 
-`run_undo` is the whole of one `/undo`: pick the write (`last_write`), refuse what cannot be
+`run_undo` is the whole of one `/undo`: pick the write (`pick`: the newest that is not a creation), refuse what cannot be
 undone, load and check its pre-image (`undo.load`), check the folder again, build the change
 back (`undo.prepare_undo`), show its exact diff in the box of the writes
 (`write_flow.ask`), and only on a grant answered before the expiry apply it through the
@@ -144,16 +145,38 @@ def recover_undos(conn: sqlite3.Connection, data_dir: Path) -> int:
 # -- what is undone (D1, D4) ---------------------------------------------------------------------
 
 
-def last_write(conn: sqlite3.Connection, session_id: str) -> Target | None:
-    """The newest write of a plan of this session that may have changed a file."""
-    row = conn.execute(
+def writes(conn: sqlite3.Connection, session_id: str) -> list[Target]:
+    """The writes of the plans of this session that may have changed a file, newest first: a
+    plan of the agent's loop is a plan of the session like any other (agent-by-default D6)."""
+    rows = conn.execute(
         "SELECT w.call_id, w.kind, w.state, w.path_hmac, w.old_bytes, w.new_bytes "
         "FROM workspace_writes w "
         "JOIN tool_calls c ON c.call_id = w.call_id "
         "JOIN plan_runs p ON p.plan_id = c.plan_id "
         "WHERE p.session_id = ? AND w.state IN ('applied', 'uncertain', 'applying') "
-        "ORDER BY w.rowid DESC LIMIT 1", (str(session_id),)).fetchone()
-    return Target(*row) if row is not None else None
+        "ORDER BY w.rowid DESC", (str(session_id),)).fetchall()
+    return [Target(*row) for row in rows]
+
+
+def last_write(conn: sqlite3.Connection, session_id: str) -> Target | None:
+    """The newest write of this session that may have changed a file."""
+    found = writes(conn, session_id)
+    return found[0] if found else None
+
+
+def pick(conn: sqlite3.Connection, session_id: str) -> tuple[Target | None, list[Target]]:
+    """agent-by-default D6 (independent review of #60, MEDIA-2; owner decision taken by
+    default, 2026-11-29): what `/undo` undoes. A creation is never undone (the owner's rule:
+    /undo never deletes), so it is passed over and named: the target is the newest write that
+    is not an applied creation. An uncertain write is never passed over: it is the target, and
+    it is refused. Returns (the target or None, the creations passed over, newest first)."""
+    skipped: list[Target] = []
+    for target in writes(conn, session_id):
+        if target.kind == "create" and target.state == "applied":
+            skipped.append(target)
+            continue
+        return target, skipped
+    return None, skipped
 
 
 def undo_state(conn: sqlite3.Connection, call_id: str) -> str | None:
@@ -262,9 +285,19 @@ def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_i
         return refuse("workspace_busy", "/undo cannot run while a plan or a loop is in course")
     if folder is None:
         return refuse("no_workspace", "no work folder is set; /workspace PATH sets one")
-    target = last_write(conn, session_id)
+    target, skipped = pick(conn, session_id)
+    for created in skipped:
+        where = undo.created_path(data_dir, created.call_id, key=key,
+                                  row_path_hmac=created.path_hmac)
+        asker.say(f"created by the agent, not removed: "
+                  f"{terminal_safe(where) if where else f'(write {created.call_id[:8]})'}; "
+                  "delete it by hand if unwanted")
+    if target is None and skipped:
+        return refuse("created_file", "the writes of this session only created files; /undo "
+                      "never deletes files: delete them yourself if you do not want them",
+                      skipped[0])
     if target is None:
-        return refuse("nothing_to_undo", "no write of /plan was applied in this session")
+        return refuse("nothing_to_undo", "no write of the agent was applied in this session")
     if target.state != "applied":
         return refuse("last_write_uncertain", "the last write of this session is uncertain: "
                       "its file may or may not have changed; check it by hand", target)
@@ -275,9 +308,6 @@ def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_i
     if holding is not None:
         return refuse("nothing_to_undo", "the undo of the last write of this session is "
                       "uncertain; check the file", target)
-    if target.kind == "create":
-        return refuse("created_file", "the last write created this file; /undo never deletes "
-                      "files: delete it yourself if you do not want it", target)
     pre: undo.PreImage | None = None
     try:
         pre = undo.load(data_dir, target.call_id, key=key, row_path_hmac=target.path_hmac,

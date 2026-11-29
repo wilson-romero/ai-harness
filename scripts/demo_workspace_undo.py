@@ -1,4 +1,4 @@
-"""Demo of workspace-undo (slice B4): `/undo` puts back the last file `/plan` wrote in this
+"""Demo of workspace-undo (slice B4): `/undo` puts back the last file the agent wrote in this
 session, after its own box with the exact diff; one level, no redo, no delete.
 
 Usage: uv run python scripts/demo_workspace_undo.py
@@ -6,7 +6,7 @@ Usage: uv run python scripts/demo_workspace_undo.py
 Same code on every platform. The synthetic work folder is built in a temporary directory from
 `tests/fixtures/workspace/` (no real project content), with its own data directory; nothing
 outside them is read or written. It drives the plain conversation in this process with the
-scripted Mock and the scripted terminal the tests use: `/plan` reads and edits a file after its
+scripted Mock and the scripted terminal the tests use: a plain message reads and edits a file after its
 box, `/undo` shows the diff back and, once approved, the file has its first SHA-256 again.
 Every refusal case must say NO: nothing to undo, a short form, the model asking to undo, a
 rejected box, a second `/undo`, a file changed after the write, and a created file.
@@ -96,14 +96,14 @@ def demo() -> list[str]:
         step("(1) one session: nothing to undo, an edit, refusals, the undo and a second one")
         text = converse([
             "/undo",  # NO: nothing written yet in this session
-            f"/plan {ASK_READ}", f"/plan {ASK_EDIT}",  # the edit, after its box
+            ASK_READ, ASK_EDIT,  # the edit, after its box
             "/u",  # NO: /undo is typed in full only
-            f"/plan {ASK_UNDO}",  # NO: the model cannot ask for an undo
+            ASK_UNDO,  # NO: the model cannot ask for an undo
             "/undo",  # NO: its box is rejected
             "/undo",  # YES: approved, the file is back
             "/undo",  # NO: one level
         ], [CODE, "n", "reject", CODE])
-        check("refused: undo: nothing_to_undo: no write of /plan" in text,
+        check("refused: undo: nothing_to_undo: no write of the agent" in text,
               "an empty session had something to undo")
         check("tool_not_allowed" in text, "the model could name workspace.undo")
         check(text.count("Undo approval requested") == 2, "/u or the model opened an undo box")
@@ -116,14 +116,14 @@ def demo() -> list[str]:
 
         step("(2-NO) a file changed after the harness wrote it is left alone")
         changed = original.replace(b"hello", b"hola") + b"# otro programa\n"
-        text = converse([f"/plan {ASK_READ}", f"/plan {ASK_EDIT}",
+        text = converse([ASK_READ, ASK_EDIT,
                          Action(lambda _t: app.write_bytes(changed)), "/undo"], [CODE])
         check("refused: undo: changed_since_apply" in text and app.read_bytes() == changed,
               "a file changed after the write was undone")
         app.write_bytes(original)
 
         step("(2-NO) a created file is never deleted")
-        text = converse([f"/plan {ASK_WRITE}", "/undo"], [CODE])
+        text = converse([ASK_WRITE, "/undo"], [CODE])
         nota = built.root / "docs" / "nota.md"
         check("refused: undo: created_file" in text and nota.read_bytes() ==
               b"# Nota\n- sintetica\n", "a created file was deleted or emptied")

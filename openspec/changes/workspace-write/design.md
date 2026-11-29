@@ -89,6 +89,8 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B3 de `w
 
 ### D6. El plan: escrituras solo del servidor interno, nunca por regla, nunca en `/agent`
 
+> **Sustituida en parte (2026-11-29, decisión del dueño; change `agent-by-default`, D1 a D3):** «`/agent` no escribe» y «solo `/plan` escribe» ya no valen: escribe el agente (un mensaje normal o `/agent`), con la misma caja por fichero, y `/plan` es el modo plan, que no escribe. «Un plan que mezcla lecturas y escrituras se rechaza (`mixed_plan`)» deja de ser decisión del dueño; `agent-by-default` D3 la vuelve a decidir y la mantiene. Lo demás de esta decisión sigue igual.
+
 - **Qué.**
   - **Tipo `lines`** en `harness/mcp/config.py`: lista de cadenas con `max_items` y `max_length`. La lista MCP local lo rechaza al cargar (`lines` es del harness); `free_argument` lo cuenta como texto libre.
   - **`decide_before_start` no cambia**: sigue denegando toda escritura. El lector del plan acepta un paso denegado con `write_requires_approval` solo si el servidor es interno y declara que sus escrituras van por diff (`InternalServer.writes_by_diff`). Un paso de escritura de un servidor MCP sigue siendo `write_not_allowed`.
