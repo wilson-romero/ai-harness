@@ -76,6 +76,22 @@ Deshacer, cuando la persona lo pide con `/undo` y aprueba el diff exacto, la úl
 - **WHEN** tras la edición la persona escribe `/workspace off` y después `/undo`
 - **THEN** se rechaza con `no_workspace`
 
+### Requirement: La verdad tras publicar y en una carrera
+
+Una vez empezada la publicación, cualquier error SHALL terminar como `uncertain` y nunca decir «nothing was written»; un `/undo` aprobado que pierde la carrera con otro de la misma escritura SHALL quedar `already_undone`, con la aprobación `granted` y la escritura en su fila; un `/undo` con un plan en curso SHALL rechazarse con `workspace_busy` y su fila.
+
+#### Scenario: La base de datos no puede cerrar las filas tras restaurar
+- **WHEN** el fichero se restauró y la fila no se puede cerrar
+- **THEN** la línea dice `uncertain` y no «nothing was written»
+
+#### Scenario: Dos deshacer de la misma escritura
+- **WHEN** otro `/undo` de la misma escritura se aplica mientras la caja está abierta y la persona aprueba
+- **THEN** se rechaza con `already_undone`, el fichero no se escribe otra vez y la fila dice `granted`
+
+#### Scenario: Una línea que vuelve con un tabulador
+- **WHEN** la línea que el `edit` quitó tenía un tabulador
+- **THEN** se escribe con el tabulador y la caja lo muestra como `<U+0009>`
+
 ### Requirement: Mismo confinamiento que las escrituras
 
 La ruta de un deshacer SHALL pasar otra vez las reglas de la escritura (forma, nombres prohibidos, componente oculto, ficheros que Python ejecuta solo) y el camino real de las lecturas (sin enlaces, un solo enlace duro, dentro de la raíz), y SHALL publicarse con la escritura atómica de `workspace-write`, que comprueba la identidad de la carpeta y del fichero justo antes de publicar.

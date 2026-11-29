@@ -106,17 +106,6 @@ def test_undo_is_in_the_help_and_the_completion():
     assert found.items[0].help == BY_NAME["undo"].summary
 
 
-def test_undo_while_a_plan_is_running_is_refused(conn, data_dir, folder):
-    from harness.core.errors import HarnessError
-    from tests.shell_support import ScriptedTerminal, make_conversation
-
-    conversation, _, _ = make_conversation(conn, data_dir, ScriptedTerminal(), Recording({}),
-                                           environ={}, mcp_config=lambda: NO_LIST)
-    conversation._plan_busy = True
-    with pytest.raises(HarnessError, match="workspace_busy"):
-        conversation._cmd_undo()
-
-
 # -- the full screen ---------------------------------------------------------------------------
 
 

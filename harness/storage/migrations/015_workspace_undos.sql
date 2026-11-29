@@ -33,7 +33,7 @@ CREATE TABLE workspace_undos (
                      'list_changed', 'uncertain', 'auto_run_target', 'no_workspace',
                      'nothing_to_undo', 'last_write_uncertain', 'created_file',
                      'pre_image_missing', 'pre_image_invalid', 'other_folder',
-                     'changed_since_apply')),
+                     'changed_since_apply', 'already_undone', 'workspace_busy')),
     approval        TEXT NOT NULL CHECK (approval IN
                     ('not_asked', 'granted', 'rejected', 'expired', 'undecided')),
     means           TEXT CHECK (means IS NULL OR means IN ('code', 'button')),

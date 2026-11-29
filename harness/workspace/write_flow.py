@@ -137,7 +137,7 @@ def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn
                            source=source, asker=asker)
     except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
         kind = "create" if tool == "write" else "edit"
-        detail = f"an unexpected error ({type(exc).__name__}); nothing was written"
+        detail = f"an unexpected error ({type(exc).__name__})"  # the line adds the rest
         try:
             call_id = record_write(conn, key, call, kind=kind, code="write_failed",
                                    state="refused")
@@ -185,24 +185,42 @@ def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, con
                      approval="granted", means=means, approval_hash=approval_hash,
                      duration_ms=took(), call_id=call_id, **sizes)
         try:
-            applied = apply_change(root, change,
-                                   lambda c: undo.keep(data_dir, call_id, c, folder))
-        except WorkspaceRefused as refused:
-            finish_write(conn, call_id, code=refused.code, state="refused", duration_ms=took())
-            return WriteOutcome("refused", refused.code, refused.detail, call_id)
-        except WriteUncertain as uncertain:
-            finish_write(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
-            return WriteOutcome("uncertain", "uncertain", uncertain.detail, call_id)
-        except Exception as exc:  # noqa: BLE001 - mid-write: the file may or may not have changed
-            finish_write(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
-            return WriteOutcome("uncertain", "uncertain",
-                                f"an unexpected error ({type(exc).__name__})", call_id)
-        finish_write(conn, call_id, code=OK, state="applied", duration_ms=took())
-        reads.record(change.relative, applied.sha256, applied.device, applied.inode)
-        return WriteOutcome("applied", OK, f"{applied.size} bytes", call_id, applied.sha256)
+            return _apply(change, root, conn, call_id, data_dir, folder, reads, took)
+        except Exception as exc:  # noqa: BLE001 - review of #56, finding 1 (see `_apply`)
+            return WriteOutcome("uncertain", "uncertain", after_publishing(exc), call_id)
     finally:
         lock.release()
         forget_lock(data_dir, call_id)
+
+
+def after_publishing(exc: BaseException) -> str:
+    """What is said of an error once the publication has begun: the file may have changed,
+    so never "nothing was written" (review of #56, finding 1). Its rows may stay `applying`:
+    the next write or `/undo` marks them `uncertain` (`recover_writes`, `recover_undos`)."""
+    return (f"an error once writing had begun ({type(exc).__name__}): the file may or may not "
+            "have changed and its audit may be incomplete")
+
+
+def _apply(change: Change, root: Root, conn, call_id: str, data_dir: Path, folder: str,
+           reads: Reads, took: Callable[[], int]) -> WriteOutcome:
+    """Publish an approved change and close its rows. Any error that leaves here (the
+    database cannot close the rows, the read record fails) is turned into `uncertain` by the
+    caller: the file may already be written."""
+    try:
+        applied = apply_change(root, change, lambda c: undo.keep(data_dir, call_id, c, folder))
+    except WorkspaceRefused as refused:
+        finish_write(conn, call_id, code=refused.code, state="refused", duration_ms=took())
+        return WriteOutcome("refused", refused.code, refused.detail, call_id)
+    except WriteUncertain as uncertain:
+        finish_write(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
+        return WriteOutcome("uncertain", "uncertain", uncertain.detail, call_id)
+    except Exception as exc:  # noqa: BLE001 - mid-write: the file may or may not have changed
+        finish_write(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
+        return WriteOutcome("uncertain", "uncertain",
+                            f"an unexpected error ({type(exc).__name__})", call_id)
+    finish_write(conn, call_id, code=OK, state="applied", duration_ms=took())
+    reads.record(change.relative, applied.sha256, applied.device, applied.inode)
+    return WriteOutcome("applied", OK, f"{applied.size} bytes", call_id, applied.sha256)
 
 
 def outcome_line(where: str, outcome: WriteOutcome) -> str:

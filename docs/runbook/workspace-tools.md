@@ -211,6 +211,8 @@ Qué mirar:
 - si la última escritura creó un fichero (`/plan crea una nota`), `created_file`: `/undo` nunca borra; se borra a mano;
 - con otra carpeta de trabajo, `other_folder`; con `/workspace off`, `no_workspace`; si la copia ya no está (las 20 últimas), `pre_image_missing`;
 - un plan que pida `workspace.undo` se rechaza con `tool_not_allowed`: solo tú lo pides;
+- `/undo` mientras un plan o un bucle está en curso: `workspace_busy`, con su fila;
+- si la línea que vuelve tenía un tabulador, se escribe con él y la caja lo muestra como `<U+0009>`;
 - la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT code, approval, state FROM workspace_undos"`; ninguna columna guarda la ruta ni el texto.
 
 La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_undo.py` y termina en `demo: PASS`.

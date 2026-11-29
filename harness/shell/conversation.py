@@ -1356,9 +1356,6 @@ class Conversation:
         """`/undo`: the last write `/plan` applied in this session, back to its copy, after its
         own box with the exact diff (workspace-undo D1-D9). Typed by the person only; one
         level, no redo. Every outcome is one short line and its rows."""
-        if self._plan_busy:
-            raise UsageError("workspace_busy: /undo cannot run while a plan or a loop is in "
-                             "course")
         folder = self._workspace
 
         def recheck(root: Root) -> Root:
@@ -1373,7 +1370,8 @@ class Conversation:
             **({"clock": clock} if clock is not None else {}))
         outcome = undo_flow.run_undo(self._deps.conn, key=args_key(self._deps.data_dir),
                                      data_dir=self._deps.data_dir, session_id=self._session_id,
-                                     folder=folder, recheck=recheck, asker=asker)
+                                     folder=folder, recheck=recheck, asker=asker,
+                                     busy=self._plan_busy)
         self._say(undo_flow.outcome_line(outcome))
 
     def _refresh_panel(self) -> None:

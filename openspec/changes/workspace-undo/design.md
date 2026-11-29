@@ -45,19 +45,19 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B4 de `w
   - La cabecera la escribe el harness: `Undo approval requested`, la ruta, qué escritura se deshace (los 8 primeros caracteres de su `call_id`), la carpeta (HMAC corto), bytes y líneas, formato (antes → después), el modo que se conserva, el aviso fijo de `write_flow`, el hash y la caducidad.
   - El hash es SHA-256 de `ai-harness/workspace-undo/v1\n` más el JSON canónico de: formato `ai-harness/workspace-undo/1`, sesión, `call_id` deshecho, HMAC de la carpeta, ruta, SHA-256 actual y nuevo, longitud nueva, modo, fin de línea, BOM, salto final y SHA-256 del diff mostrado. Otro dominio que `ai-harness/workspace-change/v1`: la aprobación de una escritura nunca vale para un deshacer, ni al revés.
   - La decisión es la de las escrituras: `write_flow.ask` (extraída de `_run_change` sin cambiar su conducta) llama a `approvals.decide` con los botones o el código, trata un Ctrl+C como `undecided` y una respuesta tras `approval_ttl_s` como `expired`. Sin terminal interactiva, `undecided`.
-  - Cada línea **añadida** por el deshacer pasa la regla de las cadenas del plan (`write.check_lines`), igual que una línea nueva de `edit`, y el texto entero pasa `write.check_text`: lo mostrado es lo que se escribe, sin `<U+XXXX>` en una línea `+`. En la práctica son las líneas que el `edit` quitó, que ya la cumplían.
+  - Las líneas que vuelven son los bytes que el fichero ya tenía: se escriben tal cual, también con un tabulador, otra forma Unicode (NFD) o un carácter bidireccional, y la caja los muestra como `<U+XXXX>` (la cabecera lo dice en `shown:`). El texto entero pasa `write.check_text` (ninguna credencial vuelve). *Revisado tras la revisión independiente de #56 (hallazgo 5):* antes pasaba `write.check_lines`, la regla de las cadenas que escribe el modelo, y rechazaba con `invisible_in_content` restaurar un fichero con tabuladores; esa regla protege de texto nuevo, no de bytes que la persona ya tenía.
 - **Por qué.** El dueño pidió «la misma caja y la misma guarda» que `workspace.write`/`edit`. Un dominio propio impide reutilizar una aprobación entre las dos operaciones.
 - **Alternativas rechazadas.**
   - Copiar la lógica de la caja en `undo_flow`: dos guardas que mantener y que probar; la mutación «sin aprobación» tendría que hacerse dos veces.
   - Mostrar solo «se restaura la copia de las 12:03» sin diff: la persona no ve qué pierde.
 - **Impacto.** Requisitos «Una caja con el diff exacto de vuelta» y «Nada se escribe sin aprobar»; `write_flow.ask`, `undo_flow.undo_hash`.
 
-### D3. Un fichero creado no se borra: se rechaza con `created_file` (decisión del dueño por defecto)
+### D3. Un fichero creado no se borra: se rechaza con `created_file` (decisión del dueño, 2026-11-29)
 
 - **Qué.** Si la escritura que toca deshacer es un `write` (fichero creado), `/undo` se rechaza con `created_file`: «the last write created this file; /undo never deletes files: delete it yourself if you do not want it». No se abre caja ni se escribe nada. Ese fichero sigue siendo la última escritura de la sesión: otro `/undo` dice lo mismo.
 - **Por qué.** `workspace-write` no tiene ningún camino de borrado (su alcance: «sin borrar ni mover») y el encargo pide la opción más segura. Un borrado necesitaría su propia caja, su propia comprobación (`os.unlink` no tiene `O_EXCL`: entre la comprobación y el borrado el nombre puede cambiar de fichero) y su propia fila de SEC.
 - **Alternativas rechazadas.**
-  - Borrar el fichero creado: lo que `workspace-tools` (D12 y decisión 3) dejó escrito. Es más superficie de la que este tramo necesita; queda para el dueño.
+  - Borrar el fichero creado: lo que `workspace-tools` (D12 y decisión 3) dejó escrito. El dueño lo descartó el 2026-11-29: esta decisión **sustituye** la decisión 3 de `workspace-tools`; el mensaje dice a la persona que lo borre a mano.
   - Dejarlo vacío: deja un fichero que la persona no pidió y dice «deshecho» cuando no lo está. No aceptable.
   - Saltar a la escritura anterior: sería deshacer varios niveles a escondidas.
 - **Impacto.** Requisito «Un fichero creado no se borra»; `tasks.md` 7.1.
@@ -75,15 +75,16 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B4 de `w
 ### D5. Rechazos y orden de las comprobaciones
 
 - **Qué.** En este orden; el primero que falla da su código, se audita y no escribe nada:
+  0. un `/plan` o un `/agent` en curso: `workspace_busy` (con su fila; revisión de #56, hallazgo 6);
   1. sin carpeta de trabajo: `no_workspace`;
   2. la escritura (D1): `nothing_to_undo`, `last_write_uncertain`; ya deshecha (D4): `nothing_to_undo`; creada (D3): `created_file`;
-  3. la copia previa: falta (borrada por el tope de 20, o a mano): `pre_image_missing`; no se puede leer, no es JSON, otro formato, otro `call_id`, otro tipo, `before` nulo o que no decodifica, su SHA-256 no es `before_sha256`, o su ruta no da el `path_hmac` de la fila: `pre_image_invalid`;
+  3. la copia previa: falta (borrada por el tope de 20, o a mano): `pre_image_missing`; no se puede leer, no es JSON, otro formato, otro `call_id`, otro tipo, `before` nulo o que no decodifica, su SHA-256 no es `before_sha256`, o su ruta no da el `path_hmac` de la fila, o sus bytes viejos no miden el `old_bytes` de la fila (o el fichero actual, el `new_bytes`; hallazgo 7): `pre_image_invalid`. El tope de tamaño de la copia sale de la misma fórmula que la escribe: base64 de un fichero en el tope, más una ruta de `MAX_PATH_CHARS` caracteres a 12 bytes cada uno (`ensure_ascii`), más un margen (hallazgo 4);
   4. la carpeta: suspendida o cambiada desde que se eligió (`paths.check_root_unchanged`): `workspace_changed`; `check_root` otra vez sobre su ruta (por si sus reglas cambiaron, o la carpeta ya es una de las protegidas): su código, o `workspace_changed` si ahora resuelve a otra carpeta; el HMAC de la carpeta de la copia no es el de la carpeta actual: `other_folder`;
   5. la ruta, con las reglas de escribir (`write.writable_parts`): `hidden_target`, `denied_name`, `auto_run_target`, los de forma…; el camino real (`paths.locate`, `read_located`): `link`, `hard_link`, `outside_root`…; el fichero ya no existe: `changed_since_apply`;
   6. el contenido actual: su SHA-256 no es `after_sha256` de la copia: `changed_since_apply`; sin el bit de escritura: `read_only`; el fichero actual o la copia no cumplen las reglas de lectura (`binary`, `credential_in_file`, `mixed_newlines`…): su código;
-  7. el diff (D2): `invisible_in_content`, `credential_in_content`, `diff_too_large`, `no_change`;
+  7. el diff (D2): `credential_in_content`, `diff_too_large`, `no_change`;
   8. la caja: no aprobada (`rejected`, `expired`, `undecided`: estado `not_approved`);
-  9. al aplicar (D6): `changed_since_prepare`, `target_busy`, `write_failed`; sin confirmar: `uncertain`.
+  9. al aplicar (D6): otro `/undo` de la misma escritura ganó mientras la caja estaba abierta (el índice único de 015 rechaza la fila): `already_undone`, con la aprobación `granted` y la escritura deshecha en la fila (hallazgo 3); `changed_since_prepare`, `target_busy`, `write_failed`; sin confirmar: `uncertain`. Una vez empezada la publicación, cualquier error (también si la base de datos no puede cerrar las filas) es `uncertain`, nunca «nothing was written»; las filas `applying` las pasa a `uncertain` el siguiente `/undo` o la siguiente escritura (hallazgo 1, igual en `write_flow`).
 - **Por qué.** Lo barato y lo que no toca el disco primero; la carpeta antes que la ruta; el fichero antes de pedir nada. `changed_since_apply` es el nombre que ya usaba `workspace-tools` D12.
 - **Alternativas rechazadas.**
   - Confiar en la copia previa sin atarla a su fila: quien pueda escribir el directorio de datos podría apuntar el deshacer a otra ruta. Con el `path_hmac` (clave local) la copia tiene que decir la misma ruta que la fila. **Límite:** quien pueda escribir el directorio de datos puede leer la clave también; esto protege de una copia dañada o mezclada, no de ese atacante (fuera del modelo, como en `workspace-write`).
@@ -126,12 +127,13 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B4 de `w
 - [Otro programa cambia el fichero entre la última comprobación y la publicación] → La ventana de milisegundos de `workspace-write` D7 (deuda conocida 18). **No se arregla aquí.**
 - [La copia previa ya se borró por el tope de 20] → `pre_image_missing`, sin escribir. Con más de 20 escrituras en otras sesiones o en la CLI entre la escritura y el `/undo`, la copia ya no está. **Límite aceptado** (D9 de `workspace-write`).
 - [Un plan de tres ficheros se aprobó por error] → `/undo` deshace solo el último escrito; los otros dos se deshacen a mano. **Límite aceptado** (un nivel).
-- [Un fichero creado por error] → `created_file`: se borra a mano. **Decisión del dueño pendiente** (D3).
+- [Un fichero creado por error] → `created_file`: se borra a mano. **Decisión del dueño, 2026-11-29** (D3).
 - [Las reglas de `check_root` cambian entre versiones y la carpeta ya no se acepta] → Se rechaza con su código: lo seguro es no escribir.
 
 ## Migration Plan
 
-- **015_workspace_undos.sql**: solo crea la tabla `workspace_undos`, su índice único parcial y un índice por sesión. Nada existente cambia.
+- **015_workspace_undos.sql** (#56 se fusiona primero y conserva el 015; `workspace-search`, #55, pasa al 016): solo crea la tabla `workspace_undos`, su índice único parcial y un índice por sesión. Nada existente cambia.
+- **Dos migraciones con un número:** `migrate` ahora las rechaza sin aplicar nada (antes saltaba la segunda sin decirlo; revisión de #56, hallazgo 2).
 - **Revertir:** quitar la fila `undo` de `commands.TABLE` y `_cmd_undo`; la tabla queda vacía.
 
 ## Decisiones del dueño
@@ -140,7 +142,7 @@ Las que ya estaban tomadas: un nivel (`workspace-tools`, decisión 5), aprobado 
 
 Las que no eran derivables y se tomaron aquí con la opción más segura y fina (el dueño puede revisarlas; están también en `tasks.md` 7.1):
 
-1. **Un fichero creado no se borra:** `created_file` (D3). `workspace-tools` decisión 3 permitía borrar ese fichero; aquí no.
+1. **Un fichero creado no se borra:** `created_file` (D3), y el mensaje dice que se borre a mano. **Tomada por el dueño el 2026-11-29**; sustituye la decisión 3 de `workspace-tools`, que permitía borrar ese fichero.
 2. **Segundo `/undo`:** `nothing_to_undo`; nunca deshace la escritura anterior (D4).
 3. **Ámbito:** la sesión de la conversación (por la base de datos, también tras `/resume`); solo escrituras de `/plan`, nunca de la CLI (D1).
 4. **Una escritura `uncertain` como última:** `last_write_uncertain`, sin saltar a una anterior (D1).

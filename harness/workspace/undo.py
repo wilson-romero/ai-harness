@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import difflib
 import hashlib
 import json
 import os
@@ -30,14 +29,13 @@ from pathlib import Path
 from harness.storage.private import FILE_MODE, private_dir
 from harness.workspace.audit import path_hmac
 from harness.workspace.codes import WorkspaceRefused
-from harness.workspace.paths import Root, locate, read_located
+from harness.workspace.paths import MAX_PATH_CHARS, Root, locate, read_located
+from harness.workspace.rules import FILE_MAX_BYTES
 from harness.workspace.write import (
     Change,
     _check_diff,
     _counts,
-    _lf_lines,
     _view,
-    check_lines,
     check_text,
     render_diff,
     writable_parts,
@@ -47,8 +45,10 @@ UNDO_DIR = "workspace-undo"
 UNDO_FORMAT = "ai-harness/workspace-undo/1"
 KEEP_LAST = 20
 UNDO_DOMAIN = b"ai-harness/workspace-undo/v1\n"
-# The largest pre-image `keep` can write: a file at the cap, in base64, with its fields.
-PRE_IMAGE_MAX_BYTES = 4 * 262_144 // 3 + 4096
+# The largest pre-image `keep` can write (review of #56, finding 4): the base64 of a file at
+# the cap, a path of MAX_PATH_CHARS characters each written as `\uXXXX\uXXXX` by
+# `ensure_ascii` (12 bytes), and the other fields, whose own size is far under the margin.
+PRE_IMAGE_MAX_BYTES = 4 * ((FILE_MAX_BYTES + 2) // 3) + 12 * MAX_PATH_CHARS + 4096
 _READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 _FLAGS = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
           | getattr(os, "O_BINARY", 0))
@@ -158,9 +158,11 @@ def _hex64(value) -> bool:
         c in "0123456789abcdef" for c in value)
 
 
-def load(data_dir: Path, call_id: str, *, key: bytes, row_path_hmac: str | None) -> PreImage:
+def load(data_dir: Path, call_id: str, *, key: bytes, row_path_hmac: str | None,
+         row_old_bytes: int | None) -> PreImage:
     """The pre-image of the edit `call_id`, checked against its own fields and against its
-    write's row: the path it names must give the row's keyed hash (D5)."""
+    write's row: the path it names must give the row's keyed hash, and its old bytes the
+    row's size (D5; review of #56, finding 7)."""
     raw = _read_record(undo_dir(data_dir) / f"{call_id}.json")
     try:
         record = json.loads(raw.decode("ascii"))
@@ -189,6 +191,8 @@ def load(data_dir: Path, call_id: str, *, key: bytes, row_path_hmac: str | None)
         raise _invalid("has old bytes that are not the ones it recorded")
     if not _hex64(after_sha):
         raise _invalid("has no SHA-256 of what was written")
+    if row_old_bytes != len(before):
+        raise _invalid("has old bytes of another size than its write recorded")
     mode = record.get("mode")
     if mode is not None and (not isinstance(mode, int) or isinstance(mode, bool)):
         raise _invalid("has a mode that is not a number")
@@ -202,8 +206,11 @@ def _gone() -> WorkspaceRefused:
 
 def prepare_undo(root: Root, pre: PreImage) -> Change:
     """The change from the file as it is now back to the pre-image (D5 steps 5-7): the write
-    rules and the read path again, the file must still be what the harness wrote, and every
-    line the undo adds must be shown as it is written. Nothing is written."""
+    rules and the read path again, and the file must still be what the harness wrote. The
+    lines that come back are the file's own earlier bytes: they are written back as they were,
+    even with a tab, another Unicode form or a bidirectional character, and the box shows
+    every such character as `<U+XXXX>` (D2, revised after the review of #56, finding 5).
+    Nothing is written."""
     parts = writable_parts(pre.path)
     try:
         located = locate(root, parts)
@@ -220,11 +227,7 @@ def prepare_undo(root: Root, pre: PreImage) -> Change:
         raise WorkspaceRefused("read_only", "the file is read-only; its mode is not changed")
     view = _view(raw)[0]
     new_view, style, bom = _view(pre.before)
-    added = [line[1:].removesuffix("\n") for index, line in enumerate(difflib.unified_diff(
-        _lf_lines(view), _lf_lines(new_view), n=0)) if index >= 2 and line.startswith("+")
-        and not line.startswith("@@")]
-    check_lines(added)
-    check_text(new_view)
+    check_text(new_view)  # no credential comes back (the read rules refuse one already)
     diff = render_diff(located.relative, view, new_view)
     _check_diff(diff)
     plus, minus = _counts(diff)

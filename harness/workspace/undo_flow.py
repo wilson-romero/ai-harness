@@ -30,7 +30,7 @@ from harness.workspace.codes import OK, UNDO_RESULT_CODES, WorkspaceRefused
 from harness.workspace.paths import Root, check_root_unchanged
 from harness.workspace.server import Folder, folder_hmac
 from harness.workspace.write import Change, WriteUncertain, apply_change
-from harness.workspace.write_flow import WARNING, Asker, ask
+from harness.workspace.write_flow import WARNING, Asker, after_publishing, ask
 
 UNDO_BUTTON_QUESTION = ("Approve puts this one file back now, exactly as the diff shows; Reject "
                         "writes nothing.")
@@ -48,6 +48,8 @@ class Target:
     kind: str
     state: str
     path_hmac: str | None
+    old_bytes: int | None = None
+    new_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -145,12 +147,13 @@ def recover_undos(conn: sqlite3.Connection, data_dir: Path) -> int:
 def last_write(conn: sqlite3.Connection, session_id: str) -> Target | None:
     """The newest write of a plan of this session that may have changed a file."""
     row = conn.execute(
-        "SELECT w.call_id, w.kind, w.state, w.path_hmac FROM workspace_writes w "
+        "SELECT w.call_id, w.kind, w.state, w.path_hmac, w.old_bytes, w.new_bytes "
+        "FROM workspace_writes w "
         "JOIN tool_calls c ON c.call_id = w.call_id "
         "JOIN plan_runs p ON p.plan_id = c.plan_id "
         "WHERE p.session_id = ? AND w.state IN ('applied', 'uncertain', 'applying') "
         "ORDER BY w.rowid DESC LIMIT 1", (str(session_id),)).fetchone()
-    return Target(row[0], row[1], row[2], row[3]) if row is not None else None
+    return Target(*row) if row is not None else None
 
 
 def undo_state(conn: sqlite3.Connection, call_id: str) -> str | None:
@@ -181,8 +184,9 @@ def header_lines(change: Change, *, where: str, folder: str, target: str, approv
         f"newline {'yes' if before else 'no'} -> {after}, mode {change.mode:o} kept",
         "  source:   /undo, typed by you; one level: this undo cannot be undone",
         f"  warning:  {WARNING}",
-        "  shown:    the diff below is exactly what is written; an old line's invisible "
-        "characters show as <U+XXXX>",
+        "  shown:    the diff below is exactly what is written; the + lines are the file's "
+        "own earlier text, written back byte for byte: their invisible characters (a tab, a "
+        "bidirectional mark) show as <U+XXXX>",
         f"  hash:     {approval_hash}",
         f"  expires:  {expires} (UTC)",
     ]
@@ -193,15 +197,17 @@ def header_lines(change: Change, *, where: str, folder: str, target: str, approv
 
 def run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_id,
              folder: Folder | None, recheck: Callable[[Root], Root],
-             asker: Asker) -> UndoOutcome:
+             asker: Asker, busy: bool = False) -> UndoOutcome:
     """One `/undo`, from the pick to its rows. `recheck` runs `check_root` on the folder's
-    path again (the conversation's own, with its vault). An error the harness did not foresee
-    never ends the conversation: before the publication it is a `write_failed` refusal."""
+    path again (the conversation's own, with its vault); `busy`, a plan or a loop is in course
+    (`workspace_busy`). An error the harness did not foresee never ends the conversation:
+    before the publication it is a `write_failed` refusal; once the publication has begun,
+    `uncertain` (review of #56, finding 1)."""
     try:
         return _run_undo(conn, key=key, data_dir=data_dir, session_id=str(session_id),
-                         folder=folder, recheck=recheck, asker=asker)
+                         folder=folder, recheck=recheck, asker=asker, busy=busy)
     except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
-        detail = f"an unexpected error ({type(exc).__name__}); nothing was written"
+        detail = f"an unexpected error ({type(exc).__name__})"  # the line adds the rest
         try:
             call_id = record_undo(conn, key, session_id=str(session_id), target=None,
                                   code="write_failed", state="refused")
@@ -236,7 +242,7 @@ def _checked_folder(folder: Folder, recheck: Callable[[Root], Root], key: bytes,
 
 def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_id: str,
               folder: Folder | None, recheck: Callable[[Root], Root],
-              asker: Asker) -> UndoOutcome:
+              asker: Asker, busy: bool) -> UndoOutcome:
     recover_writes(conn, data_dir)
     recover_undos(conn, data_dir)
     started = time.monotonic()
@@ -252,6 +258,8 @@ def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_i
                               hashed_path=target.path_hmac if target else None, **row)
         return UndoOutcome("refused", code, detail, call_id, path)
 
+    if busy:
+        return refuse("workspace_busy", "/undo cannot run while a plan or a loop is in course")
     if folder is None:
         return refuse("no_workspace", "no work folder is set; /workspace PATH sets one")
     target = last_write(conn, session_id)
@@ -272,9 +280,13 @@ def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_i
                       "files: delete it yourself if you do not want it", target)
     pre: undo.PreImage | None = None
     try:
-        pre = undo.load(data_dir, target.call_id, key=key, row_path_hmac=target.path_hmac)
+        pre = undo.load(data_dir, target.call_id, key=key, row_path_hmac=target.path_hmac,
+                        row_old_bytes=target.old_bytes)
         hashed = _checked_folder(folder, recheck, key, pre)
         change = undo.prepare_undo(folder.root, pre)
+        if len(change.old_raw or b"") != target.new_bytes:  # finding 7: sha checked already
+            raise WorkspaceRefused("pre_image_invalid", "the write recorded another size than "
+                                   "the file has; nothing is written")
     except WorkspaceRefused as refused:
         return refuse(refused.code, refused.detail, target, pre.path if pre else None)
     root = folder.root
@@ -300,33 +312,55 @@ def _run_undo(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, session_i
     call_id = new_call_id()
     lock = call_lock(data_dir, call_id)
     lock.acquire()
+    granted = {"approval": "granted", "means": means, "approval_hash": approval_hash,
+               "relative": change.relative, **sizes}
     try:
-        record_undo(conn, key, session_id=session_id, target=target.call_id, code="uncertain",
-                    state="applying", approval="granted", means=means,
-                    approval_hash=approval_hash, relative=change.relative, duration_ms=took(),
-                    call_id=call_id, **sizes)
         try:
-            applied = apply_change(root, change)  # no pre-image of an undo: no redo (D4)
-        except WorkspaceRefused as refused:
-            finish_undo(conn, call_id, code=refused.code, state="refused", duration_ms=took())
-            return UndoOutcome("refused", refused.code, refused.detail, call_id,
+            record_undo(conn, key, session_id=session_id, target=target.call_id,
+                        code="uncertain", state="applying", duration_ms=took(),
+                        call_id=call_id, **granted)
+        except sqlite3.IntegrityError:
+            if undo_state(conn, target.call_id) is None:
+                raise
+            # Finding 3: another /undo of this write won while this box was open; the unique
+            # index of 015 refused this one. Recorded as what it was: approved, not applied.
+            record_undo(conn, key, session_id=session_id, target=target.call_id,
+                        code="already_undone", state="refused", duration_ms=took(),
+                        call_id=call_id, **granted)
+            return UndoOutcome("refused", "already_undone", "another /undo of this write was "
+                               "applied while this box was open", call_id, change.relative)
+        try:
+            return _apply(conn, call_id, root, change, folder, took)
+        except Exception as exc:  # noqa: BLE001 - finding 1: the file may already be written
+            return UndoOutcome("uncertain", "uncertain", after_publishing(exc), call_id,
                                change.relative)
-        except WriteUncertain as uncertain:
-            finish_undo(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
-            return UndoOutcome("uncertain", "uncertain", uncertain.detail, call_id,
-                               change.relative)
-        except Exception as exc:  # noqa: BLE001 - mid-write: the file may or may not have changed
-            finish_undo(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
-            return UndoOutcome("uncertain", "uncertain",
-                               f"an unexpected error ({type(exc).__name__})", call_id,
-                               change.relative)
-        finish_undo(conn, call_id, code=OK, state="applied", duration_ms=took())
-        folder.reads.record(change.relative, applied.sha256, applied.device, applied.inode)
-        return UndoOutcome("applied", OK, f"{applied.size} bytes", call_id, change.relative,
-                           applied.sha256)
     finally:
         lock.release()
         forget_lock(data_dir, call_id)
+
+
+def _apply(conn: sqlite3.Connection, call_id: str, root: Root, change: Change, folder: Folder,
+           took: Callable[[], int]) -> UndoOutcome:
+    """Publish an approved undo and close its rows; whatever leaves here is `uncertain`."""
+    try:
+        applied = apply_change(root, change)  # no pre-image of an undo: no redo (D4)
+    except WorkspaceRefused as refused:
+        finish_undo(conn, call_id, code=refused.code, state="refused", duration_ms=took())
+        return UndoOutcome("refused", refused.code, refused.detail, call_id,
+                           change.relative)
+    except WriteUncertain as uncertain:
+        finish_undo(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
+        return UndoOutcome("uncertain", "uncertain", uncertain.detail, call_id,
+                           change.relative)
+    except Exception as exc:  # noqa: BLE001 - mid-write: the file may or may not have changed
+        finish_undo(conn, call_id, code="uncertain", state="uncertain", duration_ms=took())
+        return UndoOutcome("uncertain", "uncertain",
+                           f"an unexpected error ({type(exc).__name__})", call_id,
+                           change.relative)
+    finish_undo(conn, call_id, code=OK, state="applied", duration_ms=took())
+    folder.reads.record(change.relative, applied.sha256, applied.device, applied.inode)
+    return UndoOutcome("applied", OK, f"{applied.size} bytes", call_id, change.relative,
+                       applied.sha256)
 
 
 def outcome_line(outcome: UndoOutcome) -> str:

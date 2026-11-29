@@ -110,6 +110,10 @@ UNDO_CODES = (
     "pre_image_invalid",
     "other_folder",
     "changed_since_apply",
+    # Review of #56: the loser of two undos of one write (finding 3), and /undo while a plan
+    # or a loop is in course (finding 6).
+    "already_undone",
+    "workspace_busy",
 )
 UNDO_RESULT_CODES = tuple(dict.fromkeys((*WRITE_RESULT_CODES, *UNDO_CODES)))
 
