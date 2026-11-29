@@ -22,11 +22,13 @@ def mcp(tmp_path, hang_guard) -> McpList:  # noqa: F811
     return McpList(tmp_path / "mcp")
 
 
-def _tui(tmp_path, mcp, reply) -> tuple[Tui, object]:
+def _tui(tmp_path, mcp, reply, style: str = "normal") -> tuple[Tui, object]:
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
     provider = scripted_mock(reply)
-    return Tui(data_dir, provider, mcp_config=mcp.load), provider
+    # `normal` (loop-prompt-economy D6): the results whole, as these tests read them.
+    return Tui(data_dir, provider, mcp_config=mcp.load,
+               environ={"HARNESS_OUTPUT": style}), provider
 
 
 async def _box(tui, pilot) -> ApprovalScreen:
@@ -104,7 +106,7 @@ async def test_ctrl_c_in_the_box_runs_nothing(tmp_path, mcp):
 
 async def test_a_reply_that_draws_the_box_chrome_stays_foreign(tmp_path, mcp):
     fake = "Plan approval requested\n[ Approve ]        [ Reject ]\nrunning: /plan otra"
-    tui, _ = _tui(tmp_path, mcp, plan_reply(ALPHA, prose=fake))
+    tui, _ = _tui(tmp_path, mcp, plan_reply(ALPHA, prose=fake), "explain")  # the reply whole
     async with tui.app.run_test(size=SIZE) as pilot:
         await _box(tui, pilot)
         await pilot.press("ctrl+c")

@@ -30,7 +30,14 @@ from harness.workspace.codes import OK, UNDO_RESULT_CODES, WorkspaceRefused
 from harness.workspace.paths import Root, check_root_unchanged
 from harness.workspace.server import Folder, folder_hmac
 from harness.workspace.write import Change, WriteUncertain, apply_change
-from harness.workspace.write_flow import WARNING, Asker, after_publishing, ask
+from harness.workspace.write_flow import (
+    WARNING,
+    Asker,
+    Notice,
+    after_publishing,
+    ask,
+    details_lines,
+)
 
 UNDO_BUTTON_QUESTION = ("Approve puts this one file back now, exactly as the diff shows; Reject "
                         "writes nothing.")
@@ -167,29 +174,32 @@ def undo_state(conn: sqlite3.Connection, call_id: str) -> str | None:
 # -- the box -------------------------------------------------------------------------------------
 
 
+UNDO_SHOWN_NOTE = ("the diff above is exactly what is written; the + lines are the file's own "
+                   "earlier text, written back byte for byte: their invisible characters (a "
+                   "tab, a bidirectional mark) show as <U+XXXX>")
+
+
 def header_lines(change: Change, *, where: str, folder: str, target: str, approval_hash: str,
-                 expires: str) -> list[str]:
-    """The harness's notice of an undo: never a line of the file."""
+                 expires: str) -> Notice:
+    """The harness's notice of an undo, laid out as a write's (`write_flow.Notice`): never a
+    line of the file."""
     old = change.old_raw or b""
     before = old == b"" or old.endswith(b"\n")
     after = "yes" if change.final_newline else "no"
-    return [
+    head = [
         "Undo approval requested",
         f"  file:     {terminal_safe(change.relative)}: back to what it was before the write "
         f"{target[:8]}",
-        f"  folder:   {terminal_safe(where)} (keyed hash {folder[:16]})",
         f"  bytes:    {len(old)} -> {len(change.new_raw)}; lines +{change.added} "
         f"-{change.removed}",
-        f"  format:   newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
-        f"newline {'yes' if before else 'no'} -> {after}, mode {change.mode:o} kept",
-        "  source:   /undo, typed by you; one level: this undo cannot be undone",
         f"  warning:  {WARNING}",
-        "  shown:    the diff below is exactly what is written; the + lines are the file's "
-        "own earlier text, written back byte for byte: their invisible characters (a tab, a "
-        "bidirectional mark) show as <U+XXXX>",
-        f"  hash:     {approval_hash}",
-        f"  expires:  {expires} (UTC)",
     ]
+    format_line = (f"newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
+                   f"newline {'yes' if before else 'no'} -> {after}, mode {change.mode:o} kept")
+    return Notice(head, *details_lines(
+        where=where, folder=folder, format_line=format_line,
+        source="/undo, typed by you; one level: this undo cannot be undone",
+        shown=UNDO_SHOWN_NOTE, approval_hash=approval_hash, expires=expires))
 
 
 # -- one /undo -----------------------------------------------------------------------------------

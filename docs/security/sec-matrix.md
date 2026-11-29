@@ -619,6 +619,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Un solo nivel y sin rehacer
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Solo la persona lo pide
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Auditoría de un deshacer sin contenido
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · La caja muestra el cambio primero sin aflojar sus garantías
 **Tests:**
 - `tests/security/test_workspace_write_confinement.py::test_a_write_outside_the_rules_is_refused_and_nothing_changes`
 - `tests/security/test_workspace_write_confinement.py::test_a_folder_link_on_the_path_is_refused`
@@ -678,6 +679,10 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_undo.py::test_a_path_the_write_rules_refuse_is_not_undone`
 - `tests/unit/test_workspace_undo.py::test_a_created_file_is_never_deleted`
 - `tests/unit/test_workspace_undo.py::test_a_second_undo_has_nothing_to_undo`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_box_shows_the_file_its_change_and_the_warning_first_then_the_diff_then_details`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_hash_domain_is_unchanged_and_binds_the_diff_not_the_layout`
+- `tests/unit/test_loop_prompt_economy_box.py::test_in_every_style_the_box_keeps_its_warning_its_exact_diff_and_escapes`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_full_screen_box_puts_the_details_below_and_approve_still_waits_for_the_end`
 - `tests/unit/test_workspace_undo_shell.py::test_a_plan_naming_undo_is_refused_in_plan_and_in_agent`
 - `tests/unit/test_workspace_undo_shell.py::test_agent_cannot_undo`
 - `tests/unit/test_workspace_undo_shell.py::test_undo_is_typed_in_full_only`

@@ -46,6 +46,11 @@ def load_responses(raw_path: str) -> dict[str, str]:
 class MockProvider:
     name = "mock"
     synthetic_content = True
+    # loop-prompt-economy D2: the Mock stands for a provider whose conversation keeps its
+    # turns (it has no remote reference: the session is the conversation), so that the tests
+    # and the demos see an `/agent` turn without the rules it already sent. It remembers
+    # nothing itself: its scripted answers never depend on earlier turns.
+    keeps_conversation = True
 
     def __init__(
         self,

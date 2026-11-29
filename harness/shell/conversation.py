@@ -65,6 +65,7 @@ from harness.memory.context import ProjectContext, build_context, new_nonce
 from harness.memory.paths import PROJECTS_DIR, is_safe_name, resolve_project, validate_project_slug
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
+from harness.shell import output
 from harness.shell.commands import help_text
 from harness.shell.completion import (
     MAX_PROJECTS,
@@ -93,6 +94,7 @@ from harness.shell.render import (  # noqa: F401 - re-exported: the names tests 
 from harness.shell.terminal import (
     ApprovalTerminal,
     ConversationTerminal,
+    FoldingTerminal,
     PanelState,
     ShellState,
     StyledTerminal,
@@ -146,6 +148,9 @@ FILE_OPEN = "<<<FICHERO {nonce}"
 FILE_CLOSE = "FICHERO {nonce}>>>"
 
 HELP = help_text()  # written from the one table of commands (command-completion D1)
+# loop-prompt-economy D3: the folded texts `/detail N` can show again, newest last; in memory
+# only, never stored, for this run of the conversation.
+DETAILS_KEPT = 32
 
 
 def terminal_columns() -> int:
@@ -284,8 +289,60 @@ class Conversation:
         # B2-12: the folders (keyed hash) and providers whose sending `/workspace send off`
         # stopped for the rest of this run; sending is on for every other one.
         self._send_off: set[str] = set()
+        # loop-prompt-economy D3: what was shown folded, by number: (summary, text, markdown).
+        self._details: dict[int, tuple[str, str, bool]] = {}
+        self._detail_count = 0
 
     # -- output ---------------------------------------------------------------------------------
+
+    def _output_style(self) -> str:
+        """The session's output style (loop-prompt-economy D6), else HARNESS_OUTPUT, else
+        concise. Display only."""
+        session = repo.get_session(self._deps.conn, self._session_id) \
+            if self._session is not None else None
+        if session is not None and session.output_style is not None:
+            return session.output_style
+        return output.default_style(self._environ())
+
+    def _detail(self, header: str | None, summary: str, text: str, *, kind: str,
+                excerpt: str = "", markdown: bool = False) -> None:
+        """A text of `kind` as the output style says (loop-prompt-economy D6, `output.SHOWN`):
+        whole, folded, one line, or (the instructions outside `explain`) nothing, as before."""
+        how = output.shown(self._output_style(), kind)
+        if how == output.HIDDEN:
+            return
+        if header is not None:
+            self._say(header)
+        if how == output.WHOLE:
+            if excerpt:
+                self._say(f"{summary}: {safe_line(excerpt).text}")
+            self._foreign(text, markdown=markdown)
+            return
+        self._fold(summary, text, excerpt=excerpt, markdown=markdown,
+                   folded=how == output.FOLDED)
+
+    def _fold(self, summary: str, text: str, *, excerpt: str = "", markdown: bool = False,
+              folded: bool = True) -> None:
+        """Foreign text shown as one line (loop-prompt-economy D3): on the full screen and
+        `folded`, a block that one keypress opens; otherwise one harness line that says how
+        to see it. Either way it is kept, whole, for `/detail N`."""
+        self._detail_count += 1
+        number = self._detail_count
+        self._details[number] = (summary, text, markdown)
+        for old in [n for n in self._details if n <= number - DETAILS_KEPT]:
+            del self._details[old]
+        if folded and isinstance(self._terminal, FoldingTerminal):
+            rows, hidden = foreign_rows(text, self._deps.columns(), markdown=markdown,
+                                        layout=self._deps.layout())
+            self._terminal.show_folded(rows, f"{summary} · /detail {number}", excerpt)
+            if hidden:
+                self._say(f"[{hidden} more character(s) not shown]")
+            return
+        forget = getattr(self._terminal, "forget_label", None)
+        if callable(forget):
+            forget()  # the text that follows is not the provider's reply
+        shown = f"{summary}: {safe_line(excerpt).text}" if excerpt else summary
+        self._say(f"{shown}; folded: /detail {number} shows it whole")
 
     def _say(self, text: str) -> None:
         """A harness line (or lines). Its first row never starts with `|`; a row that continues
@@ -819,6 +876,53 @@ class Conversation:
     def _cmd_help(self) -> None:
         self._say(HELP)
 
+    def _output_shown(self) -> str:
+        session = self._service.require_session(str(self._session_id))
+        style = self._output_style()
+        where = ("this session" if session.output_style is not None else
+                 f"the default, {output.OUTPUT_ENV}" if self._environ().get(output.OUTPUT_ENV,
+                                                                            "").strip()
+                 else "the default")
+        return f"{style} ({where})"
+
+    def _cmd_output(self, *words: str) -> None:
+        """loop-prompt-economy D6: show or set what this session's conversation shows of its
+        own work. Display only: nothing is sent, and what is sent, recorded or hashed is the
+        same in every style."""
+        if not words:
+            self._say(f"output: {self._output_shown()}; one of "
+                      + "; ".join(f"{name}: {output.SAID[name]}" for name in output.STYLES))
+            return
+        style = words[0]
+        if style not in output.STYLES:
+            raise UsageError(f"/output takes {', '.join(output.STYLES)}")
+        with transaction(self._deps.conn):
+            repo.set_output_style(self._deps.conn, self._session_id, style)
+        self._say(f"output: {style}: {output.SAID[style]}; kept for this session; nothing was "
+                  "sent")
+
+    def _cmd_detail(self, *words: str) -> None:
+        """loop-prompt-economy D3: a folded text shown again, whole (the newest without N).
+        Nothing is sent or stored; only the last DETAILS_KEPT of this run are kept."""
+        if not self._details:
+            self._say("detail: nothing has been folded in this conversation yet")
+            return
+        if words:
+            raw = words[0]
+            if not (raw.isascii() and raw.isdigit() and len(raw) <= 9):
+                raise UsageError("/detail takes the number a folded line shows, as /detail N")
+            number = int(raw)
+        else:
+            number = max(self._details)
+        if number not in self._details:
+            kept = sorted(self._details)
+            self._say(f"detail: there is no detail {number}; this conversation keeps "
+                      f"{kept[0]} to {kept[-1]}")
+            return
+        summary, text, markdown = self._details[number]
+        self._say(f"detail {number}: {summary}, whole:")
+        self._foreign(text, markdown=markdown)
+
     def _cmd_status(self) -> None:
         session = self._service.require_session(str(self._session_id))
         entries = self._service.history(str(session.session_id))
@@ -833,6 +937,7 @@ class Conversation:
             + (f", {shown}" if last and (shown := describe_mode(
                 last.requested_mode, last.confirmed_mode)) else ""),
             f"mode:     {session.response_mode}",
+            f"output:   {self._output_shown()}",
             f"sends: {panel.sends}",
             f"loop: {panel.loop}",
             f"workspace: {panel.workspace}"
@@ -1018,6 +1123,7 @@ class Conversation:
             bounded_only=(IN_THIS_SESSION if holds_results(self._deps.conn, self._session_id)
                           else None),
             run_writes=self._run_writes(),
+            explain=self._output_style() == output.EXPLAIN,
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True
@@ -1367,6 +1473,7 @@ class Conversation:
             terminal=self._terminal, show=self._plan_approval, say=self._say,
             ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
             interrupted=withdraw_pending_interrupt,
+            explain=self._output_style() == output.EXPLAIN,
             **({"clock": clock} if clock is not None else {}))
         outcome = undo_flow.run_undo(self._deps.conn, key=args_key(self._deps.data_dir),
                                      data_dir=self._deps.data_dir, session_id=self._session_id,
@@ -1387,18 +1494,21 @@ class Conversation:
         if callable(refresh):
             refresh()
 
-    def _plan_approval(self, header: list[str], content: list[str]) -> str:
+    def _plan_approval(self, header: list[str], content: list[str],
+                       details: list[str] | tuple[str, ...] = ()) -> str:
         """The plan's notice, laid out as a skill's (`_render_approval`): the harness's header,
-        a rule, every line of the steps as foreign rows, a rule. The full screen draws its box
-        from the same pieces."""
+        a rule, every line of the steps as foreign rows, a rule, and the harness's `details`
+        after it (loop-prompt-economy D5: a file change's technical fields, below its diff).
+        The full screen draws its box from the same pieces."""
         columns = self._deps.columns()
         rows: list[str] = []
         for line in content:
             rows += wrap_rows(line, columns, FOREIGN_PREFIX)
         rule = self._harness_rows([APPROVAL_RULE])
-        shown = "\n".join([*self._harness_rows(header), *rule, *rows, *rule])
+        below = self._harness_rows(list(details)) if details else []
+        shown = "\n".join([*self._harness_rows(header), *rule, *rows, *rule, *below])
         if isinstance(self._terminal, ApprovalTerminal):
-            self._terminal.expect_approval(shown, header, rows)
+            self._terminal.expect_approval(shown, header, rows, list(details))
         return shown
 
     async def _cmd_skill(self, name: str, *rest: str) -> None:
@@ -1471,8 +1581,14 @@ class _PlanScreen:
         self._conversation._say(header)
         self._conversation._foreign(text)
 
-    def approval(self, header: list[str], content: list[str]) -> str:
-        return self._conversation._plan_approval(header, content)
+    def detail(self, header: str | None, summary: str, text: str, *, kind: str,
+               excerpt: str = "", markdown: bool = False) -> None:
+        self._conversation._detail(header, summary, text, kind=kind, excerpt=excerpt,
+                                   markdown=markdown)
+
+    def approval(self, header: list[str], content: list[str],
+                 details: list[str] | tuple[str, ...] = ()) -> str:
+        return self._conversation._plan_approval(header, content, details)
 
     @contextlib.asynccontextmanager
     async def waiting(self) -> AsyncIterator[None]:

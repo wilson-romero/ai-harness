@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
@@ -46,6 +47,9 @@ class Session(_Contract):
     updated_at: AwareDatetime
     # Remembered for the session (response-mode D5); a session from before it is `auto`.
     response_mode: ResponseMode = ResponseMode.AUTO
+    # loop-prompt-economy D6: what the conversation shows of its own work; display only.
+    # None: the default (HARNESS_OUTPUT, else concise).
+    output_style: Literal["concise", "normal", "explain"] | None = None
 
     @field_validator("name")
     @classmethod

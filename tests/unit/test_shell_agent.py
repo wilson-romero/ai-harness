@@ -121,13 +121,19 @@ def _plan_count(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM plan_runs").fetchone()[0]
 
 
+# loop-prompt-economy D3: each turn's text is folded in the plain mode; `/detail N` shows it
+# whole. A script ends with these to see every folded text of its loop.
+DETAILS = [f"/detail {n}" for n in range(1, 13)]
+
+
 def _sent_shown(terminal: ScriptedTerminal) -> list[str]:
-    """Each turn's text as the screen showed it, under its harness line, before it went."""
+    """Each turn's text as `/detail N` showed it whole, under its harness line, in order.
+    Before it went, the screen said its size and destination (`sending N characters`)."""
     shown: list[str] = []
     lines = terminal.shown
     for i, line in enumerate(lines):
-        if re.match(r"loop \S+: (turn \d+ of \d+|closing turn \(.*\)): sending \d+ characters "
-                    r"to mock; exactly this text, nothing else:$", line):
+        if re.match(r"detail \d+: sent: (turn \d+ of \d+|closing turn \(.*\)), \d+ "
+                    r"characters, \d+ line\(s\), whole:$", line):
             body = []
             for row in lines[i + 1:]:
                 if not row.startswith(FOREIGN_PREFIX.rstrip()):
@@ -199,7 +205,7 @@ def test_three_turns_two_reads_by_rule_and_an_answer(conn, data_dir, mcp):
 
 def test_what_is_sent_is_exactly_what_was_shown(conn, data_dir, mcp):
     provider = LoopMock(THREE)
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, *DETAILS])
     assert _sent_shown(terminal) == provider.prompts[1:]
     key = args_key(data_dir)
     for (number, sent, digest) in rows(conn, "SELECT turn, sent_bytes, sent_hmac FROM loop_turns "
@@ -512,7 +518,7 @@ def test_a_credential_at_the_cut_is_masked_alike_on_screen_and_in_what_is_sent(
         conn, data_dir, tmp_path, hang_guard):  # noqa: F811
     mcp = McpList(tmp_path / "cut", "cut-credential", tools=AUTO)
     provider = LoopMock({turn(1): plan_reply(ALPHA), turn(2): FINAL})
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, *DETAILS])
     assert provider.calls == 2
     assert CUT_TOKEN not in provider.prompts[1] and "[REDACTED:github]" in provider.prompts[1]
     assert _sent_shown(terminal) == provider.prompts[1:]  # the screen shows these bytes
@@ -631,7 +637,7 @@ def test_a_workspace_only_loop_sends_without_any_box(conn, data_dir, mcp, tmp_pa
 
 def test_a_provider_outside_the_machine_asks_once_with_the_exact_text(conn, data_dir, mcp):
     provider = LoopMock(THREE, synthetic=False)
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE], approvals=[CODE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, *DETAILS], approvals=[CODE])
     # One box only, before the first results; the later turn goes without asking again.
     assert len(terminal.questions) == 1 and provider.calls == 3
     assert terminal.text.count("Send approval requested") == 1
@@ -784,7 +790,7 @@ async def test_the_side_panel_counts_the_turns(tmp_path, mcp):
         await tui.until(pilot, lambda: "turn 3 of 5" in tui.side())
         await tui.until(pilot, lambda: "completed (answer), 3 send(s)" in tui.side())
         harness = "\n".join(tui.blocks("harness"))
-        assert harness.count("exactly this text, nothing else:") == 2
+        assert harness.count("exactly this text, nothing else") == 2
         await tui.ready(pilot)
         await tui.send(pilot, "/exit")
     assert provider.calls == 3
@@ -945,7 +951,7 @@ def test_a_database_at_the_a2_010_gets_the_loop_tables_from_013(tmp_path):
     session = "0190a000-0000-7000-8000-000000000001"
     with pytest.raises(sqlite3.OperationalError):  # what the review found: no loop_runs
         conn.execute("SELECT 1 FROM loop_runs").fetchone()
-    assert migrate(conn) == [11, 12, 13, 14, 15]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo)
+    assert migrate(conn) == [11, 12, 13, 14, 15, 17]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo)
     from harness.mcp.loop_flow import last_loop
     assert last_loop(conn, UUID(session)) == "-"
     conn.close()
@@ -961,7 +967,7 @@ def test_a_database_whose_010_held_the_loops_ends_with_the_same_schema(tmp_path)
     data_dir.mkdir()
     conn, migrate = _database_at(tmp_path, data_dir, earlier)
     assert "loop_runs" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
-    assert migrate(conn) == [11, 12, 13, 14, 15]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo)
+    assert migrate(conn) == [11, 12, 13, 14, 15, 17]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo)
     fresh_dir = tmp_path / "f"
     fresh_dir.mkdir()
     from harness.storage.database import connect

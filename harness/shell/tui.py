@@ -47,6 +47,7 @@ from harness.shell.blocks import (
     HeightOf,
     body_text,
     CONTEXT,
+    DETAIL,
     KEEP_OPEN_TURNS,
     NOTICE,
     REPLY,
@@ -235,7 +236,8 @@ def plain(text: str, style: str = "") -> Content:
 CORE_CALLS = frozenset({
     "bind_completion", "bind_state", "close_approval", "exit", "open_approval",
     "open_session_picker",
-    "set_ready", "set_working", "show_approval_header", "show_panel", "show_rows",
+    "set_ready", "set_working", "show_approval_header", "show_folded", "show_panel",
+    "show_rows",
 })
 
 
@@ -268,7 +270,9 @@ class TuiTerminal:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
         self._state: ShellState | None = None
-        self._approval: tuple[str, list[str], list[str]] | None = None
+        # (shown, header, content, details): details go below the content (D5 of
+        # loop-prompt-economy: a file change's technical fields after its diff).
+        self._approval: tuple[str, list[str], list[str], list[str]] | None = None
         self._label: str | None = None  # the provider just asked: the title of its reply
         self._conversation: Any = None
 
@@ -323,7 +327,7 @@ class TuiTerminal:
     def show(self, text: str) -> None:
         approval = self._approval
         if approval is not None and text == approval[0]:
-            self._post("show_approval_header", approval[1])
+            self._post("show_approval_header", [*approval[1], *approval[3]])
             return
         self.show_rows(rows_of_plain_text(text))
 
@@ -335,12 +339,25 @@ class TuiTerminal:
             self._label = None
         self._post("show_rows", rows, label)
 
+    def forget_label(self) -> None:
+        """The reply was shown as one line, not as a block: the foreign text that follows
+        (a plan's steps, a result) is not the provider's reply and is not titled so."""
+        self._label = None
+
+    def show_folded(self, rows: list[Row], summary: str, excerpt: str) -> None:
+        """loop-prompt-economy D3: foreign rows in a block folded to one line until opened.
+        A reply folded so is still titled with the provider just asked."""
+        label = self._label
+        self._label = None
+        self._post("show_folded", rows, terminal_safe(summary), excerpt, label)
+
     def bind(self, state: ShellState) -> None:
         self._state = state
         self._post("bind_state", state)
 
-    def expect_approval(self, shown: str, header: list[str], content: list[str]) -> None:
-        self._approval = (shown, header, content)
+    def expect_approval(self, shown: str, header: list[str], content: list[str],
+                        details: list[str] | tuple[str, ...] = ()) -> None:
+        self._approval = (shown, header, content, list(details))
 
     @contextlib.asynccontextmanager
     async def working(self, label: str) -> AsyncIterator[None]:
@@ -471,7 +488,8 @@ class TuiTerminal:
         if approval is None or approval_hash not in approval[0]:
             return None  # the box shows the engine's notice for this hash, or nothing opens
         self._arm("ask")
-        self._post("open_approval", approval[1], approval[2], approval_hash, question)
+        self._post("open_approval", approval[1], approval[2], approval_hash, question,
+                   approval[3])
         try:
             kind, value = self._answers.get()
         finally:
@@ -670,11 +688,18 @@ class ForeignBlock(FoldBlock):
     foreign = True
 
     def __init__(self, rows: list[Row], title: str, *, kind: str = FOREIGN_KIND,
-                 preview: int = UNCUT, height_of: HeightOf | None = None) -> None:
+                 preview: int = UNCUT, height_of: HeightOf | None = None,
+                 folded: tuple[str, str] | None = None) -> None:
+        # loop-prompt-economy D3: (harness words, foreign excerpt) of a block folded by
+        # default; its collapsed line says them instead of the outline of its rows.
+        self.folded = folded
         super().__init__(rows, kind=kind, who=title, preview=preview, classes="foreign",
                          height_of=height_of)
 
     def summary(self) -> Content:
+        if self.folded is not None:
+            words, excerpt = self.folded
+            return chrome_line(CLOSED, f"{self._words()} · {words}", excerpt, foreign=True)
         return chrome_line(CLOSED, self._words(), outline(self.rows), foreign=True)
 
     def body(self, count: int) -> Content:
@@ -685,8 +710,10 @@ class ForeignBlock(FoldBlock):
         if self.fold is Fold.COLLAPSED:
             self.border_title = self.border_subtitle = None
             return
-        foldable = self.long
+        foldable = self.long or self.folded is not None
         title = self._words() if foldable or self.truncated else self.who
+        if self.folded is not None:
+            title = f"{title} · {self.folded[0]}"
         self.border_title = plain(title)
         hidden = self.hidden_rows()
         footer = (hidden_footer(hidden) if hidden else
@@ -1346,10 +1373,11 @@ class ApprovalScreen(ModalScreen[None]):
     ]
 
     def __init__(self, header: list[str], content: list[str], approval_hash: str,
-                 question: str) -> None:
+                 question: str, details: list[str] | None = None) -> None:
         super().__init__(id="approval")
         self._header = header
         self._content = content
+        self._details = list(details or [])  # harness chrome below the content
         self._question = question
         self.approval_hash = approval_hash
         self.opened = self.clock()
@@ -1422,6 +1450,12 @@ class ApprovalScreen(ModalScreen[None]):
                 area.border_title = plain("proposed content (from outside the harness)")
                 yield Static(rows_content(rows_of_plain_text("\n".join(self._content)),
                                           strip_gutter=True), markup=False)
+            # loop-prompt-economy D5: the technical fields after the change, harness chrome
+            # outside the foreign area; not part of what Approve needs to have been shown.
+            details = Static(rows_content(harness_rows(self._details, None)), markup=False,
+                             id="approval-details")
+            details.display = bool(self._details)
+            yield details
             yield Static(plain(""), markup=False, id="approval-more")
             yield Static(plain(self._question, "bold"), markup=False, id="approval-question")
             with Horizontal(id="approval-buttons"):
@@ -1736,6 +1770,7 @@ class HarnessApp(App[int]):
                     background: $box-fill; }
     #approval-header { height: auto; }
     #approval-content { height: 1fr; border: round $foreign-frame; }
+    #approval-details { height: auto; }
     #approval-more { height: auto; }
     #approval-question { height: auto; margin: 0 0 $row 0; }
     #approval-message { height: auto; }
@@ -2032,6 +2067,18 @@ class HarnessApp(App[int]):
                                      height_of=self._height_of(False)))
         self._follow()
 
+    def show_folded(self, rows: list[Row], summary: str, excerpt: str,
+                    label: str | None) -> None:
+        """loop-prompt-economy D3: one foreign block folded to its line (`summary`, the
+        harness's words, and `excerpt`, foreign), until the person opens it (enter or a
+        click, like any block). Titled with the provider when it is a reply."""
+        turn = self._turn()
+        block = ForeignBlock(rows, label or FOREIGN_TITLE, kind=DETAIL,
+                             preview=self._preview(), height_of=self._height_of(True),
+                             folded=(summary, one_line(excerpt)))
+        turn.add(block)
+        self._follow()
+
     def show_rows(self, rows: list[Row], label: str | None) -> None:
         """Consecutive rows of one kind make one block: harness rows a plain block, foreign
         rows a bordered one (D3). Each block folds as collapsible-blocks D1 says."""
@@ -2271,8 +2318,8 @@ class HarnessApp(App[int]):
         return super().push_screen(*args, **kwargs)
 
     def open_approval(self, header: list[str], content: list[str], approval_hash: str,
-                      question: str) -> None:
-        screen = ApprovalScreen(header, content, approval_hash, question)
+                      question: str, details: list[str] | None = None) -> None:
+        screen = ApprovalScreen(header, content, approval_hash, question, details or [])
         self._approval = screen
         self.push_screen(screen)
 

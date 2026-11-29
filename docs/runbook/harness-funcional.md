@@ -331,6 +331,46 @@ cat "$w/mcpstate/calls.log"
 
 La vuelta del resultado al modelo (`/send`, fila 8) todavía no existe: hasta entonces, esa parte del Nivel 5 se practica a mano, con el ejercicio de la pieza 9 de la guía («tú eres el bucle»).
 
+### Menos texto enviado y en pantalla (`loop-prompt-economy`, sin mergear)
+
+Diseño: `openspec/changes/loop-prompt-economy/design.md`.
+
+**Lo que se envía.** En un `/agent`, la vuelta 1 lleva las reglas del plan y el catálogo enteros. Las vueltas siguientes llevan solo los resultados y un recordatorio corto con el nonce nuevo («los mismos de la vuelta N»), salvo que la conversación del proveedor no esté garantizada. En ese caso vuelven a llevarlo todo, y la línea del envío dice por qué:
+
+| motivo | cuándo |
+|---|---|
+| `correction` | es un turno de corrección |
+| `no_anchor` | aún no hay una vuelta con las reglas enteras que tenga respuesta |
+| `provider_forgets` | el proveedor no declara que conserva su conversación |
+| `no_conversation` | el proveedor informa de su conversación y no hay ninguna ligada |
+| `conversation_changed` | otra conversación remota (un `/new`, un reinicio que la perdió) |
+| `session_not_active` | la sesión ya no está activa |
+| `catalogue_changed` | `/workspace off`, una lista local editada |
+| `mode_changed` | otro `/mode` |
+
+**Lo que se muestra.** `/output` dice el estilo; `/output concise|normal|explain` lo cambia para la sesión; `HARNESS_OUTPUT` da el defecto (sin él, `concise`). `/status` lo muestra.
+
+| | `concise` (defecto) | `normal` | `explain` |
+|---|---|---|---|
+| cada envío | una línea | plegado | entero |
+| plan crudo | una línea | plegado | entero |
+| resultado de un paso | una línea | entero | entero |
+| reglas y catálogo de la vuelta 1 | no | no | enteros |
+| detalles de la caja de un fichero | 4 líneas | 4 líneas | uno por línea |
+
+- `/detail N` muestra entero lo que una línea plegada numera (las 32 últimas de la conversación).
+- En los tres estilos se muestran enteros los rechazos, los errores, un paso que falló, las cajas y cada «nothing was written/sent».
+- Lo enviado, lo registrado y lo hasheado no cambian con el estilo.
+
+```sh
+uv run python scripts/demo_code_mode_loop.py   # paso b: chars per send; paso j: los tres estilos
+```
+
+**PASS si:**
+- termina en `demo: PASS`;
+- el paso b imprime `chars per send: [2186, 1126, 1123], total 4435`;
+- antes de este change, en `82f23e8`, eran `[2186, 2341, 2338]`, 6 865 en total.
+
 ---
 
 ## Día a día

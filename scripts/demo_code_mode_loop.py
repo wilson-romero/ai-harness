@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shlex
 import sqlite3
 import sys
@@ -43,6 +44,10 @@ AGENT = f"/agent {QUESTION}"
 FINAL = "Respuesta final sintetica: demo-alpha y demo-beta tienen datos."
 SUMMARY = "Resumen sintetico: se leyeron los proyectos; no queda nada pendiente."
 CLOSING = "turno de cierre, tras"
+# loop-prompt-economy: the rules of a plan, whole (a delta turn says only that they are the same)
+RULES = "Reglas del plan (ai-harness/plan/1):"
+# The output style `concise` (the default) shows each sent turn as one line; these show it whole.
+DETAILS = [f"/detail {n}" for n in range(1, 13)]
 
 
 def turn(k: int) -> str:
@@ -115,8 +120,17 @@ def demo() -> list[str]:
 
         step("(b) three turns: two plans of reads by rule, then the answer")
         text, provider = converse(data, mcp, {turn(1): plan_reply(ALPHA),
-                                              turn(2): plan_reply(BETA), turn(3): FINAL}, on)
+                                              turn(2): plan_reply(BETA), turn(3): FINAL}, on,
+                                  lines=[AGENT, *DETAILS])
         check(provider.calls == 3, f"exactly 3 questions should be sent, not {provider.calls}")
+        sizes = [len(prompt) for prompt in provider.prompts]
+        print(f"chars per send: {sizes}, total {sum(sizes)}")
+        check(RULES in provider.prompts[0] and all(RULES not in prompt and "no se repiten"
+                                                   in prompt for prompt in provider.prompts[1:]),
+              "turns 2 and 3 should leave out the rules and the catalogue turn 1 sent")
+        before = text.split("\ndetail 1: ")[0]
+        check("Demo Alpha" not in before and "shows it whole" in before,
+              "concise (the default) shows each send, plan and result as one line")
         check(mcp.calls() == ["call get_project_metadata"] * 2, "two reads, once each")
         check(text.count("running plan:") == 2 and "Plan approval requested" not in text,
               "both plans should run by rule, without the box")
@@ -196,11 +210,28 @@ def demo() -> list[str]:
 
         step("(i) a credential at the cut: masked alike on screen and in what is sent")
         cut = McpList(work / "corte", "cut-credential", tools=AUTO)
-        text, provider = converse(data, cut, {turn(1): plan_reply(ALPHA), turn(2): FINAL}, on)
+        text, provider = converse(data, cut, {turn(1): plan_reply(ALPHA), turn(2): FINAL}, on,
+                                  lines=[AGENT, *DETAILS])
         check(CUT_TOKEN not in provider.prompts[1] and "[REDACTED:github]" in provider.prompts[1],
               "the token the cut reveals should be masked in what is sent")
         check(provider.prompts[1] in text.replace("\n| ", "\n"),
               "the screen shows the very bytes sent")
+
+        step("(j) the output styles: concise, normal, explain show more or less, send the same")
+        sent = {}
+        for style in ("concise", "normal", "explain"):
+            text, provider = converse(work / f"datos-{style}", mcp,
+                                      {turn(1): plan_reply(ALPHA), turn(2): FINAL}, on,
+                                      lines=[f"/output {style}", AGENT])
+            sent[style] = [re.sub(r"\b[0-9a-f]{16}\b", "X" * 16, p) for p in provider.prompts]
+            check(f"output: {style}:" in text, f"/output {style} should be said")
+            shown_rules = f"| {RULES}" in text
+            check(shown_rules == (style == "explain"),
+                  "only explain shows the instructions of turn 1")
+            check(("| {\"format\": \"ai-harness/plan/1\"" in text) == (style == "explain"),
+                  "only explain shows the raw plan JSON")
+        check(sent["concise"] == sent["normal"] == sent["explain"],
+              "the style never changes what is sent")
     return []
 
 

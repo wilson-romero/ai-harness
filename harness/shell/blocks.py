@@ -38,6 +38,9 @@ SKILL = "skill"  # a skill's step bookkeeping: metadata, collapsed by default
 RESULT = "result"  # how a skill run ended and what it applied: never folded by default
 ALERT = "alert"  # an error, a warning, an interruption: never folded by default
 NOTICE = "notice"  # any other harness output
+# loop-prompt-economy D3: foreign text the harness folds by default under its own summary
+# line (what a loop turn sent, a plan's reply); one keypress opens it.
+DETAIL = "detail"
 METADATA = frozenset({CONTEXT, SKILL})
 ALWAYS_WHOLE = frozenset({ALERT, LISTING, EXACT, RESULT})
 
@@ -187,6 +190,8 @@ def default_fold(kind: str, rows: list[Row], preview: int,
     of the pane than the preview (and its grace), then folded."""
     if kind in ALWAYS_WHOLE:
         return Fold.EXPANDED
+    if kind == DETAIL:
+        return Fold.COLLAPSED
     if kind == REPLY:
         chars = 0
         for row in rows:

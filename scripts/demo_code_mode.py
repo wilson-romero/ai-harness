@@ -93,7 +93,10 @@ def demo() -> list[str]:
               "/pla should be refused as a command, with nothing sent")
 
         step("(d) scripted terminal types the code: the two reads run, once, shown here only")
-        text, calls = converse(data, mcp, plan_reply(ALPHA, BETA), [CODE])
+        # The output style `concise` (the default, loop-prompt-economy) shows each result as
+        # one line; `/detail N` shows it whole.
+        text, calls = converse(data, mcp, plan_reply(ALPHA, BETA), [CODE],
+                               lines=[f"/plan {QUESTION}", "/detail 2", "/detail 3"])
         check(calls == 1, f"exactly one question should reach the provider, not {calls}")
         check(mcp.calls() == ["call get_project_metadata"] * 2, "both steps should run once")
         check("Demo Alpha" in text and "Demo Beta" in text, "both results should be shown")

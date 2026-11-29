@@ -31,7 +31,9 @@ READ_ENV = {"id": "e", "server": "workspace", "tool": "read", "args": {"path": "
 READ_HOSTILE = {"id": "h", "server": "workspace", "tool": "read",
                 "args": {"path": "hostile.txt"}}
 FINAL = "Respuesta final sintetica: greet saluda y add suma."
-ON = {"HARNESS_LOOP_PROVIDERS": "mock"}
+ON = {"HARNESS_LOOP_PROVIDERS": "mock", "HARNESS_OUTPUT": "normal"}
+# These tests read the results on screen: the output style `normal` shows them whole
+# (loop-prompt-economy D6). The default, `concise`, is tested in test_loop_prompt_economy.
 NO_LIST = LoadedConfig(None)
 
 
@@ -61,7 +63,7 @@ def folder(tmp_path):
 def _run(conn, data_dir, provider, lines, approvals=(), environ=None, config=NO_LIST):
     terminal = ScriptedTerminal(list(lines), list(approvals))
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
-                                           environ=dict(environ or {}),
+                                           environ={"HARNESS_OUTPUT": "normal", **(environ or {})},
                                            mcp_config=lambda: config)
     asyncio.run(conversation.run())
     return terminal, conversation
@@ -220,7 +222,8 @@ def test_a_path_outside_the_pattern_refuses_the_plan_before_anything_runs(
 def _agent(conn, data_dir, folder, responses, *, synthetic=True, approvals=(), before=()):
     provider = Recording(responses, synthetic)
     terminal, conversation = _run(conn, data_dir, provider, [
-        f"/workspace {folder.root}", *before, f"/agent {QUESTION}"], approvals, environ=ON)
+        f"/workspace {folder.root}", *before, f"/agent {QUESTION}"], approvals,
+        environ={**ON, "HARNESS_OUTPUT": "explain"})  # every turn shown whole as sent (D6)
     return terminal.text, provider
 
 

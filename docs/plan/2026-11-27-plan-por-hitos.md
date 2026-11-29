@@ -86,12 +86,13 @@ Las medidas, en cuatro grupos y por orden:
 4. Planes de varias acciones (ya en `develop`) y, después, referencias entre pasos (una versión 2 del formato del plan), para que una vuelta haga lo que hoy harían tres.
 5. Leer en bloque: una herramienta que devuelve varios ficheros, o varios correos, de una vez.
 6. `/mode quick` para las vueltas mecánicas del lazo, y `deep` solo cuando la persona lo pida.
-7. Memoria por deltas (diseñada en `prompt-economy`): no reenviar el contexto que Copilot ya tiene en la conversación.
+7. Memoria por deltas (diseñada en `prompt-economy`): no reenviar el contexto que Copilot ya tiene en la conversación. *En `loop-prompt-economy` (2026-11-29, sin mergear):* dentro de un `/agent`, las vueltas 2 y siguientes ya no repiten las reglas ni el catálogo mientras la conversación esté garantizada (8 condiciones, `design.md` D1): la demo del bucle pasa de 2 186 + 2 341 + 2 338 = 6 865 a 2 186 + 1 126 + 1 123 = 4 435 caracteres (Mock, macOS).
 
 **V3 · Que se sienta rápido.**
 
 8. Mostrar la respuesta mientras llega, no entera al final.
 9. Mostrar en qué va cada vuelta (enviando, esperando, ejecutando el paso 2 de 3), con su tiempo.
+   *En `loop-prompt-economy` (2026-11-29, sin mergear):* menos texto en pantalla. `/output concise|normal|explain` (`concise` por defecto) deja cada envío, plan y resultado en una línea, plegado o entero; `/detail N` muestra entero lo plegado; la caja de un cambio de fichero muestra primero el cambio.
 
 **V4 · Un segundo modelo para lo mecánico. Es una decisión del dueño, no está planificada.** La interfaz de proveedor ya admite otro modelo. Uno con API y llamadas a herramientas nativas haría las vueltas mecánicas en 1–2 s y dejaría Copilot para razonar. Pero cambia la premisa del proyecto («el modelo es Copilot Web») y depende de lo que el dueño tenga permitido usar. Solo se estudia si V1 a V3 no bastan.
 

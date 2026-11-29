@@ -269,7 +269,8 @@ def test_after_send_off_the_launch_line_of_a_new_session_says_it_is_off(conn, da
 def test_with_the_mock_the_launch_folder_is_read_and_nothing_else_is_sent(
         conn, data_dir, folder):
     provider = Recording({QUESTION: plan_reply(READ_APP)})
-    text, _, _ = _start(conn, data_dir, folder.root, [f"/plan {QUESTION}"], provider=provider)
+    text, _, _ = _start(conn, data_dir, folder.root, [f"/plan {QUESTION}"], provider=provider,
+                        environ={"HARNESS_OUTPUT": "normal"})  # results whole (D6)
     assert "def greet(name: str) -> str:" in text
     assert len(provider.prompts) == 1  # /plan never sends results
     assert str(folder.root.resolve()) not in provider.prompts[0]  # the catalogue has no path

@@ -43,7 +43,13 @@ def mcp(tmp_path, hang_guard) -> McpList:  # noqa: F811
     return McpList(tmp_path / "mcp")
 
 
+# These tests read the results on screen: the output style `normal` shows them whole
+# (loop-prompt-economy D6). The default, `concise`, is tested in test_loop_prompt_economy.
+SHOWN = {"HARNESS_OUTPUT": "normal"}
+
+
 def _run(conn, data_dir, mcp, provider, lines, approvals=(), **options):
+    options.setdefault("environ", SHOWN)
     terminal = ScriptedTerminal(list(lines), list(approvals))
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
                                            mcp_config=options.pop("mcp_config", mcp.load),

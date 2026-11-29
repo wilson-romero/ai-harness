@@ -23,6 +23,8 @@ from harness.shell.commands import (
     INPUT_PATH,
     MODE,
     MODES,
+    OUTPUT,
+    OUTPUT_STYLES,
     PATH,
     PROJECT,
     PROJECT_OR_NAME,
@@ -299,6 +301,11 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
         if args:
             return NONE  # /mode takes one value at most
         items = [Item(mode, "response mode", MODE_ITEM) for mode in MODES]
+        return Suggestions(start, word, tuple(rank(word, items)))
+    if takes == OUTPUT:
+        if args:
+            return NONE  # /output takes one value at most
+        items = [Item(style, "output style", MODE_ITEM) for style in OUTPUT_STYLES]
         return Suggestions(start, word, tuple(rank(word, items)))
     return NONE
 
