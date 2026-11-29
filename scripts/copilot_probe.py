@@ -541,10 +541,11 @@ async def sample_send(
     of what changed (DETAIL_JS), a send that cannot settle may end sooner (`gave_up`), and one
     that read no turn says what follows the user turn (STRUCTURE_JS).
 
-    The reply is the provider's: the first assistant turn after the new user turn, found by
-    the provider's own `reply_turn` from the last user turn before sending, never by a count
-    (bugfix/probe-long-prompts: a page that unmounts older turns while it replies keeps the
-    count where it was, and the probe then read no turn at all).
+    With `provider_text` (`speed`) the reply is the provider's: the first assistant turn after
+    the new user turn, found by the provider's own `reply_turn` from the last user turn before
+    sending, never by a count (bugfix/probe-long-prompts: a page that unmounts older turns
+    while it replies keeps the count where it was, and the probe then read no turn at all).
+    Without it (`measure`) the reply is the turn after the count before sending, as in P4.
     """
     code_label = locators.code_language.css_selector() if locators.code_language else None
     assistant = locators.assistant_turn.resolve(page)
@@ -569,9 +570,17 @@ async def sample_send(
     resubmitted = confirmed = False
     while True:
         t_ms = (time.monotonic() - started) * 1000
-        new_user, answer = await reply_turn(users, assistant, last_user)
+        if provider_text:
+            new_user, answer = await reply_turn(users, assistant, last_user)
+            left = new_user is not None
+        else:
+            # `measure` keeps its own count, the truth of P4 (a page that never shows the
+            # user turn is still measured there; the provider could not use it, and says so).
+            new_user = None
+            answer = before if await assistant.count() > before else None
+            left = await users.count() > users_before
         if not confirmed:
-            confirmed = new_user is not None or await read_length(composer) == 0
+            confirmed = left or await read_length(composer) == 0
             if not confirmed and not resubmitted and t_ms >= RESUBMIT_AFTER_MS:
                 # Nothing left the editor and no turn was added: the key press was lost (the
                 # page was still rendering). Pressing again cannot send the prompt twice.
