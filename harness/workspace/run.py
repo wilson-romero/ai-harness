@@ -7,13 +7,15 @@ The command model, in order:
   shell operator (`|`, `>`, `&&`, `;`...) is refused, so that nobody believes there is a
   pipe: the harness starts the program directly and passes every word literally (`*`, `$HOME`
   and `a|b` reach it as written).
-- **the program** (D2): a bare name is looked up on the PATH the conversation had when it
-  started, keeping only its absolute entries; a word with a separator is a path, relative to
-  the working directory. The absolute path found is what is shown, hashed and started, and
-  its identity (device, inode, size, mtime) is checked again just before the start. Shells,
-  elevation and group escapes (`sh`, `cmd`, `powershell`, `sudo`, `env`, `setsid`...) and
-  batch files (`.bat`, `.cmd`, which Windows hands to `cmd.exe`) are refused by name: a speed
-  bump against a shell string by another door, not a boundary (any program can start one).
+- **the program** (D2): a bare name is looked up by hand (`find_on_path`, never
+  `shutil.which`, which on Windows tries the current directory first and reads the live
+  PATHEXT) in the absolute entries of the PATH the conversation had when it started, with the
+  PATHEXT it had then; a word with a separator is a path, relative to the working directory.
+  The absolute path found is what is shown, hashed and started, and its identity (device,
+  inode, size, mtime, ctime) is checked again just before the start. Shells, elevation and
+  batch files (`.bat`, `.cmd`, which Windows hands to `cmd.exe`) are refused by name: a
+  convenience against a shell string by another door, not a control (any program can start
+  one, and a renamed copy is not seen).
 - **the working directory** (D3): the work folder, or a folder inside it named as a relative
   path, confined like a read (`paths.check_relative`, `locate`, the deny rules): never a link,
   never outside.
@@ -23,10 +25,11 @@ The command model, in order:
 The run (D5-D7): started with the MCP SDK's helper in a kill scope of its own (a new process
 group on POSIX, a Job Object on Windows; no branch by platform here), stdin closed at once,
 both streams read while it runs and kept as a head and a tail within caps, the rest counted.
-At the timeout, at a stop (Ctrl+C) or once the program has exited, the whole tree is ended
-(`mcp.client._end_tree`: SIGTERM, 2 s, SIGKILL to the group; the job on Windows). There is no
-sandbox: the program runs with the person's account and can read, change and delete what the
-person can, use the network and start programs outside the group (`setsid` from inside).
+At the timeout, at a stop (Ctrl+C) or once the program has exited, its process group is
+ended (`mcp.client._end_tree`: SIGTERM, 2 s, SIGKILL to the group; the job on Windows); a
+program that left the group (`setsid`, a double fork) is not tracked. There is no sandbox: the
+program runs with the person's account and can read, change and delete what the person can,
+use the network and start programs outside the group.
 """
 
 from __future__ import annotations
@@ -34,8 +37,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import os
-import shutil
+import secrets
 import stat
 import threading
 import time
@@ -52,7 +56,7 @@ from harness.core.errors import HarnessError
 from harness.mcp.client import BASE_ENV_NAMES, StopSignal, _end_tree
 from harness.memory.paths import is_within
 from harness.skills.approvals import is_invisible
-from harness.text.redaction import redact
+from harness.text.redaction import _PEM_BEGIN, _PEM_END, private_key_spans, redact
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import (
     LINE_SEPARATORS,
@@ -116,17 +120,19 @@ RUN_RESULT_CODES = (OK, *RUN_CODES, *STOP_CODES, "uncertain")
 ARGUMENT_CODES = frozenset({"argv_empty", "argv_too_long", "argv_invalid_character",
                             "shell_syntax", "timeout_invalid"})
 
+# `find`'s own terminator: after one of these, a lone `;` is a word `find` reads, not a shell
+# operator (there is no shell to read it); one `;` per action.
+FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 SHELL_OPERATORS = frozenset({"|", "||", "&", "&&", ";", ";;", ">", ">>", "<", "<<", "<<<",
                              "2>", "2>>", "2>&1", ">&", "&>", "|&", "(", ")", "`"})
 # Compared with the name's casefold, without `.exe`: of the path found and of what it resolves to.
+# A convenience, not a control (review of #63, finding 9): a program can start a shell or
+# leave the group by itself, and a renamed copy of `sh` is not seen. Only the names with a
+# clear reason: a shell turns its argument back into a shell string (what D1 rules out), and
+# an elevation asks a password on a stdin that is closed, or runs as another account.
 REFUSED_PROGRAMS = frozenset({
-    # shells: a command string is a shell string by another door
-    "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "ash", "busybox",
-    "cmd", "powershell", "pwsh", "wsl", "osascript",
-    # elevation: a password prompt on a terminal the harness owns
-    "sudo", "doas", "su", "pkexec", "runas",
-    # escapes: around the environment allow-list or out of the process group
-    "env", "setsid", "nohup", "disown", "daemonize", "start-stop-daemon",
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "cmd", "powershell", "pwsh",
+    "sudo", "doas", "su", "runas",
 })
 REFUSED_SUFFIXES = (".bat", ".cmd")
 
@@ -165,6 +171,7 @@ def check_argv(argv: list[str] | tuple[str, ...]) -> tuple[str, ...]:
     if len(words) > ARGV_MAX_ITEMS:
         raise RunRefused("argv_too_long", f"a command has at most {ARGV_MAX_ITEMS} words")
     total = 0
+    action_open = False  # a `find` action waits for its `;`
     for word in words:
         if not isinstance(word, str):
             raise RunRefused("argv_invalid_character", "every word of a command is text")
@@ -177,14 +184,27 @@ def check_argv(argv: list[str] | tuple[str, ...]) -> tuple[str, ...]:
         if any(is_invisible(c) or c in LINE_SEPARATORS or c in "\n\x00" for c in word):
             raise RunRefused("argv_invalid_character",
                              "a word holds a control, invisible or bidirectional character")
+        if any(_odd_space(c) for c in word):
+            raise RunRefused("argv_invalid_character", "a word holds a space other than "
+                             "U+0020 (it would look like two words)")
         if unicodedata.normalize("NFC", word) != word:
             raise RunRefused("argv_invalid_character", "a word is not in Unicode NFC form")
+        if word in FIND_ACTIONS:
+            action_open = True
+        elif word == ";" and action_open:
+            action_open = False
+            continue
         if word in SHELL_OPERATORS:
             raise RunRefused("shell_syntax", f"{word!r} is a shell operator and the harness "
                              "runs no shell: no pipe, redirection or chaining; run one program")
     if total > ARGV_MAX_BYTES:
         raise RunRefused("argv_too_long", f"a command is at most {ARGV_MAX_BYTES} bytes")
     return words
+
+
+def _odd_space(c: str) -> bool:
+    """A blank that is not U+0020: a Unicode space separator or the braille blank."""
+    return c != " " and (unicodedata.category(c) == "Zs" or c == "\u2800")
 
 
 def check_timeout(timeout_s: int) -> int:
@@ -229,7 +249,10 @@ def command_env(environ: Mapping[str, str]) -> dict[str, str]:
 class Program:
     found: Path  # absolute, as found: what is started (a venv's `python` must stay a link)
     real: Path  # what it resolves to, shown when it differs
-    identity: tuple[int, int, int, int]  # st_dev, st_ino, st_size, st_mtime_ns (following links)
+    # st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns (following links). On POSIX the ctime
+    # changes with any write or `utime`; on Windows st_ctime is the creation time, so a rewrite
+    # in place that restores the mtime is seen there only by its size (known debt 20).
+    identity: tuple[int, int, int, int, int]
     inside: str | None  # its path relative to the work folder, when it is a file of it
 
 
@@ -238,17 +261,47 @@ def _stem(name: str) -> str:
     return name[:-4] if name.endswith(".exe") else name
 
 
-def _identity(info: os.stat_result) -> tuple[int, int, int, int]:
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def resolve_program(word: str, *, search_path: str, cwd: Path, root: Root) -> Program:
+def find_on_path(word: str, *, entries: tuple[str, ...], pathext: str) -> Path | None:
+    """A bare program name looked up by hand in `entries` (absolute folders, in order), with
+    the extensions of `pathext` (the PATHEXT frozen at start; empty where there is none). Never
+    the current directory and never the live environment. A hit is a regular file with the
+    execute permission whose folder is one of `entries`."""
+    if not word or "/" in word or "\\" in word or word in (".", ".."):
+        return None
+    extensions = [ext for ext in pathext.split(";") if ext] if pathext else []  # always ";"
+    if extensions and not any(word.casefold().endswith(ext.casefold()) for ext in extensions):
+        names = [word + ext for ext in extensions]
+    else:
+        names = [word]
+    for entry in entries:
+        folder = Path(entry)
+        if not folder.is_absolute():
+            continue
+        for name in names:
+            candidate = folder / name
+            try:
+                info = os.stat(candidate)
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode) and os.access(candidate, os.X_OK) and \
+                    candidate.parent == folder:
+                return candidate
+    return None
+
+
+def resolve_program(word: str, *, search_path: str, cwd: Path, root: Root,
+                    pathext: str = "") -> Program:
     """The program a command's first word names (see the module docstring)."""
     if "/" in word or "\\" in word:
         candidate = Path(word)
         found = Path(os.path.normpath(candidate if candidate.is_absolute() else cwd / word))
     else:
-        hit = shutil.which(word, path=search_path) if search_path else None
+        entries = tuple(entry for entry in search_path.split(os.pathsep) if entry)
+        hit = find_on_path(word, entries=entries, pathext=pathext)
         if hit is None:
             raise RunRefused("command_not_found", "the program is not on the PATH the harness "
                              "had at start (only its absolute entries are searched)")
@@ -265,9 +318,9 @@ def resolve_program(word: str, *, search_path: str, cwd: Path, root: Root) -> Pr
             raise RunRefused("program_refused", "a batch file runs through cmd.exe, a shell; "
                              "the harness runs no shell")
         if _stem(name) in REFUSED_PROGRAMS:
-            raise RunRefused("program_refused", f"{_stem(name)!r} is a shell, an elevation or a "
-                             "way out of the process group or of the environment list; run the "
-                             "program itself")
+            raise RunRefused("program_refused", f"{_stem(name)!r} is a shell or an elevation; "
+                             "run the program itself (this list of names is a convenience, not "
+                             "a control)")
     inside = None
     for path in (real, found):
         if is_within(path, root.path):
@@ -334,7 +387,7 @@ def prepare(root: Root, argv: list[str], *, cwd: str | None, timeout_s: int,
     directory, relative = locate_cwd(root, cwd)
     env = command_env(environ)
     program = resolve_program(words[0], search_path=env.get("PATH", ""), cwd=directory,
-                              root=root)
+                              root=root, pathext=env.get("PATHEXT", ""))
     info = os.stat(directory)
     return Command(words, program, directory, relative, (info.st_dev, info.st_ino), env,
                    timeout_s)
@@ -373,8 +426,16 @@ def canonical(command: Command) -> bytes:
                       ensure_ascii=True).encode("ascii")
 
 
-def command_hash(command: Command, *, session: str, source: str, folder: str) -> str:
-    data = json.dumps({"session": session, "source": source, "folder": folder},
+def box_nonce() -> str:
+    """A value of one box: the same command asked twice gets two hashes, so the code of one
+    box never approves another (review of #63, finding 8)."""
+    return secrets.token_hex(16)
+
+
+def command_hash(command: Command, *, session: str, source: str, folder: str,
+                 nonce: str) -> str:
+    data = json.dumps({"session": session, "source": source, "folder": folder,
+                       "nonce": nonce},
                       sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
     return hashlib.sha256(HASH_DOMAIN + data + canonical(command)).hexdigest()
 
@@ -384,7 +445,8 @@ def shown_argv(argv: tuple[str, ...] | list[str]) -> str:
     reading only: the words are passed as a list, never re-split."""
     shown = []
     for word in argv:
-        safe = "".join(f"<U+{ord(c):04X}>" if is_invisible(c) or c == "\n" else c for c in word)
+        safe = "".join(f"<U+{ord(c):04X}>" if is_invisible(c) or c == "\n" or _odd_space(c)
+                       else c for c in word)
         shown.append(f'"{safe}"' if (not safe or any(c in safe for c in ' "\'\t')) else safe)
     return " ".join(shown)
 
@@ -530,10 +592,37 @@ def _kept_lines(capture: Capture) -> tuple[list[str], list[str], int, int]:
     if capture.dropped == 0:
         rows, count = _lines(head + tail)
         return rows, [], 0, count
+    open_key = any(end == len(head) for _, end in private_key_spans(head))
+    tail, masked = _key_across_the_cut(tail, open_key)
     head = head[: head.rfind("\n") + 1] if "\n" in head else ""
-    tail = tail[tail.find("\n") + 1:] if "\n" in tail else ""
+    if not masked:
+        tail = tail[tail.find("\n") + 1:] if "\n" in tail else ""
     (first, one), (last, two) = _lines(head), _lines(tail)
-    return first, last, capture.dropped, one + two
+    return first, last, capture.dropped, one + two + masked
+
+
+_KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{16,}")
+KEY_MASK = "[REDACTED:private-key]"
+
+
+def _key_across_the_cut(tail: str, open_key: bool) -> tuple[str, int]:
+    """The tail, with the end of a private key cut by the head/tail bound masked (review of
+    #63, finding 3): `redact` sees the head and the tail apart, so a tail that holds an END
+    line before any BEGIN is a key's body up to it, and so are the base64 lines it starts with
+    when the head left a key open. The PEM key is the only pattern of `redact` that spans
+    lines; a one-line credential cut at the bound is dropped with its partial line."""
+    end = _PEM_END.search(tail)
+    begin = _PEM_BEGIN.search(tail)
+    if end is not None and (begin is None or end.start() < begin.start()):
+        stop = tail.find("\n", end.end())
+        return KEY_MASK + ("\n" + tail[stop + 1:] if stop >= 0 else ""), 1
+    if open_key:
+        lines = tail.split("\n")
+        body = 1  # the first line is partial: masked with the rest of the body
+        while body < len(lines) and _KEY_BODY.fullmatch(lines[body].strip()):
+            body += 1
+        return "\n".join([KEY_MASK, *lines[body:]]), 1
+    return tail, 0
 
 
 def _lines(text: str) -> tuple[list[str], int]:
@@ -589,8 +678,8 @@ def render(result: RunResult) -> Shown:
 def status_line(command: Command, result: RunResult) -> str:
     """One line of the harness about a finished run: never output text."""
     took = f"{result.duration_ms / 1000:.1f} s"
-    tree = "its process tree was ended" if result.tree_ended else \
-        "WARNING: something it started may still be running"
+    tree = ("its process group was ended; a program that left the group is not tracked"
+            if result.tree_ended else "WARNING: something it started may still be running")
     if result.stop == "timeout":
         return (f"stopped at its timeout of {command.timeout_s} s after {took}; {tree}")
     if result.stop == "interrupted":

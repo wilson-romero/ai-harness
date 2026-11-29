@@ -84,7 +84,7 @@ def test_options_set_the_working_directory_and_the_timeout(conn, data_dir, work)
                                           encoding="utf-8")
     terminal = converse(conn, data_dir, work,
                         ["/run --cwd src --timeout 7 -- python where.py"], [CODE])
-    assert "cwd:      src in " in terminal.text
+    assert "cwd:     src in " in terminal.text
     assert "timeout 7 s" in terminal.text
     assert any(line.endswith("src") for line in terminal.foreign())
 
@@ -177,7 +177,7 @@ def test_ctrl_c_during_a_run_ends_its_tree(conn, data_dir, work):
     terminal = converse(conn, data_dir, work, ["/run --timeout 60 python slow.py"], [CODE],
                         during=press_later)
     assert "interrupted (Ctrl+C) after" in terminal.text
-    assert "its process tree was ended" in terminal.text
+    assert "its process group was ended" in terminal.text
     assert rows(conn, "SELECT state, code, stop_reason FROM workspace_runs") == [
         ("completed", "interrupted", "interrupted")]
 
@@ -185,15 +185,32 @@ def test_ctrl_c_during_a_run_ends_its_tree(conn, data_dir, work):
 # -- the full screen ------------------------------------------------------------------------------
 
 
-async def test_the_full_screen_runs_with_its_buttons(tmp_path):
-    work = tmp_path / "work"
+def _long_program(tmp_path: Path, length: int) -> str:
+    """A PATH entry of about `length` characters whose `python` is this interpreter: what the
+    box shows does not depend on where the checkout lives (review of #63, finding 11)."""
+    from tests.conftest import make_symlink
+
+    folder = tmp_path
+    while len(str(folder)) < length:
+        folder = folder / ("very-long-folder-name-" + "x" * 20)
+    folder.mkdir(parents=True)
+    make_symlink(folder / "python", Path(sys.executable))
+    return str(folder)
+
+
+@pytest.mark.parametrize(("size", "length"), [(SIZE, 0), ((80, 32), 300), ((80, 32), 900),
+                                             ((80, 24), 300)],
+                         ids=["default", "80-columns-300", "80-columns-900", "80x24-300"])
+async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
+    work = tmp_path / ("work-" + "w" * min(max(length // 3, 1), 200))
     work.mkdir()
     (work / "mark.py").write_text(MARK, encoding="utf-8")
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
-    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ={"PATH": PATH},
+    path = _long_program(tmp_path / "bin", length) if length else PATH
+    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ={"PATH": path},
               mcp_config=lambda: NO_LIST)
-    async with tui.app.run_test(size=SIZE) as pilot:
+    async with tui.app.run_test(size=size) as pilot:
         await tui.send(pilot, f"/workspace {work}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
         await tui.send(pilot, "/run python mark.py pantalla")

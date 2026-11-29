@@ -15,7 +15,7 @@ of this process as the only program on the PATH:
 3. the same `/run`, approved: the check passes (exit 0);
 4. the NO cases: a rejected box, a pipe, a working directory outside, a short form, a reply of
    the model that says `/run`, a non-interactive terminal;
-5. the timeout: a command whose child never ends is stopped and its whole tree is ended;
+5. the timeout: a command whose child never ends is stopped and its process group is ended;
 6. the loop's seam (`run_step`): a run the model proposes asks the same box, and under
    `/workspace send off` its output is not sent back;
 7. the audit: argv as a keyed hash, no argument, path or output in any row.
@@ -138,11 +138,11 @@ def demo() -> list[str]:
         check("Run approval requested" in text and "not run: python check.py: undecided" in text,
               "a non-interactive terminal ran a command")
 
-        step("(5) the timeout ends the whole tree")
+        step("(5) the timeout ends the process group")
         started = time.monotonic()
         text = converse(["/run --timeout 2 python tree.py"], [CODE])
         took = time.monotonic() - started
-        check("stopped at its timeout of 2 s" in text and "its process tree was ended" in text,
+        check("stopped at its timeout of 2 s" in text and "its process group was ended" in text,
               "the timeout was not said")
         beats = (work / "beat.txt").read_text()
         time.sleep(0.5)

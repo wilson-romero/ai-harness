@@ -40,9 +40,11 @@ from harness.workspace.write_flow import Asker, ask
 RUN_BUTTON_QUESTION = ("Approve runs this one command now, exactly as shown; Reject runs "
                        "nothing.")
 RUN_STATES = ("refused", "not_approved", "running", "completed", "uncertain")
-WARNING = ("your account, NO sandbox: it can read, change and delete your files and use the "
+WARNING = ("your account, NO sandbox: it can read, change and delete your files, read your "
+           "credential files under HOME (~/.ssh, ~/.aws, ~/.npmrc, ~/.netrc) and use the "
            "network; pytest, npm test or make run this folder's code, which the model may have "
-           "written: approving the command approves that code too")
+           "written: approving the command approves that code too; the refused names (shells, "
+           "sudo) are a convenience, not a control")
 PERSON = "/run, typed by you"
 SHOWN_ONLY = "shown here only, sent nowhere"
 ARGV_DOMAIN = b"ai-harness/workspace-run-argv/v1\n"
@@ -249,41 +251,74 @@ def written_here(conn: sqlite3.Connection, key: bytes, session_id: str,
 # -- the box --------------------------------------------------------------------------------------
 
 
+def _outside(value: str) -> bool:
+    if not value:
+        return False
+    posix, windows = PurePosixPath(value), PureWindowsPath(value)
+    return bool(posix.is_absolute() or windows.is_absolute() or windows.drive
+                or value.startswith("~") or ".." in posix.parts or ".." in windows.parts)
+
+
 def outside_words(argv: tuple[str, ...]) -> list[int]:
     """The positions (after the program) of words that name a path outside the folder: an
-    absolute path, a home path or a `..` component, also after `--option=`."""
+    absolute path, a home path or a `..` component, also after a `=` (`--out=/x`, `x=/etc`)
+    or a leading `@` (`@/etc/passwd`). A notice only, best-effort: a program may read a path
+    from any word in any form."""
     found = []
     for position, word in enumerate(argv[1:], start=1):
-        value = word.split("=", 1)[1] if word.startswith("-") and "=" in word else word
-        if not value:
-            continue
-        posix, windows = PurePosixPath(value), PureWindowsPath(value)
-        if (posix.is_absolute() or windows.is_absolute() or windows.drive
-                or value.startswith("~") or ".." in posix.parts or ".." in windows.parts):
+        values = [word, word.split("=", 1)[1] if "=" in word else "", word[1:]
+                  if word.startswith("@") else ""]
+        if any(_outside(value) for value in values):
             found.append(position)
     return found
 
 
-def header_lines(command: run.Command, request: RunRequest, *, where: str, folder: str,
-                 approval_hash: str, expires: str, written: bool) -> list[str]:
-    """The harness's notice of a run: never a word of the command (those are the rows). Kept
-    short: on a 32-row screen the box must still show its rows, or Approve never arms."""
+def file_words(command: run.Command, root: Root) -> list[int]:
+    """The positions (after the program) of words that name an existing file of the work
+    folder, relative to the working directory: read when the command runs, so their content
+    is not part of the approval (review of #63, finding 6). A notice only."""
+    found = []
+    for position, word in enumerate(command.argv[1:], start=1):
+        if not word or word.startswith("-") or _outside(word):
+            continue
+        try:
+            path = (command.cwd / word).resolve(strict=True)
+        except (OSError, ValueError):
+            continue
+        if path.is_file() and path.is_relative_to(root.path.resolve()):
+            found.append(position)
+    return found
+
+
+def _positions(numbers: list[int]) -> tuple[str, bool]:
+    return ", ".join(str(n) for n in numbers), len(numbers) > 1
+
+
+def _how(command: run.Command) -> str:
+    return ("named by its path" if "/" in command.argv[0] or "\\" in command.argv[0]
+            else "found on the PATH of the start")
+
+
+def header_lines(command: run.Command, request: RunRequest, *, folder: str,
+                 approval_hash: str, expires: str, written: bool,
+                 files: list[int] | None = None) -> list[str]:
+    """The harness's notice of a run: no path and no word of the command, so its height does
+    not grow with them (review of #63, finding 11: a long path wrapped the header until the
+    rows had no room and Approve never armed). The program's and the folder's full paths are
+    the first rows of the content, which scrolls."""
     program = command.program
-    found = terminal_safe(str(program.found))
-    real = (f" -> {terminal_safe(program.real.name)}" if program.real != program.found else "")
-    how = ("named by its path" if "/" in command.argv[0] or "\\" in command.argv[0]
-           else "found on the PATH of the start")
-    cwd = ("." if command.cwd_relative == "." else terminal_safe(command.cwd_relative))
     copied = " ".join(name for name in run.ENV_NAMES
                       if name in command.env and name not in run.FIXED_ENV)
     fixed = " ".join(f"{name}={value}" for name, value in run.FIXED_ENV.items())
     lines = [
         "Run approval requested",
-        f"  program:  {found}{real} ({how})",
-        f"  cwd:      {cwd} in {terminal_safe(where)} (keyed hash {folder[:16]})",
+        f"  program:  {terminal_safe(program.real.name)[:64]}, {_how(command)}; its full "
+        f"path and the folder's are the first rows below (work folder keyed hash "
+        f"{folder[:16]})",
         f"  env:      {copied or '-'}, and {fixed}; nothing else",
-        f"  limits:   timeout {command.timeout_s} s, then its whole process tree is ended; "
-        f"stdin closed; output kept to {run.STREAM_MAX_LINES} lines a stream",
+        f"  limits:   timeout {command.timeout_s} s, then its process group is ended (a program "
+        f"that leaves the group is not tracked); stdin closed; output kept to "
+        f"{run.STREAM_MAX_LINES} lines a stream",
         f"  source:   {request.source_label}; output {request.output_to}",
         f"  warning:  {WARNING}",
     ]
@@ -294,18 +329,29 @@ def header_lines(command: run.Command, request: RunRequest, *, where: str, folde
                      f"({terminal_safe(program.inside)}){extra}")
     outside = outside_words(command.argv)
     if outside:
-        many = len(outside) > 1
-        listed = ", ".join(str(n) for n in outside)
+        listed, many = _positions(outside)
         lines.append(f"  paths:    word{'s' if many else ''} {listed} name{'' if many else 's'} "
-                     f"path{'s' if many else ''} outside the work folder")
+                     f"path{'s' if many else ''} outside the work folder (best-effort)")
+    if files:
+        listed, many = _positions(files)
+        lines.append(f"  files:    word{'s' if many else ''} {listed} name{'' if many else 's'} "
+                     f"{'files' if many else 'a file'} of the folder, read when the command "
+                     "runs: their content is not part of this approval" if many else
+                     f"  files:    word {listed} names a file of the folder, read when the "
+                     "command runs: its content is not part of this approval")
     lines += [f"  hash:     {approval_hash}", f"  expires:  {expires} (UTC)"]
     return lines
 
 
-def content_rows(command: run.Command) -> list[str]:
-    """The command on one line, then one row per word exactly as it is passed: the box's
-    foreign content (the words may be the model's)."""
+def content_rows(command: run.Command, *, where: str) -> list[str]:
+    """The command on one line, the program and the folder in full, then one row per word
+    exactly as it is passed (the words may be the model's). It scrolls: any length fits."""
+    program = command.program
+    real = (f" -> {terminal_safe(str(program.real))}" if program.real != program.found else "")
+    cwd = "." if command.cwd_relative == "." else terminal_safe(command.cwd_relative)
     return [f"command: {run.shown_argv(command.argv)}",
+            f"program: {terminal_safe(str(program.found))}{real} ({_how(command)})",
+            f"cwd:     {cwd} in {terminal_safe(where)}",
             *(f"argv[{n}]  {visible(word)}" for n, word in enumerate(command.argv))]
 
 
@@ -386,12 +432,13 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
     written = written_here(conn, key, session, command.program.inside)
     hashed = folder_hmac(key, root)
     approval_hash = run.command_hash(command, session=session, source=request.source,
-                                     folder=hashed)
+                                     folder=hashed, nonce=run.box_nonce())
     asked = asker.clock()
     expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
-    header = header_lines(command, request, where=str(root.path), folder=hashed,
-                          approval_hash=approval_hash, expires=expires, written=written)
-    state, means = ask(asker, header, content_rows(command), approval_hash, asked,
+    header = header_lines(command, request, folder=hashed, approval_hash=approval_hash,
+                          expires=expires, written=written, files=file_words(command, root))
+    state, means = ask(asker, header, content_rows(command, where=str(root.path)),
+                       approval_hash, asked,
                        button_question=RUN_BUTTON_QUESTION)
     if state != "granted":
         call_id = record_run(conn, key, session_id=session, source=request.source, code=run.OK,
@@ -412,7 +459,7 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
             return refuse(refused.code, refused.detail, command, **granted)
         asker.say(f"run: approved; running {terminal_safe(run.shown_argv(argv))[:200]} in "
                   f"{terminal_safe(command.cwd_relative)}, {command.timeout_s} s at most "
-                  "(Ctrl+C stops it and ends its process tree)")
+                  "(Ctrl+C stops it and ends its process group)")
         call_id = new_call_id()
         lock = call_lock(data_dir, call_id)
         lock.acquire()

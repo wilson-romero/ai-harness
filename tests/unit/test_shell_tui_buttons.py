@@ -222,9 +222,11 @@ async def test_a_fractional_scroll_short_of_the_end_is_not_the_end(tmp_path):
 
 async def test_a_window_too_small_for_the_proposal_says_so(tmp_path):
     """Independent review (2026-11-27): at 80x24 the header, the question and the buttons
-    leave the proposal no rows. Approve stays disabled and the box says why."""
+    left the proposal no rows. Since code-run's review of #63 (finding 11) the header takes at
+    most half the box and scrolls, so 80x24 keeps rows; a smaller window still leaves none:
+    Approve stays disabled and the box says why."""
     tui, effect = _skill_tui(tmp_path)
-    async with tui.app.run_test(size=(80, 24)) as pilot:
+    async with tui.app.run_test(size=(80, 14)) as pilot:
         await _approval(tui, pilot)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.3)

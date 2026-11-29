@@ -153,7 +153,7 @@ def test_a_program_of_the_folder_is_found_and_marked_inside(root, folder):
 
 
 @pytest.mark.parametrize("name", ["sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "pwsh",
-                                  "sudo", "su", "env", "setsid", "nohup"])
+                                  "sudo", "su"])
 def test_shells_elevation_and_escapes_are_refused(root, folder, name):
     fake = folder / name
     fake.write_text("#!/bin/sh\n", encoding="utf-8")

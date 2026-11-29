@@ -1734,7 +1734,9 @@ class HarnessApp(App[int]):
                     padding: 0 $box-x;
                     border-title-color: $approval-frame; border-title-style: bold;
                     background: $box-fill; }
-    #approval-header { height: auto; }
+    /* At most half the box: a long header (a narrow window) scrolls, so the proposal
+       always keeps rows and Approve can arm (code-run, review of #63, finding 11). */
+    #approval-header { height: auto; max-height: 50%; overflow-y: auto; }
     #approval-content { height: 1fr; border: round $foreign-frame; }
     #approval-more { height: auto; }
     #approval-question { height: auto; margin: 0 0 $row 0; }

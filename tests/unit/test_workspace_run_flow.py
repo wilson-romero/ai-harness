@@ -97,13 +97,14 @@ def test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox(conn, data
     box = shown[0]
     assert box.startswith("Run approval requested")
     assert 'command: python mark.py --flag "x y"' in box
-    assert f"program:  {Path(PATH, 'python')}" in box
+    assert f"program: {Path(PATH, 'python')}" in box
     assert "(found on the PATH of the start)" in box
-    assert f"cwd:      . in {work.resolve()}" in box
+    assert f"cwd:     . in {work.resolve()}" in box
     assert ("env:      HOME PATH, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 "
             "PYTHONDONTWRITEBYTECODE=1; nothing else") in box
     assert "GITHUB_TOKEN" not in box and "ghp_" not in box
-    assert "timeout 10 s, then its whole process tree is ended; stdin closed" in box
+    assert ("timeout 10 s, then its process group is ended (a program that leaves the group "
+            "is not tracked); stdin closed") in box
     assert "NO sandbox" in box and "your account" in box
     assert "pytest" in box and "approving the command approves that code too" in box
     assert "source:   /run, typed by you; output shown here only, sent nowhere" in box
@@ -242,23 +243,24 @@ def test_a_program_of_the_folder_and_an_outside_path_add_warning_lines(conn, dat
 def test_the_hash_binds_what_the_box_shows(conn, data_dir, session, folder):
     one = run.prepare(folder.root, ["python", "a"], cwd=None, timeout_s=5, environ=ENVIRON)
     hashes = {
-        run.command_hash(one, session=SESSION, source="person", folder="f"),
+        run.command_hash(one, session=SESSION, source="person", folder="f", nonce="n"),
         run.command_hash(run.prepare(folder.root, ["python", "b"], cwd=None, timeout_s=5,
                                      environ=ENVIRON), session=SESSION, source="person",
-                         folder="f"),
+                         folder="f", nonce="n"),
         run.command_hash(run.prepare(folder.root, ["python", "a"], cwd="src", timeout_s=5,
                                      environ=ENVIRON), session=SESSION, source="person",
-                         folder="f"),
+                         folder="f", nonce="n"),
         run.command_hash(run.prepare(folder.root, ["python", "a"], cwd=None, timeout_s=6,
                                      environ=ENVIRON), session=SESSION, source="person",
-                         folder="f"),
+                         folder="f", nonce="n"),
         run.command_hash(run.prepare(folder.root, ["python", "a"], cwd=None, timeout_s=5,
                                      environ={**ENVIRON, "HOME": "/other"}), session=SESSION,
-                         source="person", folder="f"),
-        run.command_hash(one, session=SESSION, source="model", folder="f"),
-        run.command_hash(one, session=SESSION, source="person", folder="g"),
+                         source="person", folder="f", nonce="n"),
+        run.command_hash(one, session=SESSION, source="model", folder="f", nonce="n"),
+        run.command_hash(one, session=SESSION, source="person", folder="g", nonce="n"),
+        run.command_hash(one, session=SESSION, source="person", folder="f", nonce="m"),
     }
-    assert len(hashes) == 7
+    assert len(hashes) == 8
 
 
 # -- the rows -------------------------------------------------------------------------------------

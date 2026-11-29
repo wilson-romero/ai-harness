@@ -1,6 +1,7 @@
 """Structure of the work folder's command runs (code-run design D1, D5).
 
-One way to a process in `harness/workspace/`: `run.py` calls the MCP SDK's
+One way to a command's process in `harness/workspace/` (the other process of the package is
+`workspace-search`'s fixed grep worker, `matcher.py`): `run.py` calls the MCP SDK's
 `_create_platform_compatible_process` exactly once, with a list of words, and imports only the
 `PIPE` constant of `subprocess`. No module of the package or of the conversation has a shell,
 `subprocess`, `os.system`, `os.popen`, an `exec*`/`spawn*` call or `shell=`. What this proves: the
@@ -60,6 +61,10 @@ def problems(source: str) -> list[str]:
 ALLOWED = {
     ("run.py", "from subprocess import PIPE"),
     ("run.py", "call _create_platform_compatible_process"),
+    # `workspace-search`'s grep worker: a fixed `python -I -S -c <fixed source>`, no word of
+    # anyone's; its own structure tests (tests/security/test_workspace_search_*) pin it.
+    ("matcher.py", "import subprocess"),
+    ("matcher.py", "call Popen"),
 }
 
 
