@@ -123,8 +123,8 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15), [11, 13, 14, 15]),
-                                               ((11, 14, 15), [11, 14, 15])])
+@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15, 17), [11, 13, 14, 15, 17]),
+                                               ((11, 14, 15, 17), [11, 14, 15, 17])])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with

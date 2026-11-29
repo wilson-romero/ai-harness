@@ -1,0 +1,98 @@
+"""Structure of the work folder's command runs (code-run design D1, D5).
+
+One way to a process in `harness/workspace/`: `run.py` calls the MCP SDK's
+`_create_platform_compatible_process` exactly once, with a list of words, and imports only the
+`PIPE` constant of `subprocess`. No module of the package or of the conversation has a shell,
+`subprocess`, `os.system`, `os.popen`, an `exec*`/`spawn*` call or `shell=`. What this proves: the
+source contains none of those forms. What it does not prove: what the SDK does inside (its
+POSIX path is `anyio.open_process` with a list, read in `.venv/.../mcp/client/stdio.py`).
+"""
+
+from __future__ import annotations
+
+import ast
+
+import pytest
+
+from tests.conftest import REPO_ROOT
+
+PACKAGE = REPO_ROOT / "harness" / "workspace"
+SHELL = REPO_ROOT / "harness" / "shell"
+FORBIDDEN_CALLS = {"system", "popen", "Popen", "run", "call", "check_call", "check_output",
+                   "create_subprocess_exec", "create_subprocess_shell", "open_process",
+                   "spawnl", "spawnv", "spawnve", "spawnlp", "spawnvp", "execv", "execve",
+                   "execvp", "execl", "execlp", "startfile", "posix_spawn", "posix_spawnp",
+                   "_create_platform_compatible_process"}
+# `run` is also a method name elsewhere (asyncio.run, anyio.run, Click): only these receivers
+# of `.run` are checked as processes.
+PROCESS_RECEIVERS = {"subprocess", "os"}
+
+
+def problems(source: str) -> list[str]:
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [f"import {a.name}" for a in node.names
+                      if a.name.split(".")[0] in ("subprocess", "multiprocessing", "pty")]
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[0] in ("subprocess", "multiprocessing", "pty"):
+                found += [f"from {module} import {a.name}" for a in node.names]
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                called = func.attr
+                receiver = getattr(func.value, "id", "")
+                if called in ("run", "call") and receiver not in PROCESS_RECEIVERS:
+                    called = ""
+            else:
+                called = getattr(func, "id", "")
+                if called in ("run", "call"):
+                    called = ""
+            if called in FORBIDDEN_CALLS:
+                found.append(f"call {called}")
+            for keyword in node.keywords:
+                if keyword.arg == "shell":
+                    found.append("shell=")
+    return found
+
+
+ALLOWED = {
+    ("run.py", "from subprocess import PIPE"),
+    ("run.py", "call _create_platform_compatible_process"),
+}
+
+
+def test_the_work_folder_and_the_conversation_have_one_way_to_a_process():
+    offenders = []
+    for path in [*sorted(PACKAGE.rglob("*.py")), *sorted(SHELL.rglob("*.py"))]:
+        offenders += [f"{path.name}: {p}" for p in problems(path.read_text(encoding="utf-8"))
+                      if (path.name, p) not in ALLOWED or path.parent != PACKAGE]
+    assert offenders == []
+
+
+def test_the_command_is_started_exactly_once_with_a_list():
+    source = (PACKAGE / "run.py").read_text(encoding="utf-8")
+    assert problems(source).count("call _create_platform_compatible_process") == 1
+    tree = ast.parse(source)
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and getattr(node.func, "id", "") == "_create_platform_compatible_process"]
+    keywords = {k.arg: k.value for k in calls[0].keywords}
+    assert isinstance(keywords["args"], ast.Call) and keywords["args"].func.id == "list"
+    assert "shell" not in keywords
+
+
+@pytest.mark.parametrize("sample", [
+    "import subprocess",
+    "from subprocess import run",
+    "import os\nos.system('x')",
+    "import os\nos.popen('x')",
+    "import os\nos.execv('x', [])",
+    "import subprocess\nsubprocess.run('x', shell=True)",
+    "f(shell=True)",
+    "import asyncio\nasyncio.create_subprocess_shell('x')",
+    "import anyio\nanyio.open_process('x')",
+    "import pty",
+])
+def test_the_oracle_flags_every_form(sample):
+    assert problems(sample)

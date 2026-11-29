@@ -108,7 +108,8 @@ from harness.storage.database import transaction
 from harness.storage.locks import SessionLock
 from harness.workspace import session as workspace
 from harness.workspace.audit import SERVER as WORKSPACE_SERVER
-from harness.workspace import undo_flow, write_flow
+from harness.workspace import run_flow, undo_flow, write_flow
+from harness.workspace.run import ENV_NAMES as RUN_ENV_NAMES
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder, folder_hmac
@@ -284,6 +285,10 @@ class Conversation:
         # B2-12: the folders (keyed hash) and providers whose sending `/workspace send off`
         # stopped for the rest of this run; sending is on for every other one.
         self._send_off: set[str] = set()
+        # code-run D2, D4: the environment a command gets is taken from the one this
+        # conversation had at start (the PATH it searches included), never from a later one.
+        environ = self._environ()
+        self._run_environ = {name: environ[name] for name in RUN_ENV_NAMES if name in environ}
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -1373,6 +1378,39 @@ class Conversation:
                                      folder=folder, recheck=recheck, asker=asker,
                                      busy=self._plan_busy)
         self._say(undo_flow.outcome_line(outcome))
+
+    # -- /run (code-run) -----------------------------------------------------------------------
+
+    async def _cmd_run(self, *words: str) -> None:
+        """`/run [--cwd DIR] [--timeout S] PROGRAM [ARG ...]`: one command in the work folder,
+        after its own box with the exact words, the program found, the working directory, the
+        environment names, the limits and the warning that there is no sandbox (code-run
+        D1-D9). Typed by the person only; its output is shown here and sent nowhere."""
+        argv, cwd, timeout_s = run_flow.parse_words(words)
+        folder = self._workspace
+
+        def recheck(root: Root) -> Root:
+            return workspace.choose(str(root.path), data_dir=self._deps.data_dir,
+                                    environ=self._environ(), vault=self._vault())
+
+        clock = self._deps.clock
+        asker = write_flow.Asker(
+            terminal=self._terminal, show=self._plan_approval, say=self._say,
+            ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
+            interrupted=withdraw_pending_interrupt,
+            **({"clock": clock} if clock is not None else {}))
+        busy, self._plan_busy = self._plan_busy, True
+        try:
+            outcome = await run_flow.run_command(
+                self._deps.conn, run_flow.RunRequest(argv, cwd, timeout_s),
+                key=args_key(self._deps.data_dir), data_dir=self._deps.data_dir,
+                session_id=self._session_id, folder=folder, environ=self._run_environ,
+                asker=asker, busy=busy, recheck=recheck)
+        finally:
+            self._plan_busy = busy
+        self._say(run_flow.outcome_line(outcome))
+        if outcome.shown is not None:
+            self._foreign(outcome.shown.text)
 
     def _refresh_panel(self) -> None:
         refresh = getattr(self._terminal, "refresh_panel", None)
