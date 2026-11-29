@@ -1562,9 +1562,31 @@ ANSWER_AFTER_JS = """(turns, user) => turns.findIndex(
   (t) => user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)"""
 
 
+# Whether `handle` is, now, the user turn NEW_USER_JS finds.
+IS_NEW_USER_JS = f"""(turns, [previous, handle]) => {{
+  const index = ({NEW_USER_JS})(turns, previous);
+  return index >= 0 && turns[index] === handle;
+}}"""
+
+
 async def _new_user_turn(users: Locator, previous: ElementHandle | None) -> ElementHandle | None:
-    index = await users.evaluate_all(NEW_USER_JS, previous)
-    return None if index < 0 else await users.nth(index).element_handle()
+    """The user turn of the prompt just sent, as an element checked to be it after it was
+    taken; None when there is none yet, or when the page kept moving it. Like
+    `reply_element`: the page may remove an older turn between finding the index and taking
+    it, and the index then names nothing (a Locator waits its whole timeout) or another turn
+    (gate of 4866c77, `[end-off]`)."""
+    for _ in range(3):
+        index = await users.evaluate_all(NEW_USER_JS, previous)
+        if index < 0:
+            return None
+        try:
+            handle = await users.nth(index).element_handle(timeout=REPLY_HANDLE_MS)
+        except PlaywrightError:
+            continue  # it moved in between: look again
+        if await users.evaluate_all(IS_NEW_USER_JS, [previous, handle]):
+            return handle
+        await handle.dispose()
+    return None
 
 
 async def _answer_after(assistants: Locator, user: ElementHandle) -> int | None:
