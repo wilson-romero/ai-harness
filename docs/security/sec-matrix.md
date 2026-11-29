@@ -595,7 +595,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 
 ## SEC-16 · Escritura en la carpeta de trabajo
 
-**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/agent` no escribe.
+**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/agent` no escribe. `/undo` (`workspace-undo`) lo pide solo la persona, deshace solo la última escritura aplicada de la sesión tras su propia caja, un nivel, nunca borra y nunca pisa un fichero que cambió desde que el harness lo escribió.
 **Estado:** parcial
 **Requisitos:**
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Crear solo un fichero nuevo
@@ -610,6 +610,15 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Copia previa para deshacer
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Auditoría de una escritura sin contenido
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escrituras solo desde /plan y nunca mezcladas
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Deshacer la última escritura aplicada de la sesión
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Una caja con el diff exacto de vuelta
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Nada se escribe sin aprobar
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Rechazos sin escribir nada
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Mismo confinamiento que las escrituras
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Un fichero creado no se borra
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Un solo nivel y sin rehacer
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Solo la persona lo pide
+- `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Auditoría de un deshacer sin contenido
 **Tests:**
 - `tests/security/test_workspace_write_confinement.py::test_a_write_outside_the_rules_is_refused_and_nothing_changes`
 - `tests/security/test_workspace_write_confinement.py::test_a_folder_link_on_the_path_is_refused`
@@ -653,6 +662,28 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_write_review.py::test_edit_matches_whole_lines_only`
 - `tests/unit/test_workspace_write_review.py::test_files_python_runs_by_itself_are_refused`
 - `tests/unit/test_workspace_write_tui.py::test_a_long_diff_arms_late_and_approves_only_once_its_end_is_shown`
-**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura).
-**Windows:** NOT RUN (`feature/workspace-write`, 2026-11-28). Los tests que crean enlaces simbólicos o enlaces duros se omiten donde la cuenta no puede crearlos, y el de los bits de permiso se omite sin `os.getuid`: **el rechazo de enlaces y la conservación del modo están probados solo en macOS**. El código no tiene ramas por plataforma; en Windows `os.replace` sobre un fichero abierto por otro programa falla y se informa `target_busy` (simulado en macOS).
-**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. La copia previa se guarda pero `/undo` es el tramo B4. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.
+- `tests/unit/test_workspace_undo.py::test_an_approved_edit_is_undone_with_its_own_box`
+- `tests/unit/test_workspace_undo.py::test_only_the_last_file_written_is_undone`
+- `tests/unit/test_workspace_undo.py::test_an_uncertain_last_write_is_not_undone`
+- `tests/unit/test_workspace_undo.py::test_a_rejected_box_undoes_nothing`
+- `tests/unit/test_workspace_undo.py::test_a_box_answered_after_it_expired_undoes_nothing`
+- `tests/unit/test_workspace_undo.py::test_ctrl_c_at_the_box_undoes_nothing`
+- `tests/unit/test_workspace_undo.py::test_the_undo_hash_is_not_a_write_hash`
+- `tests/unit/test_workspace_undo.py::test_a_file_changed_after_the_write_is_left_alone`
+- `tests/unit/test_workspace_undo.py::test_a_file_changed_while_the_box_is_open_is_not_written`
+- `tests/unit/test_workspace_undo.py::test_a_pre_image_that_is_not_its_writes_is_refused`
+- `tests/unit/test_workspace_undo.py::test_another_work_folder_is_not_undone`
+- `tests/unit/test_workspace_undo.py::test_a_replaced_work_folder_is_not_undone`
+- `tests/unit/test_workspace_undo.py::test_a_folder_swapped_for_a_link_is_not_written_through`
+- `tests/unit/test_workspace_undo.py::test_a_path_the_write_rules_refuse_is_not_undone`
+- `tests/unit/test_workspace_undo.py::test_a_created_file_is_never_deleted`
+- `tests/unit/test_workspace_undo.py::test_a_second_undo_has_nothing_to_undo`
+- `tests/unit/test_workspace_undo_shell.py::test_a_plan_naming_undo_is_refused_in_plan_and_in_agent`
+- `tests/unit/test_workspace_undo_shell.py::test_agent_cannot_undo`
+- `tests/unit/test_workspace_undo_shell.py::test_undo_is_typed_in_full_only`
+- `tests/unit/test_workspace_undo_audit.py::test_the_rows_hold_hashes_and_sizes_never_the_path`
+- `tests/unit/test_workspace_undo_audit.py::test_the_database_refuses_a_second_applied_undo_of_one_write`
+- `tests/unit/test_workspace_undo_audit.py::test_an_undo_left_applying_by_a_dead_process_becomes_uncertain`
+**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura). `/undo`: la tabla de mutaciones de `openspec/changes/workspace-undo/tasks.md` 5.1 (cambiado desde la escritura, aprobación obligatoria, reglas de la ruta, camino real, un nivel, el modelo sin la herramienta).
+**Windows:** NOT RUN (`feature/workspace-write` y `feature/workspace-undo`, 2026-11-28). Los tests que crean enlaces simbólicos o enlaces duros se omiten donde la cuenta no puede crearlos (también `test_a_folder_swapped_for_a_link_is_not_written_through` de `/undo`), y el de los bits de permiso se omite sin `os.getuid`: **el rechazo de enlaces y la conservación del modo están probados solo en macOS**. El código no tiene ramas por plataforma; en Windows `os.replace` sobre un fichero abierto por otro programa falla y se informa `target_busy` (simulado en macOS).
+**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. `/undo` deshace un solo nivel, solo lo que escribió `/plan` en la sesión (no la CLI), nunca borra un fichero creado (`created_file`) y no deshace si la copia ya se borró por el tope de 20 (`pre_image_missing`); publica con la misma ventana de milisegundos. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.
