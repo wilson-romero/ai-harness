@@ -7,8 +7,13 @@ builds from them. The folder is the synthetic fixture of `tests/fixtures/workspa
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +23,8 @@ from harness.workspace.search import compile_glob, glob_files, glob_match, grep_
 from harness.workspace.server import run_tool
 from harness.workspace.tools import read_file
 from tests.workspace_support import built, root  # noqa: F401 - fixtures
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def refused(call) -> str:
@@ -96,7 +103,7 @@ def test_glob_takes_a_folder(root):
 
 def test_a_glob_pattern_outside_the_folder_walks_nothing(root, monkeypatch):
     walked = []
-    monkeypatch.setattr(search, "_listed", lambda folder: walked.append(folder) or [])
+    monkeypatch.setattr(search, "_listed", lambda folder, checked: walked.append(folder) or [])
     assert refused(lambda: glob_files(root, "../*")) == "pattern_invalid"
     assert walked == []
 
@@ -122,7 +129,7 @@ def test_grep_takes_one_file_as_its_path(root):
 
 
 def test_a_pattern_that_does_not_compile_opens_nothing(root, monkeypatch):
-    monkeypatch.setattr(search, "_listed", lambda folder: pytest.fail("walked"))
+    monkeypatch.setattr(search, "_listed", lambda folder, checked: pytest.fail("walked"))
     assert refused(lambda: grep_files(root, "def (")) == "pattern_invalid"
     assert refused(lambda: grep_files(root, "x", glob="../*")) == "pattern_invalid"
 
@@ -195,6 +202,17 @@ def test_the_walk_stops_at_its_bound_and_says_so(root, monkeypatch):
     text = run_tool(root, "glob", {"pattern": "*"}).text
     assert "[stopped: 10 entries walked; there may be more; search a subfolder with path]" \
         in text
+
+
+@pytest.mark.parametrize("nested, found", [(32, True), (33, False)])
+def test_the_walk_enters_thirty_two_nested_folders(root, nested, found):
+    # D4: "32 folders" deep below the start (review of #55, finding 5).
+    deep = root.path.joinpath(*["d"] * nested)
+    deep.mkdir(parents=True)
+    (deep / "bottom.txt").write_text("greet\n", encoding="utf-8")
+    listed = glob_files(root, "bottom.txt")
+    assert (listed.rows == ("/".join(["d"] * nested + ["bottom.txt"]),)) is found
+    assert listed.skipped.get("too_deep") == (None if found else 1)
 
 
 def test_grep_stops_at_its_file_and_byte_bounds(root, monkeypatch):
@@ -306,3 +324,132 @@ def test_no_matcher_starts_when_no_file_is_searched(root, started):
 def test_the_matcher_only_ever_answers_line_numbers(root):
     with matcher.Matcher("greet", deadline=time.monotonic() + 5) as running:
         assert running.match(["a", "greet x", "b", "greet"]) == [1, 3]
+
+
+def test_a_slow_pattern_is_cut_at_what_is_left_of_the_call(root, monkeypatch, started):
+    # The call's own time is shorter than a file's: the matcher must be given it (finding 4).
+    (root.path / "evil.txt").write_text("a" * 40 + "!\n", encoding="utf-8")
+    monkeypatch.setattr(search, "SEARCH_SECONDS", 0.6)
+    monkeypatch.setattr(matcher, "PATTERN_FILE_SECONDS", 6.0)
+    monkeypatch.setattr(matcher, "CHILD_BUSY_SECONDS", 30.0)
+    began = time.monotonic()
+    found = grep_files(root, "(a+)+$", "evil.txt")
+    assert found.stopped == "time" and time.monotonic() - began < 2.5
+
+
+def test_a_credential_in_the_start_path_is_shown_redacted(root):
+    # The only way a credential name reaches a row: the model gave it as the path (finding 4).
+    key = "AKIA" + "ABCDEFGHIJKLMNOP"
+    (root.path / key).mkdir()
+    (root.path / key / "inside.txt").write_text("greet\n", encoding="utf-8")
+    listed = glob_files(root, "*", key)
+    assert listed.rows == ("[REDACTED:aws]/inside.txt",) and listed.redactions == 1
+    found = grep_files(root, "greet", key)
+    assert found.rows == ("[REDACTED:aws]/inside.txt:1: greet",) and found.redactions == 1
+
+
+# -- a matcher nobody kills ends by itself (review of #55, finding 1) ----------------------------
+# The harness may leave in the middle of a slow search (its last thread is a daemon), or be
+# killed. The process's own limits end it then: these tests make the harness wait longer than
+# them, so only the process can be what ended it.
+
+EVIL = "a" * 60 + "!"  # `^(a|aa)*$` on it runs for hours
+
+
+def test_a_matcher_left_searching_ends_itself(monkeypatch, started):
+    monkeypatch.setattr(matcher, "PATTERN_FILE_SECONDS", 8.0)
+    monkeypatch.setattr(matcher, "CHILD_BUSY_SECONDS", 0.5)
+    began = time.monotonic()
+    with matcher.Matcher(r"^(a|aa)*$", deadline=began + 20) as running:
+        assert refused(lambda: running.match([EVIL])) == "search_failed"  # it died, alone
+    assert time.monotonic() - began < 4
+
+
+def test_a_matcher_out_of_processor_time_ends_itself(monkeypatch, started):
+    pytest.importorskip("resource")  # the processor limit exists where `resource` does
+    monkeypatch.setattr(matcher, "PATTERN_FILE_SECONDS", 8.0)
+    monkeypatch.setattr(matcher, "CHILD_BUSY_SECONDS", 60.0)
+    monkeypatch.setattr(matcher, "CHILD_CPU_SECONDS", 1)
+    began = time.monotonic()
+    with matcher.Matcher(r"^(a|aa)*$", deadline=began + 20) as running:
+        assert refused(lambda: running.match([EVIL])) == "search_failed"
+    assert time.monotonic() - began < 5
+
+
+def test_an_idle_matcher_ends_itself_after_its_idle_time(monkeypatch, started):
+    monkeypatch.setattr(matcher, "CHILD_IDLE_SECONDS", 0.5)
+    with matcher.Matcher("greet", deadline=time.monotonic() + 20):
+        assert started[0].wait(timeout=4) != 0  # nobody closed its input
+
+
+def test_an_idle_matcher_ends_when_its_input_closes(started):
+    with matcher.Matcher("greet", deadline=time.monotonic() + 20):
+        started[0].stdin.close()  # what a harness that is gone leaves behind
+        assert started[0].wait(timeout=2) == 0
+
+
+def test_leaving_kills_a_matcher_still_searching(monkeypatch, started):
+    monkeypatch.setattr(matcher, "PATTERN_FILE_SECONDS", 30.0)
+    monkeypatch.setattr(matcher, "CHILD_BUSY_SECONDS", 30.0)
+    outcome = []
+
+    def search() -> None:
+        with matcher.Matcher(r"^(a|aa)*$", deadline=time.monotonic() + 60) as running:
+            outcome.append(refused(lambda: running.match([EVIL])))
+
+    worker = threading.Thread(target=search, daemon=True)
+    worker.start()
+    time.sleep(0.5)  # inside the slow search by now
+    matcher.kill_live()  # what `atexit` calls on the way out
+    assert started[0].wait(timeout=3) is not None
+    worker.join(timeout=3)
+    assert outcome == ["search_failed"]
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"),
+                    reason="no harmless liveness probe for a process that is not ours")
+def test_a_harness_that_exits_mid_search_leaves_no_matcher_behind(tmp_path):
+    # The reviewer's repro: the search in a daemon thread, the interpreter leaves after 0.4 s.
+    script = tmp_path / "leave.py"
+    script.write_text(
+        "import threading, time\n"
+        "from harness.workspace import matcher\n"
+        "pids = []\n"
+        "matcher.on_start = lambda process: pids.append(process.pid)\n"
+        "matcher.PATTERN_FILE_SECONDS = matcher.CHILD_BUSY_SECONDS = 60.0\n"
+        "def search():\n"
+        "    with matcher.Matcher(r'^(a|aa)*$', deadline=time.monotonic() + 100) as m:\n"
+        f"        m.match([{EVIL!r}])\n"
+        "threading.Thread(target=search, daemon=True).start()\n"
+        "time.sleep(0.4)\n"
+        "print(pids[0], flush=True)\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                          timeout=30, check=True,
+                          env={**os.environ, "PYTHONPATH": str(REPO)})
+    pid = int(done.stdout)
+    gone_by = time.monotonic() + 2
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() > gone_by:
+            os.kill(pid, signal.SIGKILL)
+            pytest.fail("the matcher outlived the harness")
+        time.sleep(0.05)
+
+
+# -- what the matcher sees of the harness's environment (finding 3) ------------------------------
+
+
+def test_the_matcher_sees_no_variable_of_the_harness(monkeypatch, started):
+    monkeypatch.setenv("AI_HARNESS_FAKE_TOKEN", "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8")
+    monkeypatch.setattr(matcher, "SOURCE", (  # answers line 0 when it sees the variable
+        "import os, sys\nsys.stdin.buffer.readline()\n"
+        "sys.stdout.buffer.write(b'{\"ready\": true}\\n')\nsys.stdout.buffer.flush()\n"
+        "sys.stdin.buffer.readline()\n"
+        "seen = b'[0]' if 'AI_HARNESS_FAKE_TOKEN' in os.environ else b'[]'\n"
+        "sys.stdout.buffer.write(b'{\"hits\": ' + seen + b'}\\n')\nsys.stdout.buffer.flush()\n"))
+    with matcher.Matcher("x", deadline=time.monotonic() + 5) as running:
+        assert running.match(["line"]) == []
+    assert set(matcher.child_environment()) <= {"SYSTEMROOT"}

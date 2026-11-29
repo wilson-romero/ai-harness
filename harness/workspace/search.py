@@ -25,6 +25,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from harness.text.redaction import secret_kinds
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.matcher import Matcher, OutOfTime
 from harness.workspace.paths import (
@@ -147,9 +148,51 @@ def glob_match(segments: tuple[str, ...], parts: tuple[str, ...]) -> bool:
 # -- the walk (D4) ------------------------------------------------------------------------------
 
 
-def _listed(folder: Path) -> list[str]:
-    """The names of a folder, sorted by code point; a test replaces it."""
-    return sorted(os.listdir(folder))
+# A test hook between a folder's check and its listing (the race test swaps it for a link).
+before_list: Callable[[Path], None] | None = None
+
+
+# Where folders can be listed through a descriptor, the one opened is the one listed: a link put
+# in its place is refused by O_NOFOLLOW, another folder by its identity.
+BY_DESCRIPTOR = os.listdir in os.supports_fd and hasattr(os, "O_DIRECTORY")
+LIST_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+              | getattr(os, "O_BINARY", 0))  # the portability rule; nothing is read as text
+
+
+class _Changed(Exception):
+    """The folder is no longer the one the walk checked (review of #55, finding 6)."""
+
+
+def _same_folder(now: os.stat_result, checked: os.stat_result) -> None:
+    if not stat.S_ISDIR(now.st_mode) or (now.st_dev, now.st_ino) != (checked.st_dev,
+                                                                      checked.st_ino):
+        raise _Changed
+
+
+def _listed(folder: Path, checked: os.stat_result) -> list[str]:
+    """The names of the folder the walk checked (`checked`, its lstat), sorted by code point;
+    `_Changed` if a link or another folder took its place. A test replaces it."""
+    if before_list is not None:
+        before_list(folder)
+    if not BY_DESCRIPTOR:
+        # Its identity again after the listing (`os.lstat` does not follow): a link left in
+        # its place is seen. One put there and taken away within the listing is not (debt 19).
+        names = os.listdir(folder)
+        if is_link(folder):
+            raise _Changed
+        _same_folder(os.lstat(folder), checked)
+        return sorted(names)
+    try:
+        fd = os.open(folder, LIST_FLAGS)
+    except OSError:
+        if os.path.islink(folder):
+            raise _Changed from None
+        raise
+    try:
+        _same_folder(os.fstat(fd), checked)
+        return sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
 
 
 class _Walk:
@@ -159,11 +202,14 @@ class _Walk:
         self.skipped: Counter[str] = Counter()
         self.stopped: str | None = None
 
-    def files(self, folder: Path, prefix: tuple[str, ...],
+    def files(self, folder: Path, prefix: tuple[str, ...], checked: os.stat_result,
               depth: int = 0) -> Iterator[tuple[tuple[str, ...], Path, os.stat_result]]:
         """Every regular file the rules allow, depth first, names sorted."""
         try:
-            names = _listed(folder)
+            names = _listed(folder, checked)
+        except _Changed:
+            self.skipped["changed"] += 1
+            return
         except OSError:
             self.skipped["unreadable"] += 1
             return
@@ -182,10 +228,10 @@ class _Walk:
             if code is not None:
                 self.skipped[code] += 1
             elif kind == "folder":
-                if depth + 1 >= SEARCH_MAX_DEPTH:
+                if depth >= SEARCH_MAX_DEPTH:  # this would be folder number depth + 1
                     self.skipped["too_deep"] += 1
                 else:
-                    yield from self.files(folder / name, parts, depth + 1)
+                    yield from self.files(folder / name, parts, info, depth + 1)
             else:
                 yield parts, folder / name, info
 
@@ -198,6 +244,12 @@ def _classify(path: Path, parts: tuple[str, ...]) -> tuple[str | None, str | Non
         check_relative("/".join(parts))
     except WorkspaceRefused as refused:
         return None, refused.code, None
+    if secret_kinds(parts[-1]):
+        # Shown redacted, but a pattern matched against the clear name would tell it one
+        # character at a time (review of #55, finding 2): left out before any matching. Its
+        # own name is enough: no credential has a `/`, and every folder above was walked
+        # through here, or is the start `path`, which the model wrote and is never matched.
+        return None, "credential_in_name", None
     try:
         info = os.lstat(path)
     except OSError:
@@ -239,7 +291,7 @@ def glob_files(root: Root, pattern: str, relative: str | None = None) -> Found:
     walk = _Walk(clock() + SEARCH_SECONDS)
     rows: list[str] = []
     total = redactions = 0
-    for file_parts, _path, _info in walk.files(located.path, parts):
+    for file_parts, _path, _info in walk.files(located.path, parts, located.info):
         if not glob_match(segments, file_parts[len(parts):]):
             continue
         total += 1
@@ -287,7 +339,7 @@ def grep_files(root: Root, pattern: str, relative: str | None = None,
     walk = _Walk(deadline)
     if stat.S_ISDIR(located.info.st_mode):
         base = parts
-        candidates: Iterator = walk.files(located.path, parts)
+        candidates: Iterator = walk.files(located.path, parts, located.info)
     elif stat.S_ISREG(located.info.st_mode):
         base = parts[:-1]
         candidates = iter([(parts, located.path, located.info)])

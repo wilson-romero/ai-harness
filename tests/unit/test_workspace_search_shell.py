@@ -14,6 +14,7 @@ import pytest
 from harness.mcp.config import LoadedConfig
 from harness.mcp.plan_prompt import MAX_CATALOGUE_CHARS, build_catalogue
 from harness.providers.mock import MockProvider
+from harness.workspace import matcher
 from harness.workspace import session as workspace
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder
@@ -120,6 +121,31 @@ def test_with_send_off_nothing_of_a_search_leaves(conn, data_dir, folder, plan_s
     provider = Recording({turn(1): plan_reply(plan_step), turn(2): FINAL}, synthetic=False)
     terminal = _run(conn, data_dir, folder, provider,
                     ["/workspace send off", f"/agent {QUESTION}"])
+    assert len(provider.prompts) == 1
+    assert "not sent: sending is off for this folder" in terminal.text
+    assert _loop(conn) == ("stopped", "send_not_approved", 1)
+
+
+def _slow(folder, monkeypatch) -> dict:
+    (folder.root / "evil.txt").write_text("a" * 40 + "!\n", encoding="utf-8")
+    return step("s", "grep", pattern="(a+)+$", path="evil.txt")
+
+
+def _broken(folder, monkeypatch) -> dict:
+    monkeypatch.setattr(matcher, "PYTHON", str(folder.root / "no-such-python"))
+    return step("b", "grep", pattern="greet")
+
+
+@pytest.mark.parametrize("arrange, code", [(_slow, "pattern_too_slow"),
+                                           (_broken, "search_failed")],
+                         ids=["pattern_too_slow", "search_failed"])
+def test_with_send_off_nothing_of_a_failed_search_leaves(conn, data_dir, folder, monkeypatch,
+                                                         arrange, code):
+    provider = Recording({turn(1): plan_reply(arrange(folder, monkeypatch)), turn(2): FINAL},
+                         synthetic=False)
+    terminal = _run(conn, data_dir, folder, provider,
+                    ["/workspace send off", f"/agent {QUESTION}"])
+    assert [call[3] for call in _calls(conn)] == [code]  # the step did end with that code
     assert len(provider.prompts) == 1
     assert "not sent: sending is off for this folder" in terminal.text
     assert _loop(conn) == ("stopped", "send_not_approved", 1)

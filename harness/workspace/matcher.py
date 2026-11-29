@@ -21,7 +21,9 @@ Same code on every platform: `subprocess`, a reader thread and a queue.
 
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -34,23 +36,66 @@ from harness.workspace.codes import WorkspaceRefused
 
 PATTERN_FILE_SECONDS = 1.0
 READY_SECONDS = 3.0
+# The process's own limits, for when nobody kills it: the harness left in the middle of a
+# search, or was killed (review of #55, finding 1). Each search must end within
+# CHILD_BUSY_SECONDS and each wait for the harness within CHILD_IDLE_SECONDS (more than a whole
+# call), or the process leaves; where `resource` exists the system also ends it past
+# CHILD_CPU_SECONDS of processor time. Far above what the harness allows, so a living harness
+# always kills it first.
+CHILD_BUSY_SECONDS = 3.0
+CHILD_IDLE_SECONDS = 15.0
+CHILD_CPU_SECONDS = 15
+# The only variable the process keeps: Windows needs it to start; no token or path goes along.
+KEPT_VARIABLES = ("SYSTEMROOT",)
 # The interpreter and the program it runs; tests replace them (a matcher that cannot start,
-# one that dies).
+# one that dies). `faulthandler`'s timer is a thread of C that needs no GIL, so it fires while
+# `re` keeps the GIL; it writes to the standard error, which is discarded, and leaves with 1.
 PYTHON = sys.executable
 SOURCE = """\
-import json, re, sys
+import faulthandler, json, re, sys
 read, out = sys.stdin.buffer.readline, sys.stdout.buffer
-search = re.compile(json.loads(read())["pattern"]).search
+first = json.loads(read())
+busy, idle = first["busy"], first["idle"]
+faulthandler.dump_traceback_later(idle, exit=True)
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (first["cpu"], first["cpu"] + 1))
+except (ImportError, OSError, ValueError):
+    pass
+search = re.compile(first["pattern"]).search
 out.write(b'{"ready": true}\\n')
 out.flush()
 for raw in iter(read, b""):
     lines = json.loads(raw)["lines"]
+    faulthandler.dump_traceback_later(busy, exit=True)
     hits = [n for n, line in enumerate(lines) if search(line)]
+    faulthandler.dump_traceback_later(idle, exit=True)
     out.write(json.dumps({"hits": hits}).encode("ascii") + b"\\n")
     out.flush()
 """
 # Called with each process started (a test checks that it is gone afterwards).
 on_start: Callable[[subprocess.Popen], None] | None = None
+# The processes alive now, killed when the interpreter leaves (`atexit` runs before the daemon
+# threads that may still be waiting on them are stopped).
+_live: set[subprocess.Popen] = set()
+_live_lock = threading.Lock()
+
+
+def child_environment() -> dict[str, str]:
+    return {name: os.environ[name] for name in KEPT_VARIABLES if name in os.environ}
+
+
+def kill_live() -> None:
+    with _live_lock:
+        processes = list(_live)
+    for process in processes:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
+atexit.register(kill_live)
 
 
 class OutOfTime(Exception):
@@ -70,14 +115,17 @@ class Matcher:
         try:
             self.process = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
                 [PYTHON, "-I", "-S", "-c", SOURCE], stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=child_environment())
         except (OSError, ValueError):
             raise WorkspaceRefused("search_failed", "the matcher did not start") from None
+        with _live_lock:
+            _live.add(self.process)
         if on_start is not None:
             on_start(self.process)
         threading.Thread(target=self._read, name="workspace-matcher", daemon=True).start()
         try:
-            self._send({"pattern": self.pattern})
+            self._send({"pattern": self.pattern, "busy": CHILD_BUSY_SECONDS,
+                        "idle": CHILD_IDLE_SECONDS, "cpu": CHILD_CPU_SECONDS})
             if self._receive(READY_SECONDS, "search_failed",
                              "the matcher did not start in time") != {"ready": True}:
                 raise WorkspaceRefused("search_failed", "the matcher did not start")
@@ -116,6 +164,8 @@ class Matcher:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:  # never seen: kill cannot be ignored
             pass
+        with _live_lock:
+            _live.discard(process)
         # Only its input: its output belongs to the reader thread, which closes it at the end
         # of the stream (closing it here would wait for that thread's lock).
         try:
