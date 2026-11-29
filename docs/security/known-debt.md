@@ -177,6 +177,18 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado, como la deuda 16: el atacante del diseño es el contenido de la carpeta y lo que propone el modelo, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-write/tasks.md` 7.5.
 - **Dueño:** Wilson.
 
+## 19. Buscar en la carpeta de trabajo: el proceso que busca, la carrera del recorrido y Windows sin ejecutar (rama `feature/workspace-search`)
+
+- **Qué:**
+  - **El proceso que busca.** El patrón de `grep` corre en `sys.executable -I -S -c <fuente fija>`, que recibe por su entrada estándar las líneas ya leídas y devuelve números de línea. Tiene la cuenta de la persona: podría leer cualquier fichero si alguien cambiara el intérprete del entorno, que es tanto como cambiar el harness.
+  - **Un hilo abandonado.** Si `/plan` o `/agent` dejan de esperar la llamada (Ctrl+C), el hilo sigue hasta los 5 s de la búsqueda y entonces mata el proceso; lo que encuentra se descarta.
+  - **La carrera del recorrido.** El recorrido lista carpetas con `os.listdir` tras comprobar con `lstat` que no son enlaces; entre una cosa y otra, otro proceso con la cuenta de la persona puede cambiar una carpeta por un enlace y el recorrido listaría **nombres** de fuera. Cada fichero que `grep` abre pasa por `read_located` (identidad, `O_NOFOLLOW`, resuelve dentro), así que no se lee texto de fuera. La misma ventana que la deuda 16.
+  - **Coincidencias que no se ven.** Una línea se cita cortada a 300 caracteres: una coincidencia más allá no se ve en la fila.
+  - **Windows.** NOT RUN: el arranque de `sys.executable` desde el entorno de `uv` y su muerte con `kill`.
+- **Riesgo:** un proceso local con la cuenta de la persona podría hacer que `glob` liste nombres de otra carpeta durante esos milisegundos; ese proceso ya podría leerlos sin el harness.
+- **Decisión:** aceptado, como la deuda 16. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows»).
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:

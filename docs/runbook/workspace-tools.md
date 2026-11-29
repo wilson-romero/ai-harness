@@ -1,4 +1,4 @@
-# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2 y B3)
+# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3 y B5)
 
 El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Desde B3, `/plan` y `main.py workspace write|edit` crean y editan ficheros con una caja por fichero («Probar escribir y editar»). Diseño: `openspec/changes/workspace-tools/design.md` y `openspec/changes/workspace-write/design.md`.
 
@@ -191,6 +191,44 @@ Qué mirar:
 
 La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_write.py` y termina en `demo: PASS`.
 
+## Buscar: `workspace.glob` y `workspace.grep` (tramo B5)
+
+Dos lecturas más, solo en la conversación (no hay orden de la CLI), por regla y sin caja como `read` y `list`, en `/plan` y en `/agent`. Diseño: `openspec/changes/workspace-search/design.md`.
+
+- `glob {pattern, path?}`: los ficheros cuyo camino, relativo a `path` (o a la carpeta), casa con el patrón. `*` y `?` dentro de un nombre, `**` como componente entero para cualquier número de carpetas; **sin `/`, el patrón casa con el nombre a cualquier profundidad** (`*.py`). Sin `[]` ni `{a,b}`; distingue mayúsculas.
+- `grep {pattern, path?, glob?}`: las líneas que casan con una expresión regular de Python, como `ruta:línea: texto` (el número es el de `read`). `glob` filtra los ficheros; `path` puede ser una carpeta o un fichero. Para no distinguir mayúsculas, `(?i)` dentro del patrón.
+- Los patrones tienen como mucho 64 caracteres: el de `glob`, letras, cifras y `_ . - * ? /`; el de `grep`, cualquier carácter ASCII imprimible. Fuera de eso el plan se rechaza (`argument_invalid`).
+
+Lo que no hacen:
+- no siguen enlaces ni uniones, no entran en `.git`, `.ssh`, … y no listan ni abren `.env`, `*.pem`, …: los cuentan, por su código, en la primera línea (`skipped: 2 link, 1 denied_component, …`);
+- `grep` salta, sin citarlo, cada fichero que `read` rechazaría (`credential_in_file`, `binary`, `too_large`, `hard_link`, …) y también lo cuenta;
+- no interpretan `.gitignore`: en una carpeta con `node_modules` o `.venv`, busca en una subcarpeta con `path`.
+
+Topes: 5 000 entradas recorridas, 200 ficheros de `glob`, 2 000 ficheros y 8 MiB leídos por `grep`, 100 coincidencias, líneas cortadas a 300 caracteres, 16 KiB de salida y 5 s. Al llegar a uno, la respuesta lo dice al final: `[truncated: N more not shown; …]` o `[stopped: …; there may be more; …]`.
+
+El patrón de `grep` se busca en un proceso de Python aparte (`python -I -S`), que solo recibe las líneas ya leídas y devuelve números de línea. Si un fichero tarda más de 1 s, ese proceso se mata y la llamada se rechaza con `pattern_too_slow`; si no arranca o muere, `search_failed`; si el patrón no compila, `pattern_invalid`.
+
+Con el Mock, en la conversación (zsh, carpeta sintética, sin red):
+
+```sh
+d="$(mktemp -d)"
+uv run python scripts/demo_workspace.py --prepare "$d"
+# copia y ejecuta la línea `HARNESS_DATA_DIR=… uv run python main.py chat` que imprime, escribe
+#   /workspace <la ruta que imprime>
+# y pide al Mock (o escribe a mano en HARNESS_MOCK_RESPONSES) un plan con
+#   {"id": "g", "server": "workspace", "tool": "grep", "args": {"pattern": "def greet"}}
+#   {"id": "f", "server": "workspace", "tool": "glob", "args": {"pattern": "*.py"}}
+# el fichero del patrón lento, en la carpeta que imprime:
+printf '%s!\n' "$(printf 'a%.0s' {1..40})" > <la ruta que imprime>/evil.txt
+```
+
+Qué mirar:
+- la primera línea es del harness (`grep: 2 matches in 1 file of … searched in .; skipped: …`) y cada resultado va tras `| `;
+- `/workspace send off` y después `/agent`: no sale nada de una búsqueda, tampoco un rechazo;
+- `(a+)+$` con `path` `evil.txt` (una línea de 40 «a» y un «!»): `refused: pattern_too_slow` en un segundo y la conversación sigue.
+
+La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_search.py` y termina en `demo: PASS`.
+
 ## Windows
 
 Es el mismo código, sin ramas por plataforma. En Windows queda **NOT RUN** hasta ejecutarlo en el PC de pruebas (`openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2). Las órdenes, en PowerShell:
@@ -211,5 +249,6 @@ Qué hay que mirar allí:
 
 - (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
 - (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
+- (B5) `uv run pytest tests/unit/test_workspace_search.py tests/security/test_workspace_search_confinement.py tests/unit/test_workspace_search_shell.py -rs` y `uv run python scripts/demo_workspace_search.py`: que el proceso que busca arranca desde el entorno de `uv` y que `(a+)+$` lo deja muerto (`pattern_too_slow`) en menos de 3 s.
 
 Los tests de enlaces simbólicos se omiten si la cuenta no puede crearlos.

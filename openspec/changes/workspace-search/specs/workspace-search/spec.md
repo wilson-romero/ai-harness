@@ -6,7 +6,7 @@ Buscar en la carpeta de trabajo que la persona eligió, sin salir de ella y sin 
 
 ### Requirement: Ficheros por patrón
 
-`glob` SHALL devolver los ficheros regulares de la carpeta (o de la subcarpeta `path`) cuyo camino, relativo a esa carpeta, casa con el patrón: `*` y `?` dentro de un nombre, `**` como componente entero para cualquier número de carpetas; un patrón sin `/` SHALL casar con el nombre del fichero a cualquier profundidad. Cada resultado SHALL ser un camino relativo a la carpeta de trabajo, con `/`. Un patrón vacío, absoluto, con un componente vacío, `.` o `..`, o con `**` dentro de un nombre SHALL rechazarse con `pattern_invalid` sin recorrer nada.
+`glob` SHALL devolver los ficheros regulares de la carpeta (o de `path`) cuyo camino relativo casa con el patrón (`*` y `?` dentro de un nombre, `**` para cualquier número de carpetas); sin `/`, SHALL casar con el nombre a cualquier profundidad. Cada resultado SHALL ser relativo a la carpeta de trabajo, con `/`. Un patrón absoluto, vacío o con `.`, `..` o un componente vacío SHALL rechazarse con `pattern_invalid` sin recorrer nada.
 
 #### Scenario: Un patrón sin barra casa a cualquier profundidad
 - **WHEN** se pide `glob` de `*.py` en la carpeta sintética
@@ -106,7 +106,7 @@ La expresión regular SHALL buscarse fuera del proceso del harness, en un proces
 
 ### Requirement: Búsqueda en el plan y en el bucle como las lecturas
 
-Con una carpeta elegida, `glob` y `grep` SHALL estar en el catálogo de `/plan` y de `/agent` con una descripción fija y corta, sin la ruta de la carpeta, y SHALL ejecutarse por regla, sin caja, como `read` y `list`. En `/agent` lo que devuelven SHALL enviarse al proveedor con el modelo de envío de la carpeta, y con `/workspace send off` SHALL NOT enviarse nada de un paso de la carpeta, tampoco un rechazo ni un paso fallido. Cada llamada SHALL dejar una fila en `tool_calls` y otra en `workspace_events`, sin ruta, sin patrón y sin texto de ningún fichero.
+Con una carpeta elegida, `glob` y `grep` SHALL estar en el catálogo de `/plan` y de `/agent` con una descripción fija y corta, sin la ruta de la carpeta, y SHALL ejecutarse por regla, sin caja, como `read` y `list`. En `/agent` lo que devuelven SHALL enviarse con el modelo de envío de la carpeta; con `/workspace send off` SHALL NOT enviarse nada de un paso de la carpeta, tampoco un rechazo.
 
 #### Scenario: Grep en un plan corre sin caja
 - **WHEN** el modelo propone en `/plan` un plan con un `grep` de `def greet`
@@ -119,6 +119,14 @@ Con una carpeta elegida, `glob` y `grep` SHALL estar en el catálogo de `/plan` 
 #### Scenario: Con el envío apagado no sale nada
 - **WHEN** con `/workspace send off` el modelo propone un `grep`, que casa, o un `grep` con `pattern_invalid`
 - **THEN** el proveedor no recibe ninguna vuelta más y el bucle se para con `send_not_approved`
+
+### Requirement: Auditoría de una búsqueda sin contenido
+
+Cada llamada de `glob` o `grep` SHALL dejar una fila en `tool_calls` y otra en `workspace_events` con su código, y SHALL NOT guardar la ruta, el patrón ni texto de ningún fichero fuera de un HMAC. Un `pattern_invalid` SHALL auditarse como un argumento inválido (`denied`, `argument_invalid`).
+
+#### Scenario: Un patrón inválido es un argumento denegado
+- **WHEN** un plan pide `grep` de `def (`
+- **THEN** la fila de `tool_calls` dice `denied` y `argument_invalid`, y la de `workspace_events`, `pattern_invalid`
 
 #### Scenario: La auditoría no guarda el patrón ni lo encontrado
 - **WHEN** se ejecuta un `grep` de una cadena centinela que casa

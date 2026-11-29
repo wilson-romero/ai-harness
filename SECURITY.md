@@ -224,6 +224,24 @@ Lo que **no** garantiza:
 - **Carreras con otro proceso.** Entre la última comprobación de identidad y la publicación quedan milisegundos en los que un proceso con tu cuenta puede cambiar la carpeta; no hay `openat` portable. No hay cerrojo entre dos harness: un cambio concurrente se detecta por hash, no se impide (deuda conocida 18).
 - **Windows.** NOT RUN. En Windows `os.replace` sobre un fichero abierto por otro programa falla: se informa `target_busy` y no se escribe nada (simulado en macOS).
 
+## Buscar en la carpeta de trabajo (`workspace.glob` y `workspace.grep`, rama `feature/workspace-search`, tramo B5)
+
+Dos lecturas más del servidor `workspace`, por regla y sin caja como `read` y `list`, en `/plan` y en `/agent`; no hay orden de la CLI. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md) («Buscar»).
+
+Lo que garantiza:
+
+- **El mismo confinamiento que `read`, con el mismo código.** `path` pasa la forma, el camino real y las reglas de nombre de `read`. El recorrido no sigue enlaces ni uniones, no entra en un componente prohibido (`.git`, `.ssh`, …) y no lista ni abre un nombre prohibido (`.env`, `*.pem`, …); los cuenta por su código.
+- **Lo que `read` no lee, `grep` no lo busca.** Cada fichero pasa por `read_located` y `decode_checked`: con una credencial de forma conocida, binario, de más de 256 KiB, con un segundo enlace duro o cambiado al abrirlo, se salta y se cuenta, nunca se cita. Así el patrón no sirve de oráculo sobre una credencial conocida. Cada línea citada pasa por la misma conversión a visible, redacción y corte que una de `read`.
+- **Topes.** 5 000 entradas recorridas, 200 ficheros, 2 000 ficheros y 8 MiB leídos, 100 coincidencias, líneas de 300 caracteres, 16 KiB de salida y 5 s; la respuesta dice cuál se alcanzó y cuántos resultados más se vieron.
+- **Un patrón no puede colgar la sesión.** La expresión regular se busca en un proceso de Python aparte (`-I -S`, sin shell), que solo recibe las líneas ya leídas y devuelve números de línea. Si tarda más de 1 s con un fichero, se mata y la llamada se rechaza (`pattern_too_slow`). `re` no suelta el GIL ni tiene plazo: un hilo no habría bastado.
+- **Envío y auditoría como `read`.** Con `/workspace send off` no sale nada de una búsqueda, tampoco un rechazo. La auditoría (`tool_calls` y `workspace_events`, migración 015 con los tres códigos nuevos) guarda el código y la ruta como HMAC; el patrón va solo dentro del HMAC de los argumentos.
+
+Lo que **no** garantiza:
+
+- **`.gitignore`.** No se interpreta: una carpeta con `node_modules` gasta el tope de entradas; se busca en una subcarpeta con `path`.
+- **Carreras con otro proceso.** El recorrido puede listar nombres de una carpeta que otro proceso cambió por un enlace en ese instante; el texto de un fichero de fuera no se lee (deuda conocida 19).
+- **Windows.** NOT RUN: el arranque del proceso que busca y su muerte.
+
 ## Matriz SEC y deuda conocida
 
 Qué propiedad de seguridad (SEC-01..SEC-15) prueba qué test, con su control negativo y sus límites, está en [`docs/security/sec-matrix.md`](docs/security/sec-matrix.md); `scripts/verify.sh` comprueba que lo que cita existe. Lo que no se hace o no se prueba, con su decisión, está en [`docs/security/known-debt.md`](docs/security/known-debt.md).
