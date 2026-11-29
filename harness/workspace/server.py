@@ -78,6 +78,24 @@ LINES_MAX_ITEMS = 400
 LINE_MAX_CHARS = 500
 _LINES = {"type": "lines", "max_items": LINES_MAX_ITEMS, "max_length": LINE_MAX_CHARS}
 WRITE_TOOLS = frozenset({"write", "edit"})
+# code-run D11: the agent's third kind of step. An effect like a write (operation `write`: the
+# policy denies it, so neither the gateway nor `execute_plan` can run it); only the agent's
+# runner (`run_step`), after the command's own box, runs it. In the agent's view only.
+RUN_TOOL = "run"
+RUN_TIMEOUT_MAX_S = 600  # `run.TIMEOUT_MAX_S`, not imported: `run` loads the MCP SDK
+RUN_ARGV_MAX_ITEMS = 32
+RUN_ARG_MAX_CHARS = 256
+RUN_ENTRY = ToolEntry.model_validate({
+    "operation": "write",
+    "description": "run ONE program in the work folder (argv: program, words; no shell); "
+                   "the person approves it",
+    "arguments": {
+        "argv": {"type": "lines", "min_items": 1, "max_items": RUN_ARGV_MAX_ITEMS,
+                 "max_length": RUN_ARG_MAX_CHARS, "required": True},
+        "cwd": {**_PATH, "required": False},
+        "timeout": {"type": "integer", "minimum": 1, "maximum": RUN_TIMEOUT_MAX_S},
+    },
+})
 TOOLS: dict[str, ToolEntry] = {
     "list": ToolEntry.model_validate({
         "operation": "read",
@@ -256,13 +274,17 @@ class WorkspaceServer(InternalServer):
     tools = TOOLS
     writes_by_diff = True  # its writes go to `write_flow`, one box per file (workspace-write)
 
-    def __init__(self, folder: Folder, key: bytes, *, writes: bool = True) -> None:
+    def __init__(self, folder: Folder, key: bytes, *, writes: bool = True,
+                 runs: bool = False) -> None:
         self.state = folder
         self.folder = folder_hmac(key, folder.root)
-        if not writes:  # `/agent`'s view (workspace-write D6): the reads only
+        if not writes:  # plan mode's view (workspace-write D6): the reads only, never a run
             self.tools = {name: entry for name, entry in TOOLS.items()
                           if name not in WRITE_TOOLS}
             self.writes_by_diff = False
+        elif runs:  # the agent's view (code-run D11): the reads, the writes and `run`
+            self.tools = {**TOOLS, RUN_TOOL: RUN_ENTRY}
+            self.run_tools = frozenset({RUN_TOOL})
 
     def bound(self) -> dict[str, Any]:
         return {"internal": SERVER, "folder": self.folder}

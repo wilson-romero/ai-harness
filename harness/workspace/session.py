@@ -48,13 +48,13 @@ def choose(raw: str, *, data_dir: Path, environ: Mapping[str, str],
 
 
 def with_workspace(config: LoadedConfig, folder: Folder | None, key: bytes, *,
-                   writes: bool = True) -> LoadedConfig:
+                   writes: bool = True, runs: bool = False) -> LoadedConfig:
     """The policy view of a question: the local list, plus the work folder when one is set.
     `writes=False` (`/agent`): the folder's reads only, so that a plan of the loop naming a
     write is refused as an unknown tool (workspace-write D6)."""
     if folder is None:
         return config
-    server = WorkspaceServer(folder, key, writes=writes)
+    server = WorkspaceServer(folder, key, writes=writes, runs=runs and writes)
     return dataclasses.replace(config, internal={SERVER: server})
 
 

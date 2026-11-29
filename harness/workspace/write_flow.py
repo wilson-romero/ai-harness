@@ -72,6 +72,36 @@ class WriteGuard:
 
 
 ALREADY_REJECTED = "already_rejected"
+MAX_RUNS_PER_LOOP = 5
+
+
+@dataclass
+class RunGuard:
+    """code-run D11, the run's own `WriteGuard`: one loop's commands, how many it may still
+    start (`MAX_RUNS_PER_LOOP`, `run_limit` past it), and the ones the person rejected, known
+    by what would run (the real program, the exact words and the working directory), not by
+    the words of the step. Here, not in `run_step`, so that the loop holds one without loading
+    the MCP SDK."""
+
+    limit: int = MAX_RUNS_PER_LOOP
+    used: int = 0
+    rejected: set[tuple[str, tuple[str, ...], str]] = field(default_factory=set)
+
+    def take(self) -> bool:
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+    @staticmethod
+    def _key(command) -> tuple[str, tuple[str, ...], str]:
+        return str(command.program.real), tuple(command.argv), command.cwd_relative
+
+    def blocks(self, command) -> bool:
+        return self._key(command) in self.rejected
+
+    def reject(self, command) -> None:
+        self.rejected.add(self._key(command))
 
 
 @dataclass(frozen=True)

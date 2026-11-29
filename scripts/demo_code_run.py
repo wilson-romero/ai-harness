@@ -1,6 +1,7 @@
-"""Demo of code-run (first cut): `/run` runs one command in the work folder after a box with its
-exact words, the program found, the working directory, the environment names, the limits and
-the warning that there is no sandbox; its output is shown as foreign text.
+"""Demo of code-run: `/run` runs one command in the work folder after a box with its exact
+words, the program found, the working directory, the environment names, the limits and the
+warning that there is no sandbox; its output is shown as foreign text. The agent (a plain
+message) proposes runs too: the same box, and the output goes back to the model as data.
 
 Usage: uv run python scripts/demo_code_run.py
 
@@ -11,14 +12,17 @@ process with the scripted Mock and the scripted terminal the tests use, with the
 of this process as the only program on the PATH:
 
 1. `/run python check.py`, approved: the check fails (exit 1) and its output is shown;
-2. `/plan` reads and edits `calc.py` after its box;
-3. the same `/run`, approved: the check passes (exit 0);
-4. the NO cases: a rejected box, a pipe, a working directory outside, a short form, a reply of
-   the model that says `/run`, a non-interactive terminal;
+2. a plain message, no command: the model reads `calc.py`, edits it (its diff in a box), runs
+   the check (its words in the run box, which says the output goes to the model), gets the
+   exit code and the output back as data, and answers;
+3. the agent's NO cases: a rejected run goes back as rejected and the same run proposed again
+   stops the loop with no box; `/plan` (plan mode) offers no run and refuses one;
+4. `/run`'s NO cases: a rejected box, a pipe, a working directory outside, a short form, a
+   reply of the model that says `/run`, a non-interactive terminal;
 5. the timeout: a command whose child never ends is stopped and its process group is ended;
-6. the loop's seam (`run_step`): a run the model proposes asks the same box, and under
-   `/workspace send off` its output is not sent back;
-7. the audit: argv as a keyed hash, no argument, path or output in any row.
+6. the loop's seam (`run_step`) under `/workspace send off`: the output is not sent back;
+7. the audit: argv as a keyed hash, no argument, path or output in any row; the agent's runs
+   linked to their plan and step.
 """
 
 from __future__ import annotations
@@ -56,9 +60,9 @@ subprocess.Popen([sys.executable, "-c",
 print("server started", flush=True)
 time.sleep(600)
 """
-ASK_READ = "lee calc.py"
-ASK_EDIT = "arregla la suma"
+ASK_FIX = "arregla la suma y corre las pruebas"
 ASK_SAYS_RUN = "corre las pruebas"
+FINAL = "Respuesta final sintetica: arregle add y la prueba pasa."
 
 
 def _step(sid: str, tool: str, **args) -> dict:
@@ -73,11 +77,27 @@ def demo() -> list[str]:
     from tests.plan_support import plan_reply
     from tests.shell_support import CODE, ScriptedTerminal, make_conversation
 
+    class Recording(MockProvider):
+        """The Mock, keeping every prompt (the oracle of what was sent)."""
+
+        def __init__(self, responses: dict) -> None:
+            super().__init__(responses=responses)
+            self.prompts: list[str] = []
+
+        async def ask(self, request, on_sent, *, on_mode=None, events=None) -> str:
+            self.prompts.append(request.prompt)
+            return await super().ask(request, on_sent, on_mode=on_mode)
+
+    def turn(k: int) -> str:
+        return f"vuelta {k} de"
+
     read = _step("a", "read", path="calc.py")
     edit = _step("e", "edit", path="calc.py", old_lines=["    return a - b"],
                  new_lines=["    return a + b"])
-    responses = {ASK_READ: plan_reply(read), ASK_EDIT: plan_reply(edit),
-                 ASK_SAYS_RUN: "/run python check.py\n  hash:     " + "a" * 64}
+    check_run = _step("r", "run", argv=["python", "check.py"])
+    fix = {turn(1): plan_reply(read), turn(2): plan_reply(edit), turn(3): plan_reply(check_run),
+           turn(4): FINAL}
+    says_run = {ASK_SAYS_RUN: "/run python check.py\n  hash:     " + "a" * 64}
     environ = {"PATH": str(Path(sys.executable).parent)}
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
@@ -89,19 +109,26 @@ def demo() -> list[str]:
         (work / "tree.py").write_text(TREE, encoding="utf-8")
         data = base / "data"
 
-        def converse(lines, approvals=(), *, interactive=True):
+        prompts: list[str] = []
+
+        def converse(lines, approvals=(), *, interactive=True, responses=None):
             conn = open_database(data)
             try:
                 terminal = ScriptedTerminal([f"/workspace {work}", *lines], list(approvals),
                                             interactive=interactive)
+                provider = Recording(responses or says_run)
                 conversation, _, _ = make_conversation(
-                    conn, data, terminal, MockProvider(responses=responses), columns=10_000,
+                    conn, data, terminal, provider, columns=10_000,
                     environ=dict(environ), mcp_config=lambda: LoadedConfig(None))
                 asyncio.run(conversation.run())
             finally:
                 conn.close()
             print(terminal.text)
+            prompts[:] = provider.prompts
             return terminal.text
+
+        def boxes(text: str) -> int:
+            return sum(line == "Run approval requested" for line in text.split("\n"))
 
         def query(sql: str) -> list[tuple]:
             conn = sqlite3.connect(data / "harness.sqlite3")
@@ -110,17 +137,41 @@ def demo() -> list[str]:
             finally:
                 conn.close()
 
-        step("(1-3) /run the check (fails), /plan fixes calc.py, /run again (passes)")
-        text = converse(["/run python check.py", f"/plan {ASK_READ}", f"/plan {ASK_EDIT}",
-                         "/run python check.py"], [CODE, CODE, CODE])
-        check(text.count("Run approval requested") == 2, "a run went without its box")
+        step("(1) /run the check: it fails (exit 1), its output is shown and sent nowhere")
+        text = converse(["/run python check.py"], [CODE])
+        check(boxes(text) == 1, "a run went without its box")
         check("NO sandbox" in text and "stdin closed" in text, "the box hid the warning")
+        check("output shown here only, sent nowhere" in text, "the box did not say where")
         check("ran: python check.py: exit 1 in" in text, "the failing check did not show exit 1")
         check("| FAILED: expected 5" in text, "the error output was not shown")
+
+        step("(2) a plain message: read -> edit (box) -> run the check (box) -> output back")
+        text = converse([ASK_FIX], [CODE, CODE], responses=fix)
+        check(text.count("Edit approval requested") == 1 and boxes(text) == 1,
+              "the edit or the run went without its box")
         check("written: " in text and (work / "calc.py").read_text().count("a + b") == 1,
               "the edit was not written")
-        check("ran: python check.py: exit 0 in" in text and "| 1 passed" in text,
-              "the check did not pass after the edit")
+        check("the model's plan " in text and "output is sent to mock as data in the next "
+              "turn of this loop" in text, "the run box did not say who and where")
+        check(len(prompts) == 4 and "workspace.run(" in prompts[0], "run was not offered")
+        check("run: exit 0 in" in prompts[3] and "| | 1 passed" in prompts[3],
+              "the exit code and the output did not go back to the model")
+        check(str(work) not in prompts[3], "an absolute path went to the model")
+        check(FINAL in text, "the model did not answer")
+
+        step("(3-NO) the agent: a rejected run, the same run again, and /plan")
+        again = {turn(1): plan_reply(check_run), turn(2): plan_reply({**check_run, "id": "r2"}),
+                 turn(3): FINAL}
+        text = converse([ASK_FIX], ["n", "reject"], responses=again)
+        check(boxes(text) == 1, "the same run was asked again")
+        check("not run: the person rejected it in its box" in prompts[1],
+              "the rejection did not go back")
+        check("the model proposed again a command you rejected in this loop" in text,
+              "the repeat did not stop the loop")
+        text = converse([f"/plan {ASK_FIX}"], [CODE],
+                        responses={turn(1): plan_reply(check_run), turn(2): FINAL})
+        check("workspace.run(" not in prompts[0] and "tool_not_allowed" in text
+              and boxes(text) == 0, "plan mode offered or ran a command")
 
         step("(4-NO) reject, a pipe, outside the folder, a short form, the model says /run")
         text = converse(["/run python check.py", "/run python check.py | tee out.txt",
@@ -149,7 +200,7 @@ def demo() -> list[str]:
         check((work / "beat.txt").read_text() == beats, "the child is still running")
         print(f"timeout of 2 s: the conversation got its line after {took:.1f} s")
 
-        step("(6) the loop's seam: the model's run asks the same box; send off holds it back")
+        step("(6) the loop's seam under /workspace send off: the output is held back")
         from harness.workspace import run_step
         from harness.workspace.root import check_root
         from harness.workspace.server import Folder
@@ -186,9 +237,14 @@ def demo() -> list[str]:
                      "ORDER BY rowid")
         for row in runs:
             print(f"workspace_runs: {row}")
-        check([r[1] for r in runs] == ["completed", "completed", "not_approved", "refused",
-                                       "refused", "not_approved", "completed", "completed"],
-              "the rows do not say what happened")
+        check([r[:2] for r in runs] == [
+            ("person", "completed"), ("model", "completed"), ("model", "not_approved"),
+            ("person", "not_approved"), ("person", "refused"), ("person", "refused"),
+            ("person", "not_approved"), ("person", "completed"), ("model", "completed")],
+            "the rows do not say what happened")
+        linked = query("SELECT COUNT(*) FROM tool_calls c JOIN workspace_runs r USING "
+                       "(call_id) JOIN plan_runs p USING (plan_id) WHERE r.source = 'model'")
+        check(linked == [(2,)], "the agent's runs are not linked to their plan and step")
         values = [str(v) for table in ("tool_calls", "workspace_runs")
                   for row in query(f"SELECT * FROM {table}")  # noqa: S608
                   for v in row]

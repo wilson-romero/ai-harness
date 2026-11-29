@@ -195,6 +195,26 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
         if result is None or result.status == "not_run":
             lines.append(_harness(f"{where}: no se ejecutó (el plan se detuvo antes)"))
             continue
+        if step.runs:
+            # code-run D11: how the command ended, in the harness's words, then its output as
+            # a result's lines (foreign text, cleaned, redacted, bounded), absolute paths
+            # blanked in both: a test runner prints the folder's place on the disk.
+            lines.append(_harness(f"{where}: {no_absolute_paths(result.detail)}"))
+            if result.text:
+                body, count = clean_piece(no_absolute_paths(result.text))
+                redactions += count
+                head, tail, cut = bounded(body, budget)
+                head, count = clean_piece(head)
+                redactions += count
+                tail, count = clean_piece(tail)
+                redactions += count
+                lines += _foreign_lines(head)
+                if cut:
+                    omitted += cut
+                    lines.append(_harness(f"[omitidos por el harness: {cut} bytes del medio de "
+                                          "esta salida]"))
+                    lines += _foreign_lines(tail)
+            continue
         if step.operation == "write":
             # agent-by-default D3: what became of a change the model proposed, in the
             # harness's words; its lines came from the model, nothing of the file is added.

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import UTC, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from harness.mcp.audit import call_lock, forget_lock, new_call_id
+from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
 from harness.storage.database import transaction, utc_now
 from harness.text.safe_text import terminal_safe
 from harness.workspace import run
@@ -35,7 +35,7 @@ from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root, check_root_unchanged
 from harness.workspace.render import visible
 from harness.workspace.server import Folder, folder_hmac
-from harness.workspace.write_flow import Asker, ask
+from harness.workspace.write_flow import ALREADY_REJECTED, Asker, RunGuard, ask
 
 RUN_BUTTON_QUESTION = ("Approve runs this one command now, exactly as shown; Reject runs "
                        "nothing.")
@@ -61,6 +61,11 @@ class RunRequest:
     source: str = "person"
     source_label: str = PERSON
     output_to: str = SHOWN_ONLY
+    link: PlanLink | None = None  # the loop's plan and step that proposed it (code-run D11)
+
+
+# What one loop must not ask again (code-run D11): `write_flow.RunGuard`.
+Guard = RunGuard
 
 
 @dataclass(frozen=True)
@@ -134,7 +139,8 @@ def record_run(conn: sqlite3.Connection, key: bytes, *, session_id: str, source:
                means: str | None = None, approval_hash: str | None = None,
                command: run.Command | None = None, cwd: str | None = None,
                timeout_s: int | None = None, written_here: bool | None = None,
-               duration_ms: int = 0, call_id: str | None = None) -> str:
+               duration_ms: int = 0, call_id: str | None = None,
+               link: PlanLink | None = None) -> str:
     """Write the two rows of one run and return its id. `running` leaves them open for
     `finish_run`; its caller holds the call's lock from before this call. The argv is kept
     as its keyed hash, the program as its file name when that is a plain name."""
@@ -160,9 +166,10 @@ def record_run(conn: sqlite3.Connection, key: bytes, *, session_id: str, source:
             "INSERT INTO tool_calls (call_id, server, tool, operation, decision, reason, "
             "args_hmac, args_bytes, status, error_code, result_bytes, duration_ms, "
             "created_at, finished_at, plan_id, plan_step) "
-            "VALUES (?, ?, 'run', 'write', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL)",
+            "VALUES (?, ?, 'run', 'write', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)",
             (call_id, SERVER, decision, reason, _hmac(key, arguments), len(arguments), status,
-             error, duration_ms, now, finished))
+             error, duration_ms, now, finished, link.plan_id if link else None,
+             link.position if link else None))
         conn.execute(
             "INSERT INTO workspace_runs (call_id, session_id, source, code, approval, means, "
             "approval_hash, state, program, argv_hmac, argv_items, argv_bytes, cwd_hmac, "
@@ -204,7 +211,7 @@ def refuse_run(conn: sqlite3.Connection, key: bytes, request: RunRequest, *, ses
     argv = tuple(request.argv)
     call_id = record_run(conn, key, session_id=str(session_id), source=request.source,
                          code=code, state="refused", argv=_bounded(argv), cwd=request.cwd,
-                         timeout_s=request.timeout_s)
+                         timeout_s=request.timeout_s, link=request.link)
     return RunOutcome("refused", code, detail, call_id, argv)
 
 
@@ -365,23 +372,26 @@ async def run_command(conn: sqlite3.Connection, request: RunRequest, *, key: byt
                       data_dir: Path, session_id, folder: Folder | None,
                       environ: Mapping[str, str], asker: Asker, busy: bool = False,
                       plan_mode: bool = False, recheck: Callable[[Root], Root] | None = None,
-                      runner: Runner = run.run_bounded) -> RunOutcome:
+                      runner: Runner = run.run_bounded, guard: Guard | None = None
+                      ) -> RunOutcome:
     """One run, from its words to its rows (see the module docstring). `environ` is the
     environment the conversation had at start (its PATH is the one searched); `busy`, a plan
     or a loop is in course; `plan_mode`, nothing may run; `recheck`, `check_root` on the
-    folder's path again. An error the harness did not foresee never ends the conversation."""
+    folder's path again; `guard`, the loop's memory of the runs the person rejected (one
+    is never asked again). An error the harness did not foresee never ends the conversation."""
     session = str(session_id)
     argv = tuple(request.argv)
     try:
         return await _run_command(conn, request, argv, key=key, data_dir=data_dir,
                                   session=session, folder=folder, environ=environ, asker=asker,
                                   busy=busy, plan_mode=plan_mode, recheck=recheck,
-                                  runner=runner)
+                                  runner=runner, guard=guard)
     except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
         detail = f"an unexpected error ({type(exc).__name__}); nothing was run"
         try:
             call_id = record_run(conn, key, session_id=session, source=request.source,
-                                 code="run_failed", state="refused", argv=_bounded(argv))
+                                 code="run_failed", state="refused", argv=_bounded(argv),
+                                 link=request.link)
         except Exception:  # noqa: BLE001 - the database itself failed: say so, no row
             call_id = ""
         return RunOutcome("refused", "run_failed", detail, call_id, argv)
@@ -396,7 +406,8 @@ def _bounded(argv: tuple[str, ...]) -> tuple[str, ...]:
 async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key: bytes,
                        data_dir: Path, session: str, folder: Folder | None,
                        environ: Mapping[str, str], asker: Asker, busy: bool, plan_mode: bool,
-                       recheck: Callable[[Root], Root] | None, runner: Runner) -> RunOutcome:
+                       recheck: Callable[[Root], Root] | None, runner: Runner,
+                       guard: Guard | None = None) -> RunOutcome:
     recovered = recover_runs(conn, data_dir)
     if recovered:
         asker.say(f"run: {recovered} earlier run(s) were cut when a harness stopped: marked "
@@ -411,7 +422,7 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
         call_id = record_run(conn, key, session_id=session, source=request.source, code=code,
                              state="refused", argv=_bounded(argv), command=command,
                              cwd=request.cwd, timeout_s=request.timeout_s, duration_ms=took(),
-                             **granted)
+                             link=request.link, **granted)
         return RunOutcome("refused", code, detail, call_id, argv, command)
 
     if plan_mode:
@@ -430,6 +441,14 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
     except run.RunRefused as refused:
         return refuse(refused.code, refused.detail)
     written = written_here(conn, key, session, command.program.inside)
+    if guard is not None and guard.blocks(command):
+        # Not asked: the person rejected this same command in this loop. Its row says it was
+        # never asked (`not_asked`) and nothing ran.
+        call_id = record_run(conn, key, session_id=session, source=request.source, code=run.OK,
+                             state="not_approved", argv=argv, command=command,
+                             written_here=written, duration_ms=took(), link=request.link)
+        return RunOutcome("not_approved", ALREADY_REJECTED, "the person rejected this same "
+                          "command in this loop; it is not asked again", call_id, argv, command)
     hashed = folder_hmac(key, root)
     approval_hash = run.command_hash(command, session=session, source=request.source,
                                      folder=hashed, nonce=run.box_nonce())
@@ -440,11 +459,13 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
     state, means = ask(asker, header, content_rows(command, where=str(root.path)),
                        approval_hash, asked,
                        button_question=RUN_BUTTON_QUESTION)
+    if state == "rejected" and guard is not None:
+        guard.reject(command)
     if state != "granted":
         call_id = record_run(conn, key, session_id=session, source=request.source, code=run.OK,
                              state="not_approved", argv=argv, approval=state, means=means,
                              approval_hash=approval_hash, command=command,
-                             written_here=written, duration_ms=took())
+                             written_here=written, duration_ms=took(), link=request.link)
         return RunOutcome("not_approved", state, "nothing was run", call_id, argv, command)
     granted = {"approval": "granted", "means": means, "approval_hash": approval_hash,
                "written_here": written}
@@ -466,7 +487,7 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
         try:
             record_run(conn, key, session_id=session, source=request.source, code="uncertain",
                        state="running", argv=argv, command=command, call_id=call_id,
-                       duration_ms=took(), **granted)
+                       duration_ms=took(), link=request.link, **granted)
             return await _execute(conn, call_id, command, argv, runner, took)
         finally:
             lock.release()

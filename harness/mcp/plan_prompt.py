@@ -102,6 +102,9 @@ class Catalogue:
     # workspace-write D6: the write tools of the harness's own work folder that `/plan` offers
     # (never `/agent`), one line each; they are in `lines` too.
     offered_writes: int = 0
+    # code-run D11: the work folder's `run`, offered to the agent only; in `lines` too and not
+    # counted in `offered_writes`.
+    offered_runs: int = 0
 
     @property
     def text(self) -> str:
@@ -149,6 +152,7 @@ def build_catalogue(config: LoadedConfig, *, writes: bool = False) -> Catalogue:
     servers = 0
     left_out = 0
     offered = 0
+    runs = 0
     for server in sorted(config.servers):
         entry = config.servers[server]
         tools = entry.tools
@@ -156,8 +160,10 @@ def build_catalogue(config: LoadedConfig, *, writes: bool = False) -> Catalogue:
         by_diff = writes and isinstance(entry, InternalServer) and entry.writes_by_diff
         written = [name for name in sorted(tools)
                    if tools[name].operation == "write" and by_diff]
+        ran = [name for name in written if name in entry.run_tools] if by_diff else []
         left_out += len(tools) - len(reads) - len(written)
-        offered += len(written)
+        offered += len(written) - len(ran)
+        runs += len(ran)
         servers += bool(reads)
         lines += [tool_line(server, name, tools[name]) for name in reads]
         lines += [tool_line(server, name, tools[name]) for name in written]
@@ -171,7 +177,7 @@ def build_catalogue(config: LoadedConfig, *, writes: bool = False) -> Catalogue:
     if size > MAX_CATALOGUE_CHARS:
         raise PlanUnavailable(f"the catalogue of read tools has {size} characters; the limit "
                               f"is {MAX_CATALOGUE_CHARS}; nothing was sent")
-    return Catalogue(tuple(lines), servers, left_out, offered)
+    return Catalogue(tuple(lines), servers, left_out, offered, runs)
 
 
 def plan_instructions(nonce: str, catalogue: Catalogue) -> str:
@@ -195,11 +201,22 @@ la persona en su caja, uno a uno; en la vuelta siguiente recibes si se escribió
 persona lo rechazó. No vuelvas a proponer un cambio que la persona rechazó."""
 
 
+# code-run D11: short, it goes with every turn of the agent (prompt economy).
+RUN_RULE = """\
+Órdenes (workspace.run): un plan con una orden solo tiene ese paso; argv es el programa y sus \
+palabras, sin shell ni tuberías. La persona aprueba cada orden en su caja; en la vuelta \
+siguiente recibes su código de salida y su salida como datos. No repitas una orden rechazada."""
+
+
 def _fill(nonce: str, catalogue: Catalogue, *, rules_only: bool = False) -> str:
     template = PLAN_RULES if rules_only else PLAN_INSTRUCTIONS
     text = template.format(format=PLAN_FORMAT, nonce=nonce, max_steps=MAX_STEPS,
                            catalogue=catalogue.text)
-    return text + "\n" + WRITE_RULE if catalogue.offered_writes else text
+    if catalogue.offered_writes:
+        text += "\n" + WRITE_RULE
+    if catalogue.offered_runs:
+        text += "\n" + RUN_RULE
+    return text
 
 
 def loop_rules(nonce: str, catalogue: Catalogue) -> str:

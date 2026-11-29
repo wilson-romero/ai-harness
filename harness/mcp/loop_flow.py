@@ -91,7 +91,7 @@ from harness.storage import repositories as repo
 from harness.storage.database import transaction
 from harness.storage.locks import NamedLock
 from harness.text.safe_text import safe_line
-from harness.workspace.write_flow import ALREADY_REJECTED, WriteGuard
+from harness.workspace.write_flow import ALREADY_REJECTED, RunGuard, WriteGuard
 
 AGENT_COMMAND = "/agent"
 # A plan that ended so is the harness stopping itself, not something the model can act on:
@@ -309,7 +309,7 @@ class _Loop:
         # Each step of a plan says it starts (from the executor's thread, through the
         # conversation's loop): the panel shows `running step k of n`.
         self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP,
-                                           write_guard=WriteGuard())
+                                           write_guard=WriteGuard(), run_guard=RunGuard())
         self.provider_name, self.state, self.record = provider_name, state, record
         # A synthetic provider's content never leaves the machine: it gets the line only. Any
         # other is asked once, in the box, before the first turn that carries results (A3-14).
@@ -345,10 +345,14 @@ class _Loop:
         assert turn.nonce is not None
         instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns,
                                          plan_mode=self.setting.plan_mode)
-        reads = len(self.catalogue.lines) - self.catalogue.offered_writes
-        writes = (f" and {self.catalogue.offered_writes} write tool(s) of the work folder "
-                  "(each change asks you in its own box)" if self.catalogue.offered_writes
+        catalogue = self.catalogue
+        reads = len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
+        writes = (f" and {catalogue.offered_writes} write tool(s) of the work folder "
+                  "(each change asks you in its own box)" if catalogue.offered_writes
                   else "")
+        if catalogue.offered_runs:  # code-run D11
+            writes += (f" and {catalogue.offered_runs} run tool (each command asks you in its "
+                       "own box)")
         mode = "plan mode, nothing is written; " if self.setting.plan_mode else ""
         self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
                       f"catalogue of {reads} read tool(s){writes}; at most "
@@ -532,14 +536,16 @@ class _Loop:
     def _check_writes(self, plan) -> None:
         """agent-by-default D5, before any box of a plan of writes opens: the loop's bound of
         boxes, and no second box for a change the person already rejected in this loop."""
-        if self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
+        if not plan.runs and self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
             self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more file "
                           f"change(s) and a loop asks at most {MAX_LOOP_WRITES}; nothing was "
                           "asked or written, and the loop stops")
             raise _Stop("stopped", "plan_stopped")
         if any((step.tool, step.canonical_arguments) in self.rejected for step in plan.steps):
-            self.view.say(f"{self.tag}: the model proposed again a change you rejected in this "
-                          "loop; it is not asked again, nothing was written, and the loop stops")
+            what = ("a command you rejected in this loop; it is not asked again, nothing was "
+                    "run" if plan.runs else "a change you rejected in this loop; it is not "
+                    "asked again, nothing was written")
+            self.view.say(f"{self.tag}: the model proposed again {what}, and the loop stops")
             raise _Stop("stopped", "not_approved")
 
     def _written(self, plan, report) -> None:
@@ -551,11 +557,14 @@ class _Loop:
             result = by_position.get(position)
             if result is None or result.status == "not_run":
                 continue
-            self.writes_asked += 1  # every change tried counts, asked or refused before
+            if not plan.runs:  # code-run D11: runs have their own bound (`run_limit`)
+                self.writes_asked += 1  # every change tried counts, asked or refused before
             if result.status == "denied" and result.error_code == ALREADY_REJECTED:
-                self.view.say(f"{self.tag}: the model proposed again a change you rejected in "
-                              "this loop (the same file with the same result); it is not asked "
-                              "again, nothing was written, and the loop stops")
+                what = ("a command you rejected in this loop (the same program, words and "
+                        "folder); it is not asked again, nothing was run" if plan.runs else
+                        "a change you rejected in this loop (the same file with the same "
+                        "result); it is not asked again, nothing was written")
+                self.view.say(f"{self.tag}: the model proposed again {what}, and the loop stops")
                 raise _Stop("stopped", "not_approved")
             if result.status == "denied" and result.error_code == "rejected":
                 self.rejected.add((step.tool, step.canonical_arguments))
@@ -563,11 +572,15 @@ class _Loop:
                 if self.rejections > MAX_LOOP_REJECTIONS:
                     self.view.say(f"{self.tag}: you rejected {self.rejections} changes in this "
                                   f"loop; after {MAX_LOOP_REJECTIONS} the next rejection ends "
-                                  "it: nothing more is asked or sent, and the loop stops")
+                                  "it: nothing more is asked or sent, and the loop stops (file "
+                                  "changes and commands count together)")
                     raise _Stop("stopped", "not_approved")
             elif result.status == "denied":
-                self.view.say(f"{self.tag}: the change was not answered ({result.error_code}); "
-                              "nothing was written, and the loop stops")
+                what = "the command was not answered" if plan.runs else \
+                    "the change was not answered"
+                done = "nothing was run" if plan.runs else "nothing was written"
+                self.view.say(f"{self.tag}: {what} ({result.error_code}); {done}, and the loop "
+                              "stops")
                 raise _Stop("stopped", "not_approved")
 
     def _compose(self, nxt) -> str:

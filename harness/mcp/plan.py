@@ -36,7 +36,8 @@ for one stated reason:
 7. each step in order, naming it (D6): `reference_not_supported`, then the gateway's own
    checks without a server (`decide_before_start`): `server_not_allowed`, `tool_not_allowed`,
    `argument_not_allowed`, `argument_missing`, `argument_invalid`, and `write_not_allowed`
-   for a tool the allowlist declares `write`; then `mixed_plan` (workspace-write D6).
+   for a tool the allowlist declares `write`; then `mixed_plan` (workspace-write D6; code-run
+   D11: one kind of step per plan, and a plan with a command holds only that one).
 
 A write step exists only for an internal server whose writes go through one diff box per file
 (`InternalServer.writes_by_diff`, the work folder): the policy still denies it
@@ -179,6 +180,14 @@ class PlanStep:
     # The tool's first declared argument that can carry free text (`config.free_argument`),
     # None when every one is bounded: inside `/agent` such a read never runs by rule (A3-12).
     free_argument: str | None = None
+    # code-run D11: a write step that runs a command (`InternalServer.run_tools`), not a file
+    # change: the third kind of step, after a read and a write.
+    runs: bool = False
+
+    @property
+    def kind(self) -> str:
+        """read, write or run: a plan holds steps of one kind only (`mixed_plan`)."""
+        return "run" if self.runs else self.operation
 
 
 @dataclass(frozen=True)
@@ -204,6 +213,11 @@ class Plan:
     def writes(self) -> bool:
         """A plan of writes of the work folder (workspace-write D6): every step a write."""
         return any(step.operation == "write" for step in self.steps)
+
+    @property
+    def runs(self) -> bool:
+        """A plan of one command of the work folder (code-run D11): its single step a run."""
+        return any(step.runs for step in self.steps)
 
     @property
     def first_free(self) -> PlanStep | None:
@@ -406,10 +420,15 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         assert entry is not None  # the policy allowed it: the server and the tool are listed
         steps.append(PlanStep(item.id, item.server, item.tool, str(decision.operation),
                               MappingProxyType(dict(item.args)), canonical, decision.reason,
-                              tool.auto_read and not by_diff, entry, free_argument(tool)))
-    if len({step.operation for step in steps}) > 1:
-        return Refusal("mixed_plan", "a plan with writes holds only writes; ask for the reads "
-                                     "in another plan first")
+                              tool.auto_read and not by_diff, entry, free_argument(tool),
+                              by_diff and item.tool in server.run_tools))
+    kinds = {step.kind for step in steps}
+    if len(kinds) > 1:
+        return Refusal("mixed_plan", "a plan holds steps of one kind only: reads, file "
+                                     "changes or one command; read first, act in the next plan")
+    if "run" in kinds and len(steps) > 1:
+        return Refusal("mixed_plan", "a plan with a command holds only that one command; "
+                                     "propose the next one after seeing its result")
     whole = canonical_json(model.model_dump(mode="python"))
     return Plan(model.nonce, tuple(steps), whole, plan_hash(whole))
 

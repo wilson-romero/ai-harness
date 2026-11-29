@@ -1169,7 +1169,8 @@ class Conversation:
         if folder is None:
             return load
         key = args_key(self._deps.data_dir)
-        return lambda: workspace.with_workspace(load(), folder, key, writes=writes)
+        # code-run D11: the agent's view also has `run`; plan mode's (`writes=False`) never.
+        return lambda: workspace.with_workspace(load(), folder, key, writes=writes, runs=writes)
 
     def _run_writes(self):
         """workspace-write D6, agent-by-default D3: the writer of the agent's plans of writes,
@@ -1183,11 +1184,38 @@ class Conversation:
         hashed = folder_hmac(key, folder.root)
 
         async def run(plan, request, request_id, config, conn, view, terminal, setting):
+            if plan.runs:  # code-run D11: a plan of one command, its own box like /run
+                return await self._run_command_step(plan, request, request_id, config, conn,
+                                                    view, terminal, setting, folder, key)
             return write_flow.run_write_plan(plan, request, request_id, config, conn, view,
                                              terminal, setting, folder_state=folder, key=key,
                                              folder=hashed)
 
         return run
+
+    async def _run_command_step(self, plan, request, request_id, config, conn, view, terminal,
+                                setting, folder, key):
+        """code-run D11: the agent's run step, through `run_step` (which loads the MCP SDK:
+        only when a run is proposed). The same box and rows as `/run`, the conversation's
+        environment at start, its folder rechecked, and where the output goes said truly."""
+        from harness.workspace import run_step
+
+        provider = self._deps.provider.name
+
+        def recheck(root: Root) -> Root:
+            return workspace.choose(str(root.path), data_dir=self._deps.data_dir,
+                                    environ=self._environ(), vault=self._vault())
+
+        def context(*, asker, link, plan_mode, budget):
+            return run_step.StepContext(
+                conn=conn, key=key, data_dir=self._deps.data_dir, session_id=self._session_id,
+                folder=folder, environ=self._run_environ, asker=asker,
+                provider=terminal_safe(provider),
+                sending=lambda: self._sending(folder.root, provider), plan_mode=plan_mode,
+                budget=budget, recheck=recheck, link=link)
+
+        return await run_step.run_plan(plan, request, request_id, config, conn, view, terminal,
+                                       setting, context=context)
 
     def _withhold(self, provider: str) -> Callable[[object], str | None]:
         """B2-12: results holding text of the work folder go to a provider outside the

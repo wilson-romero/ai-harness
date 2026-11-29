@@ -87,7 +87,7 @@ def test_a_model_run_asks_the_same_box_and_says_who_proposed_it(conn, data_dir, 
     done = step(ctx)
     assert runs(work) == 1 and done.outcome.status == "completed"
     assert "source:   the model's plan plan-1, step 1 (a proposal: you decide)" in shown[0]
-    assert "output goes back to mock as data" in shown[0]
+    assert "output is sent to mock as data in the next turn of this loop" in shown[0]
     assert rows(conn, "SELECT source, state FROM workspace_runs") == [("model", "completed")]
 
 
@@ -105,7 +105,7 @@ def test_send_off_withholds_the_output_but_the_person_still_sees_it(conn, data_d
     assert runs(work) == 1
     assert "salida" not in done.result_text and SEND_OFF in done.result_text
     assert "salida" in done.outcome.shown.text
-    assert "output shown here only: /workspace send off holds it back" in shown[0]
+    assert "output is shown here only: /workspace send off holds it back from mock" in shown[0]
 
 
 def test_without_a_grant_nothing_runs_whatever_the_model_wrote(conn, data_dir, session, folder,

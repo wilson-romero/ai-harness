@@ -154,6 +154,9 @@ class PlanSetting:
     # changes the person rejected, by their effect (`write_flow.WriteGuard`); None outside a
     # loop. The writer consults it after preparing a change and before opening its box.
     write_guard: object | None = None
+    # code-run D11: the loop's runs (`run_step.RunGuard`: its budget of `MAX_RUNS_PER_LOOP` and
+    # the commands the person rejected); None outside a loop.
+    run_guard: object | None = None
 
 
 AUTO_READ_ENV = "HARNESS_AUTO_READ"
