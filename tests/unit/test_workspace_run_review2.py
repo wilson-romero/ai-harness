@@ -69,7 +69,8 @@ def _go(conn, data_dir, folder, step, approvals=(CODE,), lines=(ASK,), **options
 
 NEVER = [".env", "./.env", "sub/../.env", ".//.env", ".ENV", ".env.", ".git/config",
          ".git", "id_rsa", "deploy.pem", "server.key", "--env-file=.env", "@.env",
-         "HEAD:.env", "a,.env", "C:\\w\\.env", ".ssh\\config", "/srv/x/.aws/credentials"]
+         "HEAD:.env", "a,.env", "--key=id_rsa", "HEAD:.git/config", "a,id_rsa", "C:\\w\\.env",
+         ".ssh\\config", "/srv/x/.aws/credentials"]
 
 
 @pytest.mark.parametrize("word", NEVER)

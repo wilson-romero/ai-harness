@@ -98,10 +98,10 @@ def _request(arguments: Mapping[str, Any], *, plan_id: str, position: int,
         tuple(argv), cwd=arguments.get("cwd"),
         timeout_s=timeout_s if isinstance(timeout_s, int) else -1, source="model",
         source_label=f"the model's plan {plan_id}, step {position} (a proposal: you decide)",
-        output_to=(f"its output is sent to {provider} as data in the next turn of this loop; "
-                   f"{run_flow.READS_ANYTHING}" if sending
-                   else "its output is shown here only: /workspace send off holds it back "
-                        f"from {provider}"),
+        output_to=(f"its output is sent to {provider} as data in the next turn of this loop"
+                   if sending else "its output is shown here only: /workspace send off holds "
+                                   f"it back from {provider}")
+        + f"; {run_flow.READS_ANYTHING}",  # what a command can read, sent or not (ALTA-1 c)
         link=link)
 
 
