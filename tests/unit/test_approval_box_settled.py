@@ -102,11 +102,18 @@ async def test_the_region_has_its_rows_from_the_first_frame(tmp_path):
     screen does not show it."""
     tui = Tui(tmp_path / "datos", arm_s=0.05, mcp_config=lambda: LoadedConfig(None))
     async with tui.app.run_test(size=(80, 24)) as pilot:
-        box = ApprovalScreen(HEADER, CONTENT, "a" * 64, "Approve or Reject.", DETAILS)
+        heights: list[int] = []
+
+        class FirstFrame(ApprovalScreen):
+            def _shown(self) -> None:  # right after the first frame is painted
+                heights.append(self.query_one(ProposalArea).scrollable_content_region.height)
+                super()._shown()
+
+        box = FirstFrame(HEADER, CONTENT, "a" * 64, "Approve or Reject.", DETAILS)
         tui.app.push_screen(box)
         await tui.until(pilot, lambda: box.is_mounted and box.shown)
         area = box.query_one(ProposalArea)
-        first = area.scrollable_content_region.height
         await _settle(pilot, box)
+        first = heights[0]
         assert area.scrollable_content_region.height == first
         await _close(tui, pilot)
