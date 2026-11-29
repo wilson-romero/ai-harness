@@ -91,14 +91,14 @@ def test_a_model_run_asks_the_same_box_and_says_who_proposed_it(conn, data_dir, 
     assert rows(conn, "SELECT source, state FROM workspace_runs") == [("model", "completed")]
 
 
-def test_an_output_with_a_credential_is_withheld_whole(conn, data_dir, session, folder):
-    """Independent review of #63, ALTA-1 b: an output holding a credential is not sent even
-    redacted: the provider gets its exit code and duration and the marker; the person saw the
-    redacted output here (`outcome.shown`)."""
+def test_a_line_with_a_credential_is_withheld(conn, data_dir, session, folder):
+    """Independent review of #63, ALTA-1 b, as the third review left it (MEDIA-2): the line
+    holding a credential is not sent even redacted, it is replaced by the withheld line; the
+    exit code and the duration go back; the person saw the redacted output here."""
     ctx, _ = context(conn, data_dir, folder, [CODE])
     done = step(ctx)
     assert done.result_text.startswith("run: exit 0 in ")
-    assert "output withheld: it looked like it contains credentials (1 line)" in done.result_text
+    assert "[withheld: looked like a credential]" in done.result_text and done.withheld == 1
     assert "salida" not in done.result_text and TOKEN not in done.result_text
     assert "| salida [REDACTED:github]" in done.outcome.shown.text
 

@@ -55,7 +55,8 @@ READS_ANYTHING = ("a command can read any file your account can, including ones 
                   "itself never reads")
 NEVER_READ_CODE = "denied_name_in_argv"
 NEVER_READ_DETAIL = ("a word or the folder names a file the harness never reads (.env, keys, "
-                     ".git and the like); a command the model proposes may not name one")
+                     ".git and the like), or is a pattern that can match one (.e*, *.pem, *); "
+                     "a command the model proposes may not name one")
 ARGV_DOMAIN = b"ai-harness/workspace-run-argv/v1\n"
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9._+-]{1,64}")
 
@@ -342,8 +343,33 @@ def names_never_read(value: str) -> bool:
 
     pieces = {value, *_PIECES.split(value)}
     pieces |= {piece.lstrip("@") for piece in pieces}
-    return any(name_refusal(parts) is not None
+    return any(name_refusal(parts) is not None or _glob_can_name(parts)
                for parts in map(_components, pieces) if parts)
+
+
+_GLOB = re.compile(r"[*?\[]")
+
+
+def _never_read_samples() -> tuple[str, ...]:
+    """A name of each never-read kind, for a pattern to be tried on: the components and names
+    as they are, each prefix and suffix with a letter after or before it."""
+    from harness.workspace import rules
+
+    return (*rules.DENIED_COMPONENTS, *rules.DENIED_NAMES,
+            *(prefix + "x" for prefix in rules.DENIED_PREFIXES), *rules.DENIED_PREFIXES,
+            *("x" + suffix for suffix in rules.DENIED_SUFFIXES))
+
+
+def _glob_can_name(parts: tuple[str, ...]) -> bool:
+    """Third review of #63, MEDIA-1: a component with `*`, `?` or `[` (a pattern that `find
+    -name`, `grep --include` or a program expands) that CAN match a never-read name: `.e*`,
+    `*.pem`, `id_*`, `.g?t`. Case-insensitive, as the rules are; `*` alone can match `.env`."""
+    from fnmatch import fnmatchcase
+
+    samples = _never_read_samples()
+    return any(_GLOB.search(part) and any(fnmatchcase(sample, part.casefold())
+                                          for sample in samples)
+               for part in parts)
 
 
 def never_read_words(argv: tuple[str, ...]) -> list[int]:
@@ -433,8 +459,9 @@ def content_rows(command: run.Command, *, where: str) -> list[str]:
             f"program: {terminal_safe(str(program.found))}{real} ({_how(command)})",
             f"cwd:     {cwd} in {terminal_safe(where)}",
             # One JSON string a word (independent review of #63, BAJA-7): its quotes bound it,
-            # so a word with spaces that wraps cannot pass for a row of its own.
-            *(f"argv[{n}]  {visible(json.dumps(word, ensure_ascii=False))}"
+            # so a word with spaces that wraps cannot pass for a row of its own; all of it
+            # ASCII (third review, BAJA-4): a look-alike quote is `\uff02`, never a quote.
+            *(f"argv[{n}]  {json.dumps(word, ensure_ascii=True)}"
               for n, word in enumerate(command.argv))]
 
 

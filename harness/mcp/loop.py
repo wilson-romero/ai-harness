@@ -251,7 +251,14 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
 # A candidate absolute path in a harness detail (`/…`, `\\…`, `C:\…`), never one inside a
 # relative path such as `src/app.py` nor the `//` of a URL; it stops before a `;`, a `,` or a
 # closing bracket, and a final `.` or `:` stays outside it.
-_ABSOLUTE = re.compile(r"(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\s'\"()<>\[\];,|]*")
+# Where a path starts: not inside a word, a URL's host part or a relative path; also right
+# after an option's `-` or `-X` (`-/srv/x`, `-I/usr/x`; third review of #63, BAJA-3).
+_ABSOLUTE = re.compile(
+    r"(?:(?<![\w.~:/\\-])|(?<=(?<![\w-])-)|(?<=(?<![\w-])-[A-Za-z]))"
+    r"(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\s'\"()<>\[\];,|]*")
+# A `file:` URL names a place on the disk whatever follows it: `file:///srv/x/a.py`.
+_FILE_URL = re.compile(r"\bfile://(?:localhost)?(?=[\\/]|[A-Za-z]:)[^\s'\"()<>\[\];,|]*",
+                       re.IGNORECASE)
 # The usual first components of a place on the disk: a single one (`/tmp`) is a path, while
 # any other single word after a slash (`/plan`, `/workspace`) is a command of the harness.
 _ROOTS = frozenset({"tmp", "var", "private", "etc", "home", "users", "usr", "opt", "root",
@@ -274,7 +281,7 @@ def no_absolute_paths(text: str) -> str:
     the disk (it would carry the account's name); the work folder's relative paths stay.
     Independent review of #63, BAJA-3: only what is a path is blanked: a slash command
     (`/plan`), a URL and the punctuation after a path are left as they are."""
-    return _ABSOLUTE.sub(_blank, text)
+    return _ABSOLUTE.sub(_blank, _FILE_URL.sub("file://<path>", text))
 
 
 def write_state(result) -> str:

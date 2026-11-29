@@ -129,9 +129,9 @@ def test_output_that_looks_like_a_credential_is_withheld_from_the_provider(conn,
     terminal, provider, _ = _go(conn, data_dir, folder, _step("python", "leak.py"))
     back = provider.prompts[1]
     assert "run: exit 0 in" in back  # the exit code and the duration still go back
-    assert "output withheld: it looked like it contains credentials (1 line)" in back
-    assert "una linea normal" not in back and PASSWORD_VALUE[:8] not in back
-    assert "IBAAKCAQEA" not in back
+    # Third review of #63, MEDIA-2: only the line that matched is withheld; the rest goes.
+    assert "[withheld: looked like a credential]" in back and "una linea normal" in back
+    assert PASSWORD_VALUE[:8] not in back and "IBAAKCAQEA" not in back
     # The person still sees the output here, as redacted as ever.
     assert any("una linea normal" in line for line in terminal.foreign())
 
