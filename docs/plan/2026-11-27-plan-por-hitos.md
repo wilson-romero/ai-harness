@@ -121,6 +121,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3 |
 | 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015) |
 | 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
+| 2.4b | Instalar servidores MCP stdio con `/mcp add` y dos cajas, índice de solo nombres y `mcp.describe` (`mcp-install`, corte A; solo planificación en `feature/mcp-install`, 2026-11-29) |
 | 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) |
 
 ### Hito 3 · Que aprenda y se adapte
