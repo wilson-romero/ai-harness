@@ -47,7 +47,7 @@ def command(root, argv, *, cwd=None, timeout_s=10, environ=None):
 
 
 def execute(cmd, stop=None):
-    return run.execute(cmd, stop=stop or StopSignal())
+    return run.run_bounded(cmd, stop=stop or StopSignal())
 
 
 # -- argv: a list, never a shell string (D1) ------------------------------------------------------
@@ -255,6 +255,19 @@ def test_exit_code_both_streams_and_the_working_directory(root, folder):
     assert Path(result.stdout.text().strip()).resolve() == (root.path / "src").resolve()
     assert result.stderr.text().strip() == "bad"
     assert result.duration_ms >= 0 and result.tree_ended is True
+
+
+def test_an_edit_of_the_same_size_in_the_same_second_is_seen_by_the_next_run(root, folder):
+    """Found by the demo: Python's bytecode cache keys on the source's mtime in seconds and
+    its size, so an edit like `a - b` -> `a + b` right after a run was hidden by a stale
+    `.pyc`. Commands run with PYTHONDONTWRITEBYTECODE=1: they write no cache to go stale."""
+    (folder / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    name = script(folder, "use.py", "import calc\nprint(calc.add(2, 3))\n")
+    first = execute(command(root, ["python", name]))
+    (folder / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    second = execute(command(root, ["python", name]))
+    assert (first.stdout.text().strip(), second.stdout.text().strip()) == ("-1", "5")
+    assert not (folder / "__pycache__").exists()
 
 
 def test_stdin_is_closed(root, folder):

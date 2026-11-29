@@ -6,7 +6,7 @@ show its box (the exact words, the program found, the folder, the working direct
 environment names, the limits and the warning that there is no sandbox), decide it through
 the same guard as the writes (`write_flow.ask`: a grant only on an interactive terminal,
 answered before the expiry, with no Ctrl+C), check the folder, the working directory and the
-program again, and only then run it in a worker thread (`run.execute`), where Ctrl+C ends its
+program again, and only then run it in a worker thread (`run.run_bounded`), where Ctrl+C ends its
 tree. Every outcome leaves its two rows (`tool_calls` and `workspace_runs`, migration 017);
 a run in course holds its call lock, so that one cut by a dead process becomes `uncertain`
 at the next run and is never started again.
@@ -312,14 +312,14 @@ def content_rows(command: run.Command) -> list[str]:
 # -- one run --------------------------------------------------------------------------------------
 
 
-Execute = Callable[..., run.RunResult]
+Runner = Callable[..., run.RunResult]
 
 
 async def run_command(conn: sqlite3.Connection, request: RunRequest, *, key: bytes,
                       data_dir: Path, session_id, folder: Folder | None,
                       environ: Mapping[str, str], asker: Asker, busy: bool = False,
                       plan_mode: bool = False, recheck: Callable[[Root], Root] | None = None,
-                      execute: Execute = run.execute) -> RunOutcome:
+                      runner: Runner = run.run_bounded) -> RunOutcome:
     """One run, from its words to its rows (see the module docstring). `environ` is the
     environment the conversation had at start (its PATH is the one searched); `busy`, a plan
     or a loop is in course; `plan_mode`, nothing may run; `recheck`, `check_root` on the
@@ -330,7 +330,7 @@ async def run_command(conn: sqlite3.Connection, request: RunRequest, *, key: byt
         return await _run_command(conn, request, argv, key=key, data_dir=data_dir,
                                   session=session, folder=folder, environ=environ, asker=asker,
                                   busy=busy, plan_mode=plan_mode, recheck=recheck,
-                                  execute=execute)
+                                  runner=runner)
     except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
         detail = f"an unexpected error ({type(exc).__name__}); nothing was run"
         try:
@@ -350,7 +350,7 @@ def _bounded(argv: tuple[str, ...]) -> tuple[str, ...]:
 async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key: bytes,
                        data_dir: Path, session: str, folder: Folder | None,
                        environ: Mapping[str, str], asker: Asker, busy: bool, plan_mode: bool,
-                       recheck: Callable[[Root], Root] | None, execute: Execute) -> RunOutcome:
+                       recheck: Callable[[Root], Root] | None, runner: Runner) -> RunOutcome:
     recovered = recover_runs(conn, data_dir)
     if recovered:
         asker.say(f"run: {recovered} earlier run(s) were cut when a harness stopped: marked "
@@ -420,7 +420,7 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
             record_run(conn, key, session_id=session, source=request.source, code="uncertain",
                        state="running", argv=argv, command=command, call_id=call_id,
                        duration_ms=took(), **granted)
-            return await _execute(conn, call_id, command, argv, execute, took)
+            return await _execute(conn, call_id, command, argv, runner, took)
         finally:
             lock.release()
             forget_lock(data_dir, call_id)
@@ -449,13 +449,13 @@ def _checked_root(folder: Folder, recheck: Callable[[Root], Root] | None,
 
 
 async def _execute(conn, call_id: str, command: run.Command, argv: tuple[str, ...],
-                   execute: Execute, took: Callable[[], int]) -> RunOutcome:
+                   runner: Runner, took: Callable[[], int]) -> RunOutcome:
     """Run an approved command in a worker thread and close its rows. Once the start was
     asked, an error that leaves here is `uncertain`: the program may have run."""
     from harness.mcp.plan_flow import run_in_thread
 
     try:
-        result = await run_in_thread(functools.partial(execute, command))
+        result = await run_in_thread(functools.partial(runner, command))
     except run.RunRefused as refused:  # start_failed: nothing ran
         finish_run(conn, call_id, code=refused.code, state="refused", duration_ms=took())
         return RunOutcome("refused", refused.code, refused.detail, call_id, argv, command)

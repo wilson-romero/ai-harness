@@ -108,8 +108,7 @@ from harness.storage.database import transaction
 from harness.storage.locks import SessionLock
 from harness.workspace import session as workspace
 from harness.workspace.audit import SERVER as WORKSPACE_SERVER
-from harness.workspace import run_flow, undo_flow, write_flow
-from harness.workspace.run import ENV_NAMES as RUN_ENV_NAMES
+from harness.workspace import undo_flow, write_flow
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder, folder_hmac
@@ -286,9 +285,9 @@ class Conversation:
         # stopped for the rest of this run; sending is on for every other one.
         self._send_off: set[str] = set()
         # code-run D2, D4: the environment a command gets is taken from the one this
-        # conversation had at start (the PATH it searches included), never from a later one.
-        environ = self._environ()
-        self._run_environ = {name: environ[name] for name in RUN_ENV_NAMES if name in environ}
+        # conversation had at start (the PATH it searches included), never from a later one;
+        # `run.command_env` keeps only its allow-list of it.
+        self._run_environ = dict(self._environ())
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -1386,6 +1385,8 @@ class Conversation:
         after its own box with the exact words, the program found, the working directory, the
         environment names, the limits and the warning that there is no sandbox (code-run
         D1-D9). Typed by the person only; its output is shown here and sent nowhere."""
+        from harness.workspace import run_flow  # loads the MCP SDK: only when used
+
         argv, cwd, timeout_s = run_flow.parse_words(words)
         folder = self._workspace
 

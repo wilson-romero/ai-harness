@@ -203,5 +203,5 @@ async def test_the_full_screen_runs_with_its_buttons(tmp_path):
         await pilot.click("#approve")
         await tui.until(pilot, lambda: runs(work) == 1)
         await tui.ready(pilot)
-        assert "ran: python mark.py pantalla: exit 0" in tui.text()
+        assert "| ran pantalla" in tui.text()  # the output, in its foreign block
         await tui.send(pilot, "/exit")

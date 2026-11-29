@@ -100,8 +100,8 @@ def test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox(conn, data
     assert f"program:  {Path(PATH, 'python')}" in box
     assert "(found on the PATH of the start)" in box
     assert f"cwd:      . in {work.resolve()}" in box
-    assert "env:      HOME PATH, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0; nothing else" \
-        in box
+    assert ("env:      HOME PATH, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 "
+            "PYTHONDONTWRITEBYTECODE=1; nothing else") in box
     assert "GITHUB_TOKEN" not in box and "ghp_" not in box
     assert "timeout 10 s, then its whole process tree is ended; stdin closed" in box
     assert "NO sandbox" in box and "your account" in box

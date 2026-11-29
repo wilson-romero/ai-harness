@@ -134,7 +134,12 @@ REFUSED_SUFFIXES = (".bat", ".cmd")
 # the MCP servers' base list (the system directories, the home, the temporary folder) and the
 # locale. PATH is replaced by its absolute entries; TERM by FIXED_ENV's.
 ENV_NAMES = tuple(dict.fromkeys((*BASE_ENV_NAMES, "LANG", "LC_ALL", "LC_CTYPE")))
-FIXED_ENV = {"TERM": "dumb", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0"}
+# Set by the harness: no terminal (TERM, NO_COLOR), no credential prompt (GIT_TERMINAL_PROMPT),
+# and no Python bytecode cache written: its key is the source's mtime in whole seconds and its
+# size, so an edit of the same size within the same second as a run (`a - b` -> `a + b`) would
+# be hidden by the stale `.pyc` (found by the demo, 2026-11-29); pytest honours it too.
+FIXED_ENV = {"TERM": "dumb", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0",
+             "PYTHONDONTWRITEBYTECODE": "1"}
 
 HASH_DOMAIN = b"ai-harness/workspace-run/v1\n"
 
@@ -445,7 +450,7 @@ class RunResult:
     tree_ended: bool  # the whole kill scope was seen to end
 
 
-def execute(command: Command, *, stop: StopSignal) -> RunResult:
+def run_bounded(command: Command, *, stop: StopSignal) -> RunResult:
     """Run an approved command to its end, its timeout or the stop. Blocking: the
     conversation calls it in a worker thread. Raises `RunRefused("start_failed")` when the
     program cannot be started (nothing ran)."""

@@ -82,7 +82,7 @@ class StepContext:
     budget: RunBudget = field(default_factory=RunBudget)
     busy: bool = False
     recheck: Callable[[Root], Root] | None = None
-    execute: run_flow.Execute = run.execute
+    runner: run_flow.Runner = run.run_bounded
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ async def run_step(arguments: Mapping[str, Any], *, plan_id: str, position: int,
         context.conn, request, key=context.key, data_dir=context.data_dir,
         session_id=context.session_id, folder=context.folder, environ=context.environ,
         asker=context.asker, busy=context.busy, plan_mode=context.plan_mode,
-        recheck=context.recheck, execute=context.execute)
+        recheck=context.recheck, runner=context.runner)
     return StepRun(outcome, _result(outcome, sending))
 
 
