@@ -225,9 +225,31 @@ Lo que **no** garantiza:
 - **Carreras con otro proceso.** Entre la última comprobación de identidad y la publicación quedan milisegundos en los que un proceso con tu cuenta puede cambiar la carpeta; no hay `openat` portable. No hay cerrojo entre dos harness: un cambio concurrente se detecta por hash, no se impide (deuda conocida 18).
 - **Windows.** NOT RUN. En Windows `os.replace` sobre un fichero abierto por otro programa falla: se informa `target_busy` y no se escribe nada (simulado en macOS).
 
+## Ejecutar órdenes en la carpeta de trabajo (`/run`, rama `feature/code-run`, corte 13)
+
+**Una orden aprobada corre con tu cuenta y SIN sandbox.** Puede leer, cambiar y borrar tus ficheros, usar la red y lanzar procesos. `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo puede haber escrito en esta sesión: aprobar la orden aprueba ese código también. La caja lo dice en cada ejecución. Runbook: [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md) («Ejecutar una orden (code-run)»).
+
+Lo que el harness garantiza:
+
+- **Solo tú la pides.** `/run [--cwd DIR] [--timeout S] PROGRAMA [ARG ...]`, tecleada entera (`/ru` y `/r` no la ejecutan). Una respuesta del modelo, la salida de otra orden o un plan de `/plan` no ejecutan nada: `run` no está en el catálogo (`tool_not_allowed`).
+- **Sin shell.** Las palabras llegan al programa tal cual; `$HOME`, `*.py` o `a;b` dentro de una palabra son texto. Un operador de shell como palabra suelta (`|`, `&&`, `>`, `;`…) se rechaza (`shell_syntax`). Un shell (`sh`, `bash`, `cmd`, `powershell`…), una elevación (`sudo`…), `env`, `setsid` o `nohup`, también tras un enlace con otro nombre, y un `.bat`/`.cmd` se rechazan por nombre (`program_refused`): es un **badén**, no una frontera (`python -c "import os; os.system(...)"` lanza un shell igualmente).
+- **El programa que se ve es el que corre.** Un nombre se busca en el PATH que tenía la conversación al empezar, solo en sus entradas absolutas; la caja muestra la ruta absoluta y, si es un enlace, el fichero real; se arranca esa ruta, y si el fichero cambió desde la caja no corre (`executable_changed`). Si el programa es de la carpeta, o lo escribió el harness en la sesión, o una palabra nombra una ruta fuera de la carpeta, la caja añade una línea que lo dice.
+- **Carpeta confinada.** La raíz de `/workspace` o una subcarpeta en relativo, con las reglas de las lecturas y sin enlaces (`cwd_outside`, `cwd_not_found`).
+- **Entorno por lista blanca.** Solo las variables básicas (las de la lista MCP) y el locale, más `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0` y `PYTHONDONTWRITEBYTECODE=1`. Ni tokens, ni proxies, ni `HARNESS_*`, ni `VIRTUAL_ENV`, ni `PYTHONPATH`. La caja muestra los nombres, nunca los valores.
+- **Una caja por ejecución,** ligada a un hash de lo que muestra (orden, programa y su identidad, carpeta, entorno, plazo, sesión y origen). Rechazar, no contestar, Ctrl+C, contestar tarde o un terminal no interactivo no ejecutan nada. No hay «permitir siempre».
+- **Límites.** Plazo de 120 s por defecto (máximo 600 s). Al vencer, con Ctrl+C y también tras una salida limpia se termina **todo el árbol de procesos** (grupo en POSIX, Job Object en Windows). stdin cerrado. Una orden a la vez (`workspace_busy`). Salida acotada por flujo: 2 KiB de cabeza y 6 KiB de cola, 120 líneas de 400 caracteres, con una marca de lo que no se muestra.
+- **Salida como texto ajeno.** Se redacta sobre el texto entero (una clave partida en líneas también), los invisibles y bidi se ven como `<U+XXXX>`, va con el prefijo `| ` y nunca se interpreta. Con `/run` se muestra y **no se envía** a ningún proveedor.
+- **Qué se guarda en SQLite.** `tool_calls` y `workspace_runs` (migración 017): el nombre del programa solo si es un nombre simple, argv y carpeta como HMAC con la clave local, tamaños, código de salida, motivo de parada y duración. Nunca una palabra, una ruta ni la salida. Una ejecución que deja `running` un harness muerto pasa a `uncertain` y no se repite.
+
+Lo que **no** garantiza (deuda conocida 19):
+
+- **Aislamiento.** No hay sandbox, ni red bloqueada, ni límite de memoria o CPU.
+- **Procesos que se escapan.** Un proceso que llama a `setsid` o se demoniza sale del grupo y sobrevive. Si el propio harness muere, en POSIX nadie termina el grupo de la orden.
+- **Windows.** NOT RUN: el Job Object, `shutil.which` (busca también en la carpeta actual y usa `PATHEXT`) y la decodificación con CRLF no se han ejecutado allí.
+
 ## Matriz SEC y deuda conocida
 
-Qué propiedad de seguridad (SEC-01..SEC-15) prueba qué test, con su control negativo y sus límites, está en [`docs/security/sec-matrix.md`](docs/security/sec-matrix.md); `scripts/verify.sh` comprueba que lo que cita existe. Lo que no se hace o no se prueba, con su decisión, está en [`docs/security/known-debt.md`](docs/security/known-debt.md).
+Qué propiedad de seguridad (SEC-01..SEC-17) prueba qué test, con su control negativo y sus límites, está en [`docs/security/sec-matrix.md`](docs/security/sec-matrix.md); `scripts/verify.sh` comprueba que lo que cita existe. Lo que no se hace o no se prueba, con su decisión, está en [`docs/security/known-debt.md`](docs/security/known-debt.md).
 
 ## Perfil dedicado de Edge (Copilot Web)
 

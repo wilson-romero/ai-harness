@@ -1,6 +1,6 @@
 # Matriz SEC
 
-Estado de cada propiedad de seguridad SEC-01..SEC-15 del plan maestro (`docs/plan/AI-HARNESS-PLAN-v0.4.md` §14), más SEC-16 (escritura en la carpeta de trabajo, `workspace-write`, 2026-11-28), sobre lo que hay en `develop`. Rellenada el 2026-11-25 sobre `develop` = `ee550b6` (igual a `v0.2.0`) y actualizada el 2026-11-27 tras mergear `develop` = `57c413d` (versión 0.2.1, la conversación, la pantalla completa, el proveedor de Copilot Web, las correcciones de paridad con Windows y `prompt-economy`) y tras corregir los hallazgos de la revisión de seguridad del 2026-11-27 (`openspec/changes/hardening/tasks.md`, grupo 5). Lo que vive en ramas sin mergear se marca `pendiente de merge` y no se describe.
+Estado de cada propiedad de seguridad SEC-01..SEC-15 del plan maestro (`docs/plan/AI-HARNESS-PLAN-v0.4.md` §14), más SEC-16 (escritura en la carpeta de trabajo, `workspace-write`, 2026-11-28) y SEC-17 (ejecución de órdenes en la carpeta de trabajo, `code-run`, 2026-11-29), sobre lo que hay en `develop`. Rellenada el 2026-11-25 sobre `develop` = `ee550b6` (igual a `v0.2.0`) y actualizada el 2026-11-27 tras mergear `develop` = `57c413d` (versión 0.2.1, la conversación, la pantalla completa, el proveedor de Copilot Web, las correcciones de paridad con Windows y `prompt-economy`) y tras corregir los hallazgos de la revisión de seguridad del 2026-11-27 (`openspec/changes/hardening/tasks.md`, grupo 5). Lo que vive en ramas sin mergear se marca `pendiente de merge` y no se describe.
 
 Este documento no repite el [`README.md`](../../README.md) ni [`SECURITY.md`](../../SECURITY.md): cita capacidades, requisitos y tests. La deuda conocida está en [`known-debt.md`](known-debt.md).
 
@@ -695,3 +695,71 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 **Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura). `/undo`: la tabla de mutaciones de `openspec/changes/workspace-undo/tasks.md` 5.1 (cambiado desde la escritura, aprobación obligatoria, reglas de la ruta, camino real, un nivel, el modelo sin la herramienta).
 **Windows:** NOT RUN (`feature/workspace-write` y `feature/workspace-undo`, 2026-11-28). Los tests que crean enlaces simbólicos o enlaces duros se omiten donde la cuenta no puede crearlos (también `test_a_folder_swapped_for_a_link_is_not_written_through` de `/undo`), y el de los bits de permiso se omite sin `os.getuid`: **el rechazo de enlaces y la conservación del modo están probados solo en macOS**. El código no tiene ramas por plataforma; en Windows `os.replace` sobre un fichero abierto por otro programa falla y se informa `target_busy` (simulado en macOS).
 **Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. `/undo` deshace un solo nivel, solo lo que escribió `/plan` en la sesión (no la CLI), nunca borra un fichero creado (`created_file`) y no deshace si la copia ya se borró por el tope de 20 (`pre_image_missing`); publica con la misma ventana de milisegundos. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.
+
+## SEC-17 · Ejecución de órdenes en la carpeta de trabajo
+
+**Propiedad:** el harness solo ejecuta un programa en la carpeta de trabajo cuando la persona lo pide con `/run` (o, cuando se conecte, el bucle lo propone) y aprueba en su caja las palabras exactas, el programa resuelto, la carpeta, los nombres del entorno y los límites, con el aviso de que no hay sandbox; sin shell, con el entorno por lista blanca, stdin cerrado, un plazo que termina todo su árbol, una orden a la vez y la salida acotada y redactada como texto ajeno, que `/run` no envía a nadie; ni el modelo ni una salida disparan o aprueban una ejecución, y las filas no guardan palabras, rutas ni salida.
+**Estado:** parcial
+**Requisitos:**
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Solo la persona pide una ejecución
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Una lista de palabras sin shell
+- `openspec/changes/code-run/specs/code-execution/spec.md` · El programa se resuelve en el PATH del arranque
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Shells, elevación y escapes rechazados
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Carpeta de la orden confinada
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Entorno por lista blanca
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Una caja por ejecución ligada a lo mostrado
+- `openspec/changes/code-run/specs/code-execution/spec.md` · La caja dice lo que la orden puede hacer
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Plazo que termina todo el árbol
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Salida acotada como texto ajeno
+- `openspec/changes/code-run/specs/code-execution/spec.md` · /run muestra la salida y no la envía
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Auditoría de una ejecución sin contenido
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Una ejecución interrumpida queda incierta
+- `openspec/changes/code-run/specs/code-execution/spec.md` · La ejecución como paso del bucle
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Modo plan y límite por bucle
+**Tests:**
+- `tests/unit/test_workspace_run.py::test_argv_outside_its_shape_is_refused`
+- `tests/unit/test_workspace_run.py::test_shell_characters_inside_a_word_are_plain_text`
+- `tests/unit/test_workspace_run.py::test_arguments_reach_the_program_literally_with_no_shell`
+- `tests/unit/test_workspace_run.py::test_only_the_allow_list_reaches_the_command`
+- `tests/unit/test_workspace_run.py::test_the_child_sees_exactly_the_allow_listed_environment`
+- `tests/unit/test_workspace_run.py::test_a_relative_path_entry_never_finds_a_program`
+- `tests/unit/test_workspace_run.py::test_shells_elevation_and_escapes_are_refused`
+- `tests/unit/test_workspace_run.py::test_a_link_to_a_shell_under_another_name_is_refused`
+- `tests/unit/test_workspace_run.py::test_batch_files_are_refused`
+- `tests/unit/test_workspace_run.py::test_a_working_directory_outside_or_odd_is_refused`
+- `tests/unit/test_workspace_run.py::test_a_link_as_working_directory_is_refused`
+- `tests/unit/test_workspace_run.py::test_a_timeout_outside_its_bounds_is_refused`
+- `tests/unit/test_workspace_run.py::test_stdin_is_closed`
+- `tests/unit/test_workspace_run.py::test_the_timeout_ends_the_command_and_its_children`
+- `tests/unit/test_workspace_run.py::test_a_stop_ends_the_tree_as_interrupted`
+- `tests/unit/test_workspace_run.py::test_a_child_left_behind_after_a_clean_exit_is_ended_too`
+- `tests/unit/test_workspace_run.py::test_large_output_keeps_its_head_and_tail_and_counts_the_rest`
+- `tests/unit/test_workspace_run.py::test_output_is_redacted_and_made_visible`
+- `tests/unit/test_workspace_run.py::test_a_private_key_split_across_lines_is_redacted`
+- `tests/unit/test_workspace_run.py::test_only_one_command_runs_at_a_time`
+- `tests/unit/test_workspace_run_flow.py::test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox`
+- `tests/unit/test_workspace_run_flow.py::test_a_rejected_box_runs_nothing_and_leaves_its_row`
+- `tests/unit/test_workspace_run_flow.py::test_a_non_interactive_terminal_shows_the_box_and_runs_nothing`
+- `tests/unit/test_workspace_run_flow.py::test_a_box_answered_after_it_expired_runs_nothing`
+- `tests/unit/test_workspace_run_flow.py::test_a_granted_box_runs_the_command_and_records_no_argument`
+- `tests/unit/test_workspace_run_flow.py::test_a_program_changed_while_the_box_is_open_does_not_run`
+- `tests/unit/test_workspace_run_flow.py::test_a_program_of_the_folder_and_an_outside_path_add_warning_lines`
+- `tests/unit/test_workspace_run_flow.py::test_the_hash_binds_what_the_box_shows`
+- `tests/unit/test_workspace_run_flow.py::test_a_run_left_running_by_a_dead_process_becomes_uncertain`
+- `tests/unit/test_workspace_run_flow.py::test_the_database_refuses_a_completed_run_without_a_grant`
+- `tests/unit/test_workspace_run_shell.py::test_run_is_typed_in_full_only`
+- `tests/unit/test_workspace_run_shell.py::test_a_reply_that_says_run_runs_nothing`
+- `tests/unit/test_workspace_run_shell.py::test_output_that_says_run_or_approve_runs_nothing_more`
+- `tests/unit/test_workspace_run_shell.py::test_a_plan_asking_to_run_runs_nothing`
+- `tests/unit/test_workspace_run_shell.py::test_the_path_searched_is_the_one_of_the_start`
+- `tests/unit/test_workspace_run_shell.py::test_ctrl_c_during_a_run_ends_its_tree`
+- `tests/unit/test_workspace_run_shell.py::test_the_full_screen_runs_with_its_buttons`
+- `tests/unit/test_workspace_run_step.py::test_send_off_withholds_the_output_but_the_person_still_sees_it`
+- `tests/unit/test_workspace_run_step.py::test_without_a_grant_nothing_runs_whatever_the_model_wrote`
+- `tests/unit/test_workspace_run_step.py::test_plan_mode_runs_nothing_and_shows_no_box`
+- `tests/unit/test_workspace_run_step.py::test_a_loop_runs_at_most_its_limit`
+- `tests/security/test_workspace_run_structure.py::test_the_work_folder_and_the_conversation_have_one_way_to_a_process`
+- `tests/security/test_workspace_run_structure.py::test_the_command_is_started_exactly_once_with_a_list`
+**Control negativo:** la tabla de mutaciones de `openspec/changes/code-run/tasks.md` 7.1 (16 mutaciones sobre `b06c072` y `30936f0`, todas muertas: sin aprobación, `sh -c`, operadores aceptados, shells por nombre, solo el líder, stdin abierto, todo el entorno, PATH relativo, send off, carpeta sin confinar, modo plan, dos a la vez, programa sin comprobar, redacción por líneas, límite por bucle y un segundo sitio de proceso); `tests/security/test_workspace_run_structure.py::test_the_oracle_flags_every_form`.
+**Windows:** NOT RUN (`feature/code-run`, 2026-11-29). El fin del árbol por Job Object, stderr por tubería con `create_windows_process`, `shutil.which` (que en Windows busca también en la carpeta actual y usa `PATHEXT`), el rechazo de `.bat`/`.cmd`, `os.access(X_OK)`, la salida con CRLF y la pantalla completa de `/run` no se han ejecutado allí; los tests con enlaces simbólicos se omiten donde la cuenta no puede crearlos. El código no tiene ramas por plataforma.
+**Límites:** **no hay sandbox**: la orden aprobada puede leer, cambiar y borrar ficheros, usar la red y lanzar procesos, y `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo pudo escribir. Un proceso que llama a `setsid` o se demoniza sobrevive al fin del árbol; si el harness muere, en POSIX el grupo queda huérfano (la fila pasa a `uncertain`). El rechazo de shells por nombre es un badén. No hay «permitir siempre» y el bucle aún no usa la costura (`run_step`). Deuda conocida 19.

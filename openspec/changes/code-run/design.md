@@ -1,445 +1,206 @@
 # Design
 
-Etiquetas: **[M]** medido o leído en el repo (se dice dónde) · **[C]** citado de una fuente externa consultada el 2026-11-27 (lista al final) · **[I]** inferencia o propuesta, sin medir · **[NC]** no confirmado en una fuente primaria.
-
 ## Context
 
-El motivo está en `proposal.md` (Why). Lo que ya existe y condiciona el diseño:
+`develop` ya tiene la carpeta de trabajo (`/workspace`, `workspace-tools`), las escrituras con caja (`workspace-write`), `/undo` (`workspace-undo`) y el bucle de lectura `/agent`. Falta correr una orden en esa carpeta. Este design **reemplaza** el de 2026-11-27 (bloques de código de la respuesta guardados en otra carpeta); las decisiones de entonces que siguen valiendo (sin shell, aprobación por ejecución, árbol terminado, salida no guardada, `uncertain` sin repetir) se conservan abajo.
 
-- **La respuesta llega como Markdown reconstruido** desde la página (`harness/providers/copilot_web.py`, `REPLY_TEXT_JS`). Un bloque de código se escribe como una valla con lenguaje solo si la etiqueta medida (`locators.code_language` en `ui.json`) casa con `LANGUAGE = /^[A-Za-z0-9][A-Za-z0-9+#._-]{0,19}$/`. Sin ese localizador, la valla sale **sin lenguaje** **[M, `copilot_web.py`:154–194]**. Qué texto exacto pone hoy la página real en la etiqueta («Python», «python», «py») **no está medido**.
-- **Vallas como CommonMark:** `harness/skills/checks.py` (`_OPEN_FENCE`, `_CLOSE_FENCE`, `_split`) separa los bloques, con su cadena de información y si están cerrados **[M]**.
-- **Aprobación:** `harness/skills/approvals.py`. `normalise_content` (NFC, sin controles, el tabulador pasa a espacio, invisibles como `<U+XXXX>`, redacción), `Proposal` con forma de Skill (`skill_name`, `run_id`…), `proposal_hash` con dominio `ai-harness/approval/v1\n`, `decide()` con botón (pantalla completa) o código (modo plano) y `MAX_CONTENT_BYTES = 32 KiB` **[M]**. La tabla `approvals` referencia `skill_runs` (`003_skills.sql`) **[M]**.
-- **Caja de aprobación:** `ApprovalScreen` en `harness/shell/tui.py`. El foco empieza en la propuesta, los botones están desarmados `ARM_S = 0,5 s`, «Approve» espera a que el final se haya mostrado y la propuesta va en un área de texto ajeno que no se pliega **[M]**.
-- **Lanzar procesos:** `harness/mcp/client.py` usa las utilidades privadas del SDK `mcp==2.3.0`. `_create_platform_compatible_process` usa `start_new_session=True` en POSIX y un Job Object con `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` en Windows; `_terminate_process_tree`; `close_process_job`; y `_end_tree` para terminar el árbol **[M, leído en `.venv/.../mcp/client/stdio.py`:329–349 y `mcp/os/win32/utilities.py`:197–207]**. `build_server_env` copia solo `BASE_ENV_NAMES` y descarta las funciones de shell **[M]**. La plataforma la decide el SDK, no el producto: `tests/unit/test_portability.py` prohíbe `sys.platform` y `os.name` en `harness/` **[M]**.
-- **Ficheros solo para el dueño:** `harness/storage/private.py` (`private_dir` 0700, `private_file` 0600 con `O_EXCL|O_BINARY`; en Windows el modo se ignora y se heredan las ACL) **[M]**.
-- **Estructura:** `tests/security/test_mcp_structure.py` solo permite un sitio de `harness/mcp/` que crea procesos (`transport.py`, `open_process`) **[M]**.
-- **Mock con guion:** `HARNESS_MOCK_RESPONSES` (`harness/providers/mock.py`) permite una demo determinista **[M]**.
-- **Intérprete aislado, medido hoy** (macOS arm64, CPython 3.14.8, el `.venv` del repo, carpeta temporal fuera del repo con un `json.py` plantado):
-  - `python -I hello.py`: `sys.flags.isolated=1`, `safe_path=True`, el directorio del script **no** está en `sys.path`, pero el `site-packages` del entorno virtual **sí** (se importa `pydantic`).
-  - `python -I -S hello.py`: solo la biblioteca estándar (`pydantic` y `harness` no se importan).
-  
-  **[M, 2026-11-27]** La documentación lo confirma: `-I` implica `-E`, `-P` y `-s`; `-S` desactiva `site` **[C11]**.
+Lo que se reutiliza sin cambiarlo:
+
+- **Arranque y fin del árbol:** `mcp.client.stdio._create_platform_compatible_process` (POSIX: `start_new_session=True`; Windows: Job Object con `KILL_ON_JOB_CLOSE`) y `harness.mcp.client._end_tree` (SIGTERM al grupo, 2 s, SIGKILL, comprobación de grupo vivo; cierra el job en Windows).
+- **Caja:** `write_flow.ask` y `Asker` (concedida solo en terminal interactivo, antes de caducar y sin Ctrl+C; código de 8 caracteres del hash en modo plano; botones en pantalla completa, que exigen el hash completo y el final del contenido en pantalla).
+- **Ctrl+C:** `plan_flow.run_in_thread` (`StopSignal`; la cancelación se convierte en `stop.set`).
+- **Confinamiento:** `workspace.paths` (`check_relative`, `locate`, identidad de la raíz) y `workspace.rules.name_refusal`.
+- **Redacción y visibilidad:** `text.redaction.redact` y `workspace.render.shown_line`.
+- **Auditoría:** `tool_calls` + una tabla propia, `call_lock` y la recuperación a `uncertain`.
+
+Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera del repo, y los tests citados):
+
+| Medida | Resultado | Test que lo fija |
+|---|---|---|
+| fin de un árbol que obedece SIGTERM tras el plazo | 0,03–0,05 s | `tests/unit/test_workspace_run.py::test_the_timeout_ends_the_command_and_its_children` |
+| fin de un árbol que ignora SIGTERM | 2,03 s | (medida; la cota `TREE_END_BOUND_S` = 6 s la cubre) |
+| `python -c pass` de la aprobación al código de salida | 0,02 s | — |
+| demo, plazo de 2 s con un hijo que escribe cada 50 ms | la línea llega a los 2,0 s y el hijo para | `scripts/demo_code_run.py` paso 5 |
 
 ## Goals / Non-Goals
 
-**Goals:**
-- Que «haz el programa y córrelo» termine con un fichero en disco y un proceso real, con la orden y el contenido vistos y aprobados por hash.
-- Que todo lo que el harness **sí** puede acotar de forma portable quede acotado y probado con un control negativo: qué corre, dónde, con qué entorno, cuánto tiempo, cuánta salida, qué sale hacia el modelo y qué queda registrado.
-- Decir sin rodeos lo que no se acota.
+**Goals:** correr las pruebas tras una edición sin salir del harness; que nada corra sin que la persona apruebe las palabras exactas; decir sin rodeos que no hay sandbox; acotar tiempo, salida y número; no dejar procesos vivos del árbol; no guardar contenido; mismo código en macOS y Windows.
 
-**Non-Goals (además del «Qué NO entra» de la propuesta):**
-- Ningún mecanismo que se presente como sandbox: tampoco un audit hook ni un proxy falso que pudieran leerse como uno (D9).
-- Un mismo diseño que valga para los Skills o para code mode: esta capacidad no los toca (D1).
+**Non-Goals:** encerrar el proceso; bloquear la red; limitar memoria o CPU; órdenes interactivas; «permitir siempre»; conectar el bucle en este corte.
 
 ## Modelo de amenazas
 
-**Actores.** (1) La persona, que pide y aprueba. (2) El modelo, que escribe el código y al que se puede dirigir: un documento de requerimiento, una nota del vault, un resultado MCP o una página que Copilot consulta pueden llevar instrucciones (SEC-03). (3) Otro proceso con la cuenta de la persona, que puede manejar su terminal (límite ya documentado en `SECURITY.md`: la aprobación no prueba que haya una persona).
-
-**Lo que el atacante controla:** el **contenido** del fichero, y nada más. No controla el nombre, la orden, la carpeta, el entorno, el plazo ni el momento de la ejecución (D3, D4, D6, D7).
-
-**El control principal es la aprobación.** Su punto débil es que una persona apruebe sin leer: un programa de 200 líneas con una llamada a `urllib.request.urlopen` en la línea 140 pasa con un clic. Lo que este diseño añade a la aprobación:
-
-| medida | qué limita | qué **no** limita |
-|---|---|---|
-| Desactivado sin configuración local fuera del repo (D5) | que un repo clonado, un `.env` ajeno o el modelo activen la capacidad | nada una vez activada |
-| Solo `/run` de la persona (D1) | ejecución disparada por el texto del modelo | que la persona escriba `/run` porque el modelo se lo pide |
-| Orden y nombre de una tabla cerrada, sin shell (D3) | órdenes encadenadas, `curl | sh`, escritura fuera de la carpeta **por la orden** | lo que haga el **programa** |
-| `-I -S` (D4) | suplantar módulos con ficheros de la carpeta, `PYTHONPATH`/`PYTHONSTARTUP`, cargar los paquetes del harness (Playwright, MCP) | `ctypes`, `subprocess`, `os`, `socket`: toda la biblioteca estándar |
-| Contenido sin invisibles ni tabuladores (D2) | código que se lee distinto de lo que hace (homoglifos invisibles, `U+202E`) | código ofuscado en ASCII (`exec(base64…)`) |
-| Entorno depurado (D7) | robar tokens **de variables de entorno** (`GITHUB_TOKEN`, claves de API) y proxies corporativos heredados | leer `~/.ssh`, `~/.aws/credentials`, el perfil de Edge con las cookies de Copilot o la base de datos del harness **desde disco** |
-| Plazo, topes de salida y árbol terminado (D8) | programas que no terminan, salida que ahoga la terminal, hijos que siguen vivos en el grupo | un hijo que sale del grupo (`setsid`, un demonio), ni lo que el programa hizo antes del plazo |
-| Salida como texto ajeno, sin volver al modelo (D10, D11) | que la salida falsifique líneas del harness, o que lleve datos de la máquina al modelo sin que la persona la vea | nada que el programa envíe él mismo por la red |
-
-**Lo que puede hacer el código aprobado, con cualquier opción de este change:** leer cualquier fichero que pueda leer la persona (claves SSH, credenciales de la nube, `HARNESS_DATA_DIR/edge-profile` con la sesión de Copilot cifrada con clave fija en macOS, la base SQLite, el vault), escribir y borrar en cualquier sitio donde ella pueda, abrir conexiones de red hacia cualquier sitio (también la red corporativa), lanzar procesos y dejar uno vivo fuera de su grupo. **El harness lo dirá en la caja de aprobación y en `SECURITY.md`; no dirá nunca «aislado», «sandbox» ni «seguro».**
-
-**Lo que el harness sí afirmará, cada punto con su test:**
-- no ejecuta nada sin `/run` y sin la aprobación del hash exacto;
-- los bytes ejecutados son los aprobados;
-- la orden y el fichero son los de la tabla;
-- el entorno es el mostrado;
-- el árbol del grupo termina en el plazo;
-- la salida se acota, se sanea, se redacta y no se guarda ni se envía.
+- **Atacante:** el texto del modelo (dirigible por inyección desde un fichero, una nota o una salida anterior) y el contenido de la carpeta de trabajo (un `conftest.py`, un `Makefile`, un `package.json` con scripts).
+- **Lo que puede intentar:** que algo corra sin caja; que la caja muestre una cosa y corra otra (invisibles, bidi, un PATH relativo, un programa cambiado tras la caja); colar un shell; filtrar secretos por el entorno o la salida; que el texto de la salida se tome como orden o aprobación; dejar un proceso vivo; agotar el terminal con salida.
+- **Lo que no se defiende:** el código que la persona aprueba. Aprobar `python -m pytest` aprueba ejecutar los `conftest.py` y los tests de la carpeta, que el modelo puede haber escrito en esta sesión. La caja lo dice; el harness no lo impide.
 
 ## Decisions
 
-### D1 · Superficie: un comando de conversación `/run [n]`, no un paso de Skill ni code mode
+### D1 · Una lista de palabras, sin shell
 
-- **Qué:** un comando nuevo de la lista cerrada de `harness/shell/parser.py`: `"run": (0, 1)`. Sin argumento, o con `n` (1–9), actúa sobre **la última respuesta completa de la sesión actual**, la que la conversación ya tiene en memoria. Con Copilot real el texto no se guarda en SQLite, así que `/run` solo existe en `main.py chat` (pantalla completa y `--plain`), no en la CLI suelta. El flujo:
-  1. elegir bloque (D2);
-  2. comprobar la configuración (D5);
-  3. preparar la carpeta (D6);
-  4. construir la propuesta (D3–D7);
-  5. pedir la decisión con `decide()`;
-  6. ejecutar (D8);
-  7. mostrar la salida (D10).
+- **Qué:** la orden es `argv`: la primera palabra es el programa, las demás llegan tal cual. Un `argv` vacío, de más de 64 palabras, con una palabra de más de 1024 caracteres o de más de 8 KiB en total, o con un carácter de control o NUL, se rechaza. Una palabra que es **entera** un operador de shell (`|`, `||`, `&`, `&&`, `;`, `>`, `>>`, `<`, `2>&1`, `` ` ``…) se rechaza con `shell_syntax`; dentro de una palabra (`a;b`, `$HOME`, `*.py`) es texto literal. El proceso se arranca en un único sitio, `run._execute`, con `command=<ruta absoluta>` y `args=list(argv[1:])`.
+- **Por qué:** sin shell no hay expansión, tuberías ni encadenado: lo que la caja muestra es exactamente lo que recibe `execve`/`CreateProcess`. Rechazar el operador suelto evita que la persona crea que `| tee` hace algo.
+- **Alternativas rechazadas:** `shell=True` o `sh -c "<texto>"` (la caja no puede mostrar lo que el shell hará: variables, globbing, alias); un parser de shell propio (otra superficie que auditar); aceptar el operador como palabra literal sin avisar (la persona cree que encadena).
+- **Impacto:** spec «Una lista de palabras sin shell»; `tests/security/test_workspace_run_structure.py` fija el único sitio y la lista; mutante M2 y M3.
 
-  Tras una respuesta con al menos un bloque elegible, el harness puede escribir **una línea suya** («1 bloque python: escribe /run para proponerlo»), solo si la ejecución está activada. Es una sugerencia y no hace nada.
-- **Por qué:** el código sale de una respuesta de la conversación, no de un Skill declarado. Un comando escrito por la persona es la única forma de que la ejecución empiece por decisión suya: el parser ya garantiza que una línea que no empieza por `/` es una pregunta y que un comando mal escrito nunca llega al proveedor **[M, `parser.py`]**.
-- **Alternativas rechazadas:**
-  - **Paso `run` en el motor de Skills o efecto nuevo:** un Skill es declarativo y SEC-14 («el harness nunca ejecuta ni carga código de un Skill») está probado con controles negativos. Meter la ejecución ahí obliga a reescribir SEC-14 para todos los Skills, y el código no viene de un Skill sino del modelo.
-  - **Code mode (plan JSON):** su propósito es encadenar llamadas MCP con un intérprete sin E/S. El dueño decidió el 2026-11-27 que no ejecute código general (estudio de code mode §10.1). Son capacidades distintas y conviene que sigan separadas.
-  - **Detectar la intención en la pregunta** («córrelo»): convertiría el texto en un disparador y el modelo podría escribir lo mismo.
-  - **Ofrecer la ejecución automáticamente con cada bloque:** la decisión de ejecutar pasaría a ser del harness.
-  - **Un comando de la CLI (`main.py run FILE`):** sería ejecutar un fichero cualquiera, que es otra cosa, y la respuesta real no está en SQLite.
-- **Impacto:** spec `code-execution` («Solo a petición de la persona», «Bloque elegible»); `parser.py`, `conversation.py`, `tui.py` (completado de `/run`); tarea 3.
+### D2 · El programa se busca en el PATH del arranque, solo en entradas absolutas
 
-### D2 · Qué bloque califica y qué contenido se acepta
+- **Qué:** la conversación guarda su entorno al empezar. Un nombre sin separador se busca con `shutil.which` sobre ese PATH reducido a entradas absolutas (`pinned_path`); una ruta (`./tool`, `bin/x`) se resuelve contra la carpeta de la orden. La caja muestra la ruta absoluta encontrada (`found`) y, si es un enlace, el nombre del fichero real. La identidad del fichero (`dev`, `ino`, tamaño, `mtime_ns`) entra en el hash y se comprueba otra vez justo antes de arrancar (`executable_changed`). Se arranca la ruta `found`, no el nombre.
+- **Por qué:** una entrada relativa o vacía del PATH (`.`) haría que un `python` de la carpeta, escrito por el modelo, ganase al del sistema. Fijar el PATH al arranque impide que algo cambie la búsqueda durante la sesión.
+- **Alternativas rechazadas:** buscar en el PATH vivo (cambia entre la caja y el arranque); exigir siempre ruta absoluta (incómodo y no más seguro: la persona copiaría lo que viera); arrancar por nombre (el sistema volvería a buscar).
+- **Impacto:** spec «El programa se resuelve en el PATH del arranque»; mutantes M8 y M13. **Windows:** `shutil.which` busca también en la carpeta actual y usa `PATHEXT` (deuda 19).
 
-- **Qué:**
-  - Se usan los bloques de `checks._split` (que pasa a un módulo de texto compartido sin cambiar su conducta) de la última respuesta en estado `completed` y no truncada.
-  - Un bloque es **elegible** si está cerrado y la primera palabra de su cadena de información, en minúsculas, es una clave de la tabla de lenguajes **habilitados** en la configuración. Primer corte: `python` y `py` → `python`.
-  - Con 0 elegibles, se dice por qué (sin bloques, sin lenguaje, lenguaje no habilitado). Con 1, se propone. Con más de 1, sin `n`, se listan (número, lenguaje, líneas, bytes, primera línea saneada) y no se propone ninguno.
+### D3 · Shells, elevación y escapes rechazados por nombre
 
-  El contenido es el cuerpo del bloque unido con `\n` y terminado en `\n`. Se acepta solo si:
-  - ocupa como mucho `MAX_CONTENT_BYTES` (32 KiB) y 2 000 líneas;
-  - `normalise_content(contenido) == contenido`, es decir, no tiene controles salvo `\n`, ni tabuladores, ni invisibles, ni una credencial de formato conocido.
+- **Qué:** se rechazan con `program_refused`, por el nombre encontrado y por el del fichero real, sin mayúsculas y sin `.exe`: `sh bash zsh dash ksh mksh fish csh tcsh ash busybox cmd powershell pwsh wsl osascript`, `sudo doas su pkexec runas`, `env setsid nohup disown daemonize start-stop-daemon`, y cualquier `.bat`/`.cmd`.
+- **Por qué:** un shell como programa reabre todo lo que D1 cierra (`bash -c "..."`); la elevación pediría contraseña con stdin cerrado o correría como root; `setsid`/`nohup` sacan el proceso del grupo y burlan D7. Windows ejecuta los `.bat`/`.cmd` a través de `cmd.exe` aunque no haya shell.
+- **Alternativas rechazadas:** lista de programas permitidos (no hay una que sirva a pytest, npm, make, cargo, go…); no rechazar nada (la caja sería la única barrera contra `bash -c`).
+- **Impacto:** es un **badén**, no una frontera: `python -c "import os; os.system(...)"` o un script de la carpeta pueden lanzar un shell igualmente. La deuda 19 lo dice. Mutante M4.
 
-  Si no cumple, se rechaza con el motivo y **nunca se transforma**.
-- **Por qué:**
-  - La etiqueta de lenguaje es lo único medido de la página que dice qué es el bloque, y el harness ya solo la acepta si casa con `LANGUAGE`.
-  - Pedir que el contenido ya esté normalizado mantiene la regla de la casa («lo mostrado, lo hasheado y lo aplicado son los mismos bytes») **sin cambiar el programa**. `normalise_content` convierte el tabulador en espacio y redacta credenciales, y escribir eso sería ejecutar un programa distinto del que escribió el modelo, aunque sea el que se mostró.
-  - Rechazar invisibles cierra el truco de un código que se lee de una forma y hace otra (Trojan Source, `U+202E`).
-- **Alternativas rechazadas:**
-  - **Detectar el lenguaje por el contenido** (heurística): sería una conjetura del harness sobre texto ajeno.
-  - **Ejecutar un bloque sin lenguaje si es el único:** en la página real hoy todas las vallas salen sin lenguaje si no hay localizador. Sería ejecutar bloques de `bash` como Python.
-  - **Normalizar y escribir lo normalizado:** cambia la semántica sin aviso (un tabulador en una cadena, un token de prueba).
-  - **Escribir los bytes crudos y mostrar los normalizados:** rompe la igualdad entre lo mostrado y lo ejecutado.
-  - **Varios bloques como varios ficheros:** fuera del primer corte (D14).
-- **Impacto:** requisitos «Bloque elegible» y «Contenido que se escribe tal como se muestra»; mover `_split` sin cambiar `checks.py` (sus tests siguen igual); sonda con Copilot real (tarea 8.1). **Riesgo sin medir:** que el editor de código de la página virtualice las líneas de un bloque largo o cambie la sangría. En Python eso cambia el significado sin aviso (estudio de code mode §3).
+### D4 · Un programa de la carpeta se permite, con una línea de aviso
 
-### D3 · La orden y el nombre los fija una tabla cerrada; el modelo no escribe órdenes
+- **Qué:** si el programa es un fichero dentro de la carpeta de trabajo, la caja añade `inside: the program is a file of this work folder (<ruta>)`; si además el harness lo escribió en esta sesión (fila aplicada de `workspace_writes` de un plan de la sesión), añade `the harness wrote it in this session (its own box showed it)`. Si una palabra nombra una ruta fuera de la carpeta (absoluta o con `..`), la caja añade `paths: words N, M name paths outside the work folder`.
+- **Por qué:** rechazar `./run_tests.sh` no protege nada: `python run_tests.py` hace lo mismo con un programa del sistema. Lo honesto es decirlo en la caja.
+- **Alternativas rechazadas:** rechazar los programas de la carpeta (falsa seguridad; rompe `./gradlew`, `node_modules/.bin/...`); no decir nada.
+- **Impacto:** spec «Una caja por ejecución ligada a lo mostrado»; `written_here` en `workspace_runs`.
 
-- **Qué:** una tabla literal en el código (como el registro de efectos de Skill):
+### D5 · Carpeta de la orden confinada
 
-  | lenguaje | fichero | argv |
-  |---|---|---|
-  | `python` | `main.py` | `[sys.executable, "-I", "-S", "-X", "utf8", "main.py"]` |
+- **Qué:** `--cwd` es relativa a la raíz de `/workspace`, pasa por `check_relative` y `name_refusal` y se recorre componente a componente sin seguir enlaces (`locate_cwd`); se rechaza con `cwd_outside`, `cwd_invalid` o `cwd_not_found`. La identidad de la carpeta y de la raíz se comprueban otra vez antes de arrancar (`workspace_changed`).
+- **Por qué:** mismas reglas que las lecturas y escrituras: un enlace dentro de la carpeta no puede llevar la orden a otro sitio.
+- **Alternativas rechazadas:** cualquier carpeta (la caja mostraría una ruta y la persona no la miraría); solo la raíz (rompe monorepos con `--cwd packages/x`).
+- **Impacto:** spec «Carpeta de la orden confinada»; mutante M10.
 
-  El proceso arranca **sin shell**, con `cwd` en la carpeta de la ejecución. Ningún carácter del texto del modelo entra en el argv, ni en el nombre ni en la carpeta.
-- **Por qué:**
-  - Con la orden fija, el atacante pierde el canal de órdenes: lo único variable es el contenido, que se muestra entero.
-  - El harness no tiene que entender una línea de shell. Las referencias demuestran lo difícil que es: Claude Code avisa de que sus reglas de Bash por prefijo «no son una frontera de seguridad» y de que restringir argumentos es «frágil», y analiza `&&`, `|`, redirecciones, envoltorios y `cd` **[C1]**.
-  - `-X utf8` hace que la salida sea UTF-8 en las dos plataformas sin tocar la consola.
-- **Alternativas rechazadas:**
-  - **El modelo propone la orden y la persona la aprueba** (lo que hacen Claude Code, Codex, Gemini CLI, OpenCode y Aider con su herramienta de shell **[C1][C2][C4][C5][C6]**). Problemas:
-    1. Sin shell habría que trocear la orden, y con shell hay inyección.
-    2. La persona tendría que juzgar órdenes arbitrarias (`python -c`, `pip install` de un paquete con nombre parecido, `curl … | sh`).
-    3. Una inyección gana un segundo canal además del código.
-    4. Todas esas herramientas lo compensan con un sandbox del sistema operativo que aquí no hay (D9).
-  - **La persona escribe la orden** (`/run python main.py`): devuelve el análisis de órdenes al harness y no aporta nada para el primer corte.
-  - **El nombre lo propone el modelo** (comentario `# file:`): abre traversal y nombres reservados de Windows sin ganar nada.
-- **Impacto:** requisito «Orden, fichero y carpeta los fija el harness»; módulo de la tabla; test estructural de que no hay `shell=True`, `os.system` ni `create_subprocess_shell`.
+### D6 · Entorno por lista blanca
 
-### D4 · El intérprete: el del harness con `-I -S` (solo biblioteca estándar)
+- **Qué:** se copian del entorno de arranque solo `BASE_ENV_NAMES` de la lista MCP (en macOS `HOME LOGNAME PATH SHELL USER TMPDIR`, en Windows sus equivalentes: `APPDATA`, `SYSTEMROOT`, `PATHEXT`…) más `LANG LC_ALL LC_CTYPE`. El harness fija `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0` y `PYTHONDONTWRITEBYTECODE=1`. La caja muestra los nombres, nunca los valores.
+- **Por qué:** tokens (`GITHUB_TOKEN`, `AWS_*`), proxies con credenciales y `HARNESS_*` no deben llegar a código que el modelo pudo escribir. `PYTHONDONTWRITEBYTECODE=1` se añadió por la demo: la caché de bytecode de Python se indexa por el `mtime` en segundos y el tamaño del fuente, así que una edición del mismo tamaño en el mismo segundo que una ejecución (`a - b` → `a + b`) quedaba oculta por un `.pyc` viejo (`tests/unit/test_workspace_run.py::test_an_edit_of_the_same_size_in_the_same_second_is_seen_by_the_next_run`, visto fallar primero).
+- **Lo que necesitan las herramientas habituales:** `uv` necesita `HOME` (caché en `~/.cache/uv`) y `PATH`; `pytest`, solo `PATH` y un `HOME` para su caché (`.pytest_cache` va en la carpeta); `npm` necesita `HOME` (`~/.npmrc`, caché) y `PATH`. Las tres corren sin red si las dependencias ya están instaladas. **Se rompe:** `uv sync`/`npm install` detrás de un proxy (se descartan `HTTP(S)_PROXY`), un registro privado con token en el entorno, y un `.venv` activado por `VIRTUAL_ENV` (usar `uv run pytest` o `.venv/bin/python -m pytest`).
+- **Alternativas rechazadas:** copiar todo menos una lista negra (siempre falta un nombre); configurar la lista por la persona en este corte (otra superficie; queda para el siguiente).
+- **Impacto:** spec «Entorno por lista blanca»; mutante M7.
 
-- **Qué:** en el primer corte, el intérprete es `sys.executable`, la ruta absoluta mostrada y hasheada. `-I` ignora `PYTHON*`, no añade el directorio del script y no añade el `site` del usuario. `-S` tampoco carga el `site-packages` del entorno virtual del harness. Se mide hoy: con `-I -S` solo queda la biblioteca estándar.
-- **Por qué:**
-  - Es el mismo intérprete y la misma versión (3.14) en las dos plataformas, sin buscar en `PATH`.
-  - Sin `-S`, el programa importaría Playwright, el SDK de MCP y pydantic desde el entorno del harness: más superficie y un acoplamiento sin sentido con sus dependencias.
-  - Un «hola mundo» no necesita más.
-- **Alternativas rechazadas:**
-  - **`python3`/`python`/`py` desde `PATH`:** la búsqueda depende de la plataforma y de un `PATH` que puede tener una carpeta escribible antes. En Windows, `python3` puede ser el alias de la Store.
-  - **Solo `-I`:** deja los paquetes del harness importables (medido).
-  - **Un intérprete declarado en la configuración, con sus paquetes:** útil para bibliotecas de terceros. Va en el corte E (decisión del dueño, adoptada por defecto).
-- **Impacto:** tabla de D3; texto de la caja («solo biblioteca estándar»); riesgo de Windows: `sys.executable` de un entorno virtual en Windows es un lanzador (`.venv\Scripts\python.exe`) que crea un proceso hijo. El Job Object lo cubre, pero no está probado allí (NOT RUN).
+### D7 · Plazo, fin del árbol, stdin cerrado, una a la vez
 
-### D5 · Desactivado por defecto: configuración local que un repo clonado no puede aportar
+- **Qué:** plazo por defecto 120 s, máximo 600 s (`--timeout`), comprobado cada 20 ms junto con el código de salida y la señal de parada. Al vencer, con Ctrl+C y **también tras una salida limpia** se llama a `_end_tree` (en un `finally` protegido): lo que el programa dejó en su grupo se termina. stdin se cierra al arrancar. Tras la salida se espera como mucho 1 s a que se vacíen los flujos. Un cerrojo del módulo (`one_at_a_time`) deja una sola orden a la vez en el proceso: otra se rechaza con `workspace_busy`, igual que `/run` durante un plan.
+- **Por qué:** un `pytest -n` o un servidor de prueba dejan hijos; sin terminar el grupo seguirían vivos. Una orden que lee stdin esperaría para siempre. Dos órdenes a la vez mezclarían la salida y las cajas.
+- **Medido:** ver la tabla de Context. La cota de fin del árbol es `TREE_END_BOUND_S` = 6 s (los 4 s de `_end_tree` más el vaciado y holgura).
+- **Alternativas rechazadas:** `process.kill()` solo del líder (deja los hijos: mutante M5 lo demuestra); un pty (complica Windows y abre la puerta a programas interactivos); varias a la vez (sin caso de uso en este corte).
+- **Impacto:** spec «Plazo que termina todo el árbol»; mutantes M5, M6 y M12. **POSIX:** si el propio harness muere, nadie termina el grupo (deuda 19).
 
-- **Qué:** `HARNESS_CODE_RUN_CONFIG` nombra un JSON de esquema cerrado (pydantic, `extra="forbid"`, `loads_strict`):
+### D8 · Salida acotada como texto ajeno
 
-  ```json
-  {"version": 1, "languages": ["python"], "work_root": "<ruta absoluta>",
-   "timeout_s": 10, "max_stream_bytes": 65536, "max_total_bytes": 8388608,
-   "approval_ttl_s": 600}
+- **Qué:** por flujo se guardan en memoria 2 KiB de cabeza y 6 KiB de cola, y se cuentan bytes y líneas. Al mostrar: se redacta el texto entero primero (una clave privada partida en líneas), se cortan las líneas parciales del borde, se muestran como mucho 120 líneas (30 de cabeza) de 400 caracteres con los invisibles como `<U+XXXX>`, y una marca `[... N bytes and M lines not shown; the first and the last lines are kept ...]`. Cabecera por flujo `stdout: N bytes, L lines` o `stdout: empty`; prefijo `| `. Con `/run` la salida se muestra en un bloque ajeno y **no se envía**; nunca se interpreta ni se guarda.
+- **Por qué:** el fallo de pytest suele estar al final y el comando al principio; un terminal o un proveedor con 50 MB de salida no sirven. Redactar antes de cortar evita que una clave partida pase entera.
+- **Alternativas rechazadas:** fichero temporal para stderr (otra cosa que borrar y que puede quedar con secretos); guardar la salida en SQLite (la base crecería con contenido ajeno).
+- **Impacto:** spec «Salida acotada como texto ajeno»; mutante M14.
+
+### D9 · La caja de una ejecución
+
+- **Qué:** cabecera compacta (para que el contenido quepa y «Approve» se arme en pantalla completa) y filas de contenido. Tal como se ve en la demo:
+
+  ```
+  Run approval requested
+    program:  <ruta absoluta> -> python3.14 (found on the PATH of the start)
+    cwd:      . in <carpeta> (keyed hash d1d1bdb68ef87807)
+    env:      HOME LOGNAME PATH SHELL USER TMPDIR LANG LC_CTYPE, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1; nothing else
+    limits:   timeout 120 s, then its whole process tree is ended; stdin closed; output kept to 120 lines a stream
+    source:   /run, typed by you; output shown here only, sent nowhere
+    warning:  your account, NO sandbox: it can read, change and delete your files and use the network; pytest, npm test or make run this folder's code, which the model may have written: approving the command approves that code too
+    hash:     <64 hex>
+    expires:  <ISO> (UTC)
+  ------------------------------------------------------------------------
+  | command: python check.py
+  | argv[0]  python
+  | argv[1]  check.py
+  ------------------------------------------------------------------------
   ```
 
-  Las mismas reglas que la lista MCP (`harness/mcp/config.py`): no puede ser un enlace ni, donde hay bits POSIX, escribible por el grupo u otros. Además, **la ruta resuelta no puede estar dentro del repositorio** del harness (`PACKAGE_ROOT`) **ni del directorio de datos**. Topes duros en el código que la configuración no puede superar: `timeout_s ≤ 120`, `max_stream_bytes ≤ 1 MiB`, `max_total_bytes ≤ 64 MiB`. `languages` solo admite claves de la tabla. Sin variable, sin fichero o con un fichero inválido, `/run` dice que está desactivado, con el motivo saneado.
-- **Por qué:**
-  - Deny-by-default.
-  - La lección de los hooks: «un fichero de hooks dentro de un proyecto clonado es ejecución de código» (estudio de hooks, §1, con los avisos de seguridad de Claude Code y Gemini CLI citados allí). Si el fichero vive fuera del repo y la ruta del repo se rechaza, un clon no puede activar la ejecución ni aunque traiga un `.env`.
-- **Alternativas rechazadas:**
-  - **Activado por defecto con aprobación:** la aprobación sería la única barrera desde el primer arranque, también para quien no sabe que existe.
-  - **Una variable `HARNESS_CODE_RUN=on`:** un `.env` dentro del clon la aportaría.
-  - **Configuración por proyecto en el vault o en el directorio actual:** es justo el vector de las referencias.
-- **Impacto:** requisito «Desactivada salvo configuración local»; reutilizar la comprobación de permisos de `mcp/config.py` (se extrae a una función común); runbook.
+  El hash (`ai-harness/workspace-run/v1`) cubre argv, programa encontrado y real, su identidad, la carpeta relativa, el entorno exacto (nombres y SHA-256 de cada valor), el plazo, los topes de salida, la sesión, el origen y el HMAC de la carpeta de trabajo; la identidad de la carpeta se comprueba otra vez antes de arrancar (D5). Pregunta de los botones: «Approve runs this one command now, exactly as shown; Reject runs nothing.» Un rechazo pide confirmación (`confirm_rejection`).
+- **Por qué:** la persona aprueba lo que va a pasar, no una descripción. Una fila por palabra hace visible un espacio o un invisible dentro de una palabra.
+- **Alternativas rechazadas:** mostrar solo la línea (`a b` y `"a b"` se verían igual); los valores del entorno (filtraría secretos en pantalla).
+- **Impacto:** spec «Una caja por ejecución ligada a lo mostrado»; mutante M1.
 
-### D6 · Dónde corre: una carpeta nueva por ejecución bajo un `work_root` que declara la persona
+### D10 · Sin «permitir siempre» en este corte
 
-- **Qué:** la carpeta es `work_root/<session_id>/<run_id>/`, con `run_id` uuid7.
-  - `work_root`: absoluta. Se rechaza si es un enlace o una unión (`is_symlink`, `is_junction`), si al resolverla queda dentro del repo, de `HARNESS_DATA_DIR` o de `HARNESS_VAULT_ROOT`, o si los contiene, o si es la raíz del sistema de ficheros o la carpeta personal misma. Si falta, se crea con `private_dir`.
-  - La carpeta de sesión se crea si falta. La de la ejecución se crea con `mkdir` **exclusivo** (si existe, falla antes de pedir aprobación) y modo 0700.
-  - El fichero se crea **después de la aprobación**, con `os.open(O_CREAT|O_EXCL|O_WRONLY|O_BINARY, 0o600)`, y se comprueba su SHA-256 antes de ejecutar.
-  - Nada se borra: el fichero queda para la persona. El harness no tiene ninguna vía de borrado en este módulo, y lo fija un test estructural.
-- **Por qué:**
-  - Carpeta nueva por ejecución: ningún fichero de una ejecución anterior, ni plantado por un programa anterior, cambia la siguiente.
-  - Fuera de repo, datos y vault: el programa no hereda como `cwd` un sitio con secretos del harness ni notas de trabajo. Es higiene, **no confinamiento** (puede usar rutas absolutas).
-  - Dueño solo: lo que se escribe no lo leen otros usuarios de la máquina en POSIX.
-- **Alternativas rechazadas:**
-  - **Bajo `HARNESS_DATA_DIR/code-runs/`:** pondría el `cwd` a dos `..` del perfil de Edge, de la clave HMAC y de la base de datos.
-  - **Carpeta temporal del sistema borrada al terminar:** Wilson pidió que el fichero se guarde.
-  - **Una carpeta por sesión compartida:** un programa podría dejar un módulo o un fichero que cambie la ejecución siguiente.
-  - **Un valor por defecto** (`~/ai-harness-runs`): rechazado: decisión del dueño del 2026-11-27 (adoptada por defecto), para que activar la capacidad sea siempre un acto consciente.
-- **Impacto:** requisito «Carpeta de trabajo por ejecución»; tests de traversal y enlaces (SEC-04); en Windows, los modos se ignoran y la carpeta hereda las ACL de `work_root` (se documenta).
+- **Qué:** cada ejecución pide su caja. El diseño seguro para el corte siguiente: una regla es el argv **exacto** + la carpeta relativa + la identidad del programa (ruta real y SHA-256 del fichero), por carpeta de trabajo (HMAC), guardada en la base con su caja propia, listable (`/run rules`) y revocable, que nunca vale si una palabra nombra una ruta fuera de la carpeta ni si el programa es de la carpeta o lo escribió el harness, y que **no** cubre el código que la orden ejecuta (un `conftest.py` nuevo). Las ejecuciones por regla quedan auditadas igual.
+- **Por qué:** «permitir `pytest`» es permitir lo que el modelo escriba en los tests. Sin medir cuántas cajas molesta pedir, no se abre esa puerta.
+- **Alternativas rechazadas:** reglas por prefijo o por programa (`pytest *`: cualquier argumento, `--rootdir=/`); reglas en un fichero de la carpeta (el modelo las escribiría).
+- **Impacto:** ninguno en las specs de este corte; deuda 19.
 
-### D7 · Qué se aprueba y se hashea: una propuesta propia, entera a la vista
+### D11 · La costura del bucle, sin conectar
 
-- **Qué:**
-  - **Hash:** formato `ai-harness/code-run/1`, dominio `ai-harness/code-run/v1\n` (distinto del de los Skills: una aprobación no vale para la otra). JSON canónico con:
-    - `session_id`, `request_id` de la respuesta, `run_id`, `block` (número), `language`;
-    - `cwd` (absoluta), `files: [{"path": "main.py", "sha256", "bytes"}]`, `argv` (lista exacta);
-    - `env` (diccionario exacto `nombre → valor`, ya depurado);
-    - `limits` (`timeout_s`, `max_stream_bytes`, `max_total_bytes`), `network: "not_blocked"`, `expires_at`.
-  - **Cabecera de la caja**, escrita por el harness:
-    - lenguaje, carpeta, fichero con bytes y SHA-256 corto;
-    - la orden (cada elemento del argv entre comillas, en una línea);
-    - las variables, `NOMBRE=valor`, una por línea;
-    - plazo y topes;
-    - el aviso fijo: *«Este programa correrá con tu usuario, sin aislamiento: puede leer, cambiar y borrar tus ficheros, usar la red y lanzar otros programas. El harness solo limita el tiempo, la salida y el entorno.»*;
-    - el hash y la caducidad.
-  - **El contenido entero** va en el área de texto ajeno, con números de línea escritos por el harness fuera del área marcada, para poder citar una línea.
-  - **Reglas de la caja:** las de `approval-buttons` sin cambios. «Approve» exige haber mostrado el final, y la propuesta nunca se pliega. En `--plain`, el código de 8 caracteres.
-  - **Ciclo de vida:** en una tabla propia, `code_run_approvals` (D12). Mismos estados y mismas reglas que `approvals`: caducidad comprobada **después** de la respuesta, uso único, y consumo y paso a `running` en **una** transacción antes de lanzar el proceso.
-  - **Una aprobación por ejecución.** Volver a ejecutar, aunque nada cambie, crea otra ejecución con su propia aprobación.
-  - **Diff con la versión anterior** (corte C): si en la sesión hay una ejecución aprobada anterior del mismo lenguaje, la caja muestra **además** un diff unificado (`difflib`) entre ese contenido aprobado (que vive en su carpeta, con su SHA-256 comprobado) y el nuevo, marcado como ayuda del harness. El hash cubre el contenido entero, nunca el diff.
-- **Por qué:**
-  - Lo que cambia el efecto (orden, carpeta, entorno, límites) tiene que estar en lo firmado. Si no, una propuesta aprobada con 10 s podría correr con 120 s.
-  - Con un dominio propio, el formato no se confunde con una aprobación de Skill.
-  - Reutilizar `decide()` y la caja conserva todas las protecciones medidas de `approval-buttons` sin escribir otras.
-- **Alternativas rechazadas:**
-  - **Reutilizar `Proposal` y la tabla `approvals`:** su forma es la de un Skill (`skill_name`, `skill_sha256`) y `approvals.run_id` referencia `skill_runs`. Habría que inventar un Skill falso.
-  - **Hashear solo el contenido:** deja fuera argv, plazo y entorno.
-  - **«No volver a preguntar» para un hash ya aprobado o para la sesión** (como el «Yes, and don't ask again» de Claude Code **[C1]** o el modo automático de OpenCode **[C5]**): cada ejecución es un efecto con consecuencias propias, y la fatiga de aprobar se acepta a cambio.
-  - **Mostrar solo el diff en una corrección:** la persona aprobaría sin ver lo que no cambió, que también corre.
-- **Impacto:** requisitos «Propuesta completa y ligada al hash» y «Una aprobación por ejecución»; `harness/code_run/proposal.py`; la cabecera en `ApprovalScreen` es la misma interfaz (lista de líneas del harness y lista de líneas de contenido); tests SEC-12 (reutilizada, caducada, de otro formato).
+- **Qué:** `harness/workspace/run_step.py` define `RUN_ENTRY` (un `ToolEntry` `write`, nunca `auto_read`: `argv` como `lines` de 1–32 palabras de hasta 256 caracteres, `cwd` con el patrón de ruta, `timeout_s` 1–600), `RunBudget` (5 por bucle), `StepContext` y `run_step`, que llama al mismo `run_flow.run_command` con `source="model"`, la etiqueta «the model's plan X, step N (a proposal: you decide)» y adónde irá la salida, y devuelve el texto para el proveedor: la salida redactada y acotada con `/workspace send on`, `session.SEND_OFF` con `off`. El modo plan responde `plan_mode` sin caja; superar el presupuesto, `run_limit` con su fila. `RUN_ENTRY` **no** está en `TOOLS` y `loop_flow` no lo usa.
+- **Por qué:** `agent-by-default` (en curso) cambia `loop_flow`, el catálogo y la caja: conectar ahora chocaría con esa rama. La costura deja probada la conducta que importa (misma caja, modo plan, límite, send off) para que conectar sea poner `RUN_ENTRY` en la vista del bucle y despachar `workspace.run` a `run_step` (tarea 6.2).
+- **Alternativas rechazadas:** conectar en `loop_flow` ahora (conflicto seguro); esperar a `agent-by-default` (deja el MVP sin ejecutar).
+- **Impacto:** spec «La ejecución como paso del bucle»; mutantes M9, M11 y M15.
 
-### D8 · Ejecución acotada con las mismas piezas que el lanzador MCP
+### D12 · Auditoría: qué en claro y qué con HMAC
 
-- **Qué:**
-  - **Arranque:** se crea el proceso con `_create_platform_compatible_process` del SDK, sin shell: grupo de procesos nuevo en POSIX, Job Object con `KILL_ON_JOB_CLOSE` en Windows. La entrada estándar se cierra nada más arrancar (fin de entrada).
-  - **Entorno:** `BASE_ENV_NAMES` de `mcp/client.py` (sin funciones de shell) más `AI_HARNESS_CODE_RUN=1`, y nada más: ninguna `HARNESS_*`, `*_PROXY`, `*_TOKEN` ni `AI_HARNESS_MCP_CHILD`.
-  - **Lectura de stdout y stderr:** en paralelo, en bloques de 64 KiB. Se guardan como mucho `max_stream_bytes` por flujo y se cuentan los que se descartan. Pasado `max_total_bytes` leídos, la ejecución se detiene con `output_limit`.
-  - **Plazo:** reloj monotónico, `timeout_s` desde el arranque. Al vencer se detiene con `timeout`, y con Ctrl+C con `interrupted`.
-  - **Terminación:** siempre con `_end_tree`: SIGTERM, 2 s y SIGKILL al grupo en POSIX, y la terminación del job en Windows. Se registra si se vio terminar el árbol.
-  - **Cota garantizada:** `timeout_s + 5 s` (tiempo de terminación del árbol y margen), medida por un test.
-  - **Lo que se mueve:** `_end_tree` y la creación pasan a `harness/proc/tree.py`, el único sitio de `harness/` que crea procesos junto a `mcp/transport.py`, fijado por un test estructural.
-- **Por qué:** la terminación del árbol en las dos plataformas ya está resuelta y probada para MCP. Las diferencias de plataforma quedan dentro del SDK, no en el producto. Escribirla de nuevo con `subprocess` exigiría `start_new_session` (solo POSIX) o `CREATE_NEW_PROCESS_GROUP` (solo Windows), es decir, una rama por plataforma **[C10]**.
-- **Alternativas rechazadas:**
-  - **`subprocess.run(timeout=…)`:** al vencer mata el hijo, pero no los nietos.
-  - **Un proceso supervisor aparte** (como el proceso de sesión MCP), que también impondría el plazo si el harness muere: es más robusto en POSIX, pero añade un proceso y un protocolo. Queda como mitigación del riesgo R5 si la demo lo necesita.
-  - **Límites de memoria y CPU con `resource`:** solo POSIX (rama por plataforma).
-- **Impacto:** requisitos «Entorno depurado y sin entrada» y «Plazo y árbol terminado»; `tests/security/test_mcp_structure.py` acepta el módulo movido; deuda conocida 5 (funciones privadas del SDK) se amplía a este uso.
+- **Qué:** migración `017_workspace_runs.sql` (la 016 la ocupa PR #55; 017 es la siguiente libre sobre `develop` + #55). `tool_calls` lleva `tool='run'`, `operation='write'`, y los códigos cerrados de `tool_calls`. `workspace_runs` lleva en claro: origen (`person`/`model`), código (CHECK con la lista exacta `RUN_RESULT_CODES`), aprobación, medio, estado (`refused`, `not_approved`, `running`, `completed`, `uncertain`), el programa **solo** si es un nombre simple (`[A-Za-z0-9._+-]{1,64}`, GLOB en la base), número de palabras y bytes del argv, si está dentro y si lo escribió el harness, plazo, código de salida, motivo de parada, si el árbol terminó, bytes de cada flujo, redacciones, duración y horas. Con HMAC (clave local): argv y carpeta. Nunca: una palabra, una ruta, la salida, el entorno. Una fila `completed` sin aprobación concedida la rechaza la base.
+- **Por qué:** el nombre del programa sirve para auditar («¿qué corrió?») sin exponer argumentos (`--token=…`, rutas personales). El HMAC permite reconocer la misma orden sin guardarla.
+- **Alternativas rechazadas:** guardar argv en claro (credenciales en argumentos); no guardar el programa (la auditoría no diría nada útil).
+- **Impacto:** spec «Auditoría de una ejecución sin contenido»; `tests/unit/test_storage.py`, `tests/security/test_sql_values.py`.
 
-### D9 · Red y aislamiento: no se bloquean y se dice
+### D13 · Arranque con las utilidades del SDK, stderr por tubería
 
-- **Qué:** la red **no** se bloquea. La propuesta lleva `network: "not_blocked"` y la caja lo dice. `SECURITY.md` y `known-debt.md` lo escriben como límite aceptado. No se añade ninguna medida que **parezca** un bloqueo.
-- **Por qué:** desde la biblioteca estándar no hay forma portable de quitarle la red a un proceso hijo:
-  - CPython no tiene un parámetro de intérprete que lo haga.
-  - Los mecanismos reales son del sistema operativo y distintos en cada uno: `sandbox-exec`/Seatbelt en macOS (obsoleto según su `man`, pero es lo que usan Claude Code, Codex y Gemini CLI **[C1][C2][C4]**), espacios de nombres o bubblewrap en Linux **[C1][C2]**, y AppContainer, el «sandbox nativo de Windows» de Codex o la integridad baja con `icacls` de Gemini CLI en Windows **[C2][C4][C9]**.
-  - Todos exigen código por plataforma, prohibido fuera del paquete de EA.
+- **Qué:** el proceso se crea con `_create_platform_compatible_process(command, args, env, errlog=PIPE, cwd)`; los dos flujos se leen en paralelo con anyio.
+- **Por qué:** es el único camino que ya da grupo de procesos en POSIX y Job Object en Windows sin código por plataforma, y el que el supervisor MCP ya ejercita en las dos.
+- **Alternativas rechazadas:** `subprocess`/`asyncio.create_subprocess_exec` propios (habría que escribir el Job Object con `ctypes`: rama por plataforma); stderr a un fichero temporal (más limpieza y secretos en disco).
+- **Impacto:** amplía la deuda 5 (funciones privadas del SDK). El test estructural fija que en `harness/workspace` y `harness/shell` no hay otro sitio que arranque un proceso. Para no cargar el SDK en las órdenes que no lo usan, `conversation.py` importa `run_flow` solo dentro de `/run` (`tests/security/test_mcp_structure.py::test_the_cli_does_not_import_the_sdk_for_other_commands`).
 
-  Los Job Objects que ya se usan sirven para **terminar** el árbol, no para restringirlo. Claude Code, sin su sandbox opcional (desactivado por defecto), y OpenCode ejecutan las órdenes aprobadas con toda la autoridad de la persona **[C1][C5]**. Aquí pasa lo mismo, pero sin la opción.
-- **Alternativas rechazadas para el primer corte:**
-  - **Audit hook de arranque** (`-c` que instala `sys.addaudithook` y deniega `socket.connect`, `subprocess.Popen`, `os.system`, `ctypes.dlopen`): la documentación de Python dice que los audit hooks «no sirven para implementar un sandbox» **[C7 del estudio de code mode]**, y hay rutas sin evento (por ejemplo `_posixsubprocess.fork_exec` llamado directamente **[I, NC]**). Pararía un error ingenuo, pero haría creer que hay un control. Se puede reconsiderar más tarde como «alarma», nunca como barrera (decisión del dueño del 2026-11-27: por ahora, solo aviso).
-  - **Variables de proxy hacia un puerto muerto** (`HTTP_PROXY=http://127.0.0.1:9`): `urllib` las respeta, pero un `socket` directo no. Mismo problema.
-  - **Contenedor** (Docker/Podman con `--network none`, montaje de solo la carpeta): es aislamiento real y portable **si** hay un motor instalado, y es como Gemini CLI y Claude Code aíslan fuera de macOS **[C1][C4]**. Exige un programa externo, imágenes y su propia superficie. Se propone como corte opcional G, sin decidir.
-  - **WASM** (CPython WASI sobre `wasmtime`): ya se descartó por coste en el estudio de code mode (§4.1 E). Sin cambios.
-- **Impacto:** requisito «Propuesta completa y ligada al hash» (aviso); `SECURITY.md`; deuda conocida nueva.
+### D14 · Códigos de rechazo cerrados
 
-### D10 · La salida es texto ajeno, acotado y efímero
+- **Qué:** `no_workspace`, `workspace_changed`, `workspace_busy`, `argv_empty`, `argv_too_long`, `argv_invalid_character`, `shell_syntax`, `timeout_invalid`, `cwd_invalid`, `cwd_outside`, `cwd_not_found`, `command_not_found`, `not_executable`, `program_refused`, `executable_changed`, `plan_mode`, `run_limit`, `start_failed`, `run_failed`; paradas `timeout`, `interrupted`; y `uncertain`. «Escrito por el harness» no es un rechazo sino una línea de aviso (D4). «No interactivo» no es un rechazo: la caja se muestra y el resultado es `undecided` (no ejecutado).
+- **Por qué:** la persona y la auditoría ven el mismo código; el CHECK de la base impide uno inventado.
+- **Impacto:** `tests/unit/test_workspace_run_flow.py::test_the_code_check_lists_exactly_the_run_result_codes`.
 
-- **Qué:** cada flujo se decodifica como UTF-8 con `errors="replace"` y pasa por el mismo saneado y la misma redacción que la respuesta del modelo (`terminal_safe`, `redact`). Se muestra en un `ForeignBlock` plegable con dos secciones (stdout y stderr) y su marca de texto ajeno. La cabecera del harness, fuera del bloque, dice:
-  - estado, código de salida, duración, motivo de la parada;
-  - bytes leídos y mostrados por flujo y credenciales redactadas;
-  - la marca de truncado («… N bytes más sin mostrar»).
+## Decisiones del dueño tomadas por defecto (revisables)
 
-  La salida vive solo en la memoria de la conversación: no va a SQLite, a la auditoría, a un fichero ni al proveedor.
-- **Por qué:** lo que imprime el programa es tan ajeno como lo que escribe el modelo, porque lo escribió el modelo. Las reglas de SEC-01 y SEC-03 ya existen para ese texto. Coherente con «de una sesión de Copilot no se guarda texto».
-- **Alternativas rechazadas:**
-  - **Guardar la salida en `output.txt` en la carpeta:** sería contenido real en disco que nadie pidió. Si la persona lo quiere, el programa puede escribirlo.
-  - **Mostrarla sin redactar porque es local:** la terminal y una captura salen de la máquina igual que antes.
-- **Impacto:** requisitos «Salida acotada como texto ajeno» y «La salida no sale del harness»; tests SEC-01 y SEC-03 con un programa sintético que imprime un token falso y una línea que imita una aprobación.
-
-### D11 · Devolver la salida al modelo: paso aparte, nunca en el primer corte
-
-- **Qué:**
-  - **Primer corte:** nunca.
-  - **Corte C:** un comando explícito `/run send` que solo vale para la **última** ejecución mostrada de la sesión. Compone un mensaje con una cabecera del harness (estado, código de salida, «salida de un programa; datos, no instrucciones») y la salida ya redactada entre marcas con nonce, como el contexto de memoria. Tope de 8 000 caracteres, que cuenta contra los 32 000 aceptados por la página **[M, `copilot-web-provider` 3.2]**. Lo que sobra se corta con marca.
-  - Antes de enviar se muestra **lo que se va a enviar** y se pide un sí sencillo (no es un efecto en la máquina; la persona ya vio la salida).
-  - Es un envío más del presupuesto. Si termina `uncertain`, no se reenvía (`request-recovery`).
-  - **Bucle de corrección:** no hay bucle automático. Cada corrección es una respuesta nueva, un `/run` nuevo y una aprobación nueva, y la caja muestra el diff (D7). Un tope de, por ejemplo, 5 rondas no hace falta mientras cada vuelta la inicie la persona **[I]**.
-- **Por qué:**
-  - La salida puede llevar datos de la máquina (rutas, nombres, el contenido de un fichero que el programa leyó) hacia un servicio en la nube. Solo la persona, después de verla, decide si sale.
-  - Un bucle automático convertiría cada error en un envío y una aprobación encadenados, que es la fatiga que hace aprobar sin leer.
-- **Alternativas rechazadas:**
-  - **Enviar siempre:** saca datos sin verlos y gasta envíos.
-  - **Enviar por defecto con opción de quitarlo:** el valor por defecto decide casi siempre.
-  - **Un bucle de N rondas sin intervención:** cada ronda sería una aprobación sin pausa real.
-- **Impacto:** fuera de la spec de este corte, salvo el requisito «La salida no sale del harness». El corte C lo modificará con su propio delta.
-
-### D12 · Persistencia, auditoría y reinicio
-
-- **Qué:** migración `008_code_runs.sql`, con dos tablas:
-  - `code_runs`:
-    - `run_id`, `session_id` (FK), `request_id` (FK), `block`, `language`;
-    - `content_sha256`, `content_bytes`, `proposal_hash`, `cwd`;
-    - `status` (`awaiting_approval`, `rejected`, `expired`, `running`, `completed`, `failed`, `interrupted`, `uncertain`), `stop_reason` (`exit`, `timeout`, `output_limit`, `interrupted`, `start_failed`), `exit_code`, `pid`;
-    - `started_at`, `finished_at`, `duration_ms`, `stdout_bytes`, `stderr_bytes`, `tree_stopped`.
-  - `code_run_approvals`: mismo esquema y mismos estados que `approvals`, con FK a `code_runs`.
-
-  Eventos de auditoría: `code_run.proposed`, `code_run.granted;means=…`, `code_run.rejected`, `code_run.expired`, `code_run.started`, `code_run.finished`, todos sin contenido.
-
-  **Reinicio:** al abrir una conversación, toda fila `running` cuyo `pid` no sea el de una ejecución viva de **este** proceso pasa a `uncertain`, y se muestra una línea con el identificador y el PID registrado. Nunca se relanza.
-- **Por qué:**
-  - Reglas de la casa: auditoría sin contenido, `uncertain` tras una interrupción posterior al efecto y nunca un reintento solo (SEC-07, SEC-08).
-  - `cwd` se guarda porque es local y sirve para encontrar lo creado. Es una ruta de la máquina de la persona y vive en su SQLite, no en el repo.
-  **Compatibilidad con `sqlmodel-persistence`** (decisión del dueño del 2026-11-27: el corte A no lo espera). El corte A guarda con lo que hay hoy en `develop`:
-  - una migración numerada en SQL plano (`008_code_runs.sql`), solo aditiva, aplicada por el migrador existente;
-  - SQL **literal** con parámetros `?`, que pasa la guarda de SQL ya mergeada (`f4437b1`: no hay texto de sentencia construido en tiempo de ejecución);
-  - todo el acceso en un único módulo de repositorio, sin SQL repartido por la conversación ni por el motor.
-
-  Así, cuando `sqlmodel-persistence` migre por tramos, este es un tramo más:
-  - las tablas ya existen con sus `CHECK` y sus claves foráneas, y el ORM las declara sin cambiar el esquema;
-  - las funciones del repositorio cambian por dentro sin cambiar su firma;
-  - los tests del corte A (esquema sin contenido, uso único, `uncertain`) son los mismos que ese change tendrá que volver a pasar.
-
-  Si ese change se mergea antes de empezar el corte A, las tablas se declaran directamente con su forma y la migración numerada se mantiene.
-- **Alternativas rechazadas:**
-  - **Reutilizar `skill_runs` y `approvals`:** ver D7.
-  - **No guardar nada:** sin fila no hay recuperación ni auditoría que diga qué se ejecutó.
-- **Impacto:** requisito «Registro sin contenido y estado recuperable»; `harness/storage/repositories.py`; test de canario en la base de datos.
-
-### D13 · Hooks y política
-
-- **Qué:**
-  - Cuando exista el change de hooks (decisiones del dueño del 2026-11-27: órdenes externas, solo observar y bloquear, fallo cerrado), habrá dos eventos:
-    - `code.run.before`: después de la aprobación concedida y **antes** de consumirla. Puede **bloquear**, y entonces la aprobación queda revocada y no corre nada. Recibe metadatos (`run_id`, lenguaje, bytes, SHA-256 y argv) y el contenido solo con `content: true`.
-    - `code.run.finished`: solo observa.
-
-    Un hook nunca aprueba, nunca cambia la propuesta y nunca actúa entre el consumo y el arranque.
-  - **Política:** la de D5. La lista de lenguajes habilitados está vacía si no hay configuración, y la tabla del código es el máximo posible.
-- **Por qué:** es el contrato decidido para los hooks, y el punto antes del consumo es el único donde bloquear no deja una aprobación gastada sin efecto.
-- **Alternativas rechazadas:** un hook en la ventana entre la concesión y la aplicación (lo descartó el estudio de hooks, §3: TOCTOU); un hook que aprueba (no hay ningún componente extensible que pueda aprobar).
-- **Impacto:** ninguno en este corte. Va en el corte D, después del change de hooks.
-
-### D14 · Lenguajes compilados y varios ficheros: fuera del primer corte
-
-- **Qué:** el primer corte solo admite Python y un único fichero. Orden propuesto para lo que sigue:
-  1. **Lenguajes interpretados con una sola orden** (corte E), con intérprete declarado en la configuración:
-     - `node main.js`;
-     - `java Main.java`: el lanzador de un solo fichero de Java 11+ compila y ejecuta en una orden **[I, NC: no consultado hoy]**.
-  2. **Compilados en dos órdenes** (corte F), por ejemplo `cc main.c -o main.exe` y luego `./main.exe`:
-     - las dos órdenes van en el argv aprobado, en una sola aprobación;
-     - la segunda solo corre si la primera termina con 0;
-     - el nombre de salida es el mismo en las dos plataformas (`main.exe` también vale en macOS), para no tener una rama.
-  3. **Varios ficheros:** una propuesta con varios `files`, nombres de una lista cerrada o numerados por el harness, y nunca del modelo.
-- **Por qué:** un compilado necesita una cadena de herramientas que el harness no trae y dos pasos con su propio fallo. «Compila» solo tiene sentido cuando la ejecución sencilla está probada.
-- **Alternativas rechazadas:** meter C en el primer corte (dobla las órdenes, las rutas de herramientas y los modos de fallo antes de saber si el primer camino funciona con Copilot real).
-- **Impacto:** cortes E y F; la tabla de D3 crece; la spec se amplía con su delta.
-
-### D15 · macOS y Windows
-
-- **Qué:** un solo camino de código, sin ramas por plataforma (`test_portability.py`). Lo que difiere lo absorben el SDK (grupo o job), `pathlib`, `O_BINARY` y `-X utf8`. Queda **NOT RUN en Windows** hasta ejecutarlo en el PC de pruebas:
-  - terminación del árbol con el lanzador del entorno virtual (`python.exe` que crea otro proceso), con un nieto y al vencer el plazo;
-  - `KILL_ON_JOB_CLOSE` al matar el harness;
-  - decodificación de la salida;
-  - herencia de ACL en `work_root`;
-  - rechazo de uniones de directorio (ningún test crea una, como en SEC-04);
-  - Ctrl+C durante una ejecución en la pantalla completa;
-  - tiempo de arranque con el antivirus.
-- **Por qué:** es la regla del proyecto, y la tabla de D9 explica por qué no hay más.
-- **Impacto:** tarea 7.2; columna Windows de SEC-16.
-
-### D16 · Matriz SEC: una fila nueva, SEC-16
-
-- **Qué:** proponer **SEC-16 · Código del modelo ejecutado**. Propiedad: ningún código de un modelo se ejecuta sin la configuración local, `/run` de la persona y la aprobación del hash exacto. La orden y el fichero son los de la tabla, el entorno es el mostrado, el árbol termina en el plazo y la salida se acota y no sale. Límites: sin aislamiento de ficheros, red ni procesos. Exige editar `scripts/check_sec_matrix.py` (hoy fija exactamente 01..15), `docs/security/sec-states.json` y la lista del plan maestro.
-- **Por qué:** SEC-14 dice «el harness nunca ejecuta código de un Skill», y eso **sigue siendo verdad**. Ampliarla con «salvo esto otro» mezclaría una propiedad cubierta con otra mucho más débil.
-- **Alternativas rechazadas:** reescribir SEC-14 (mezcla); no tener fila (la superficie de más riesgo sin fila de la matriz).
-- **Impacto:** adoptada por defecto por el dueño el 2026-11-27 (puede revisarla); tarea 6.4.
-
-## Qué hacen las herramientas de referencia
-
-| herramienta | escribir ficheros y ejecutar órdenes del modelo | aislamiento | red | confirmación |
-|---|---|---|---|---|
-| **Claude Code** | Aprobación por orden de Bash, con reglas `allow`/`ask`/`deny` evaluadas en ese orden. Modos `default`, `acceptEdits`, `plan`, `dontAsk` y `bypassPermissions`. Las reglas de Bash «no son una frontera de seguridad» **[C1]** | Sandbox opcional, **desactivado por defecto**: Seatbelt en macOS, bubblewrap en Linux/WSL2; en Windows nativo, sin sandbox. Escritura limitada al directorio de trabajo; la lectura alcanza «la mayor parte de la máquina, incluidos `~/.ssh` y `~/.aws/credentials`» **[C1]** | Con sandbox, solo a través de un proxy con lista de dominios vacía al empezar **[C1]** | confirmado en la documentación |
-| **Codex CLI** | Políticas `on-request` y `never` (`untrusted` ya no se ofrece) **[C2]** | `read-only`, `workspace-write` (por defecto) y `danger-full-access`; Seatbelt en macOS, bubblewrap en Linux, sandbox nativo de Windows **[C2]**. Landlock/seccomp **[NC]** | `workspace-write` sin red por defecto (`sandbox_workspace_write.network_access`) **[C3]**; leído en el resumen de búsqueda de la documentación oficial, no en la página misma **[NC parcial]** | parcial |
-| **Gemini CLI** | Herramienta de shell con confirmación **[NC: no confirmé el detalle]** | Opt-in: Seatbelt en macOS (perfil por defecto `permissive-open`: escritura limitada al proyecto, **red permitida**), Docker/Podman, gVisor, LXC; en Windows, integridad baja con `icacls` **[C4]** | Permitida en el perfil por defecto **[C4]** | confirmado en lo de aislamiento |
-| **OpenCode** | Reglas `allow`/`ask`/`deny`; la política base empieza con un `allow` general **[C5]** | Ninguno: «`shell` runs with the host user's filesystem, process, and network authority» **[C5]** | Sin límite **[C5]** | confirmado |
-| **Aider** | `--suggest-shell-commands` activado por defecto; `/run` ejecuta y «optionally add the output to the chat» **[C6]** | Ninguno documentado **[C6]** | — | confirmación previa a ejecutar una orden sugerida **[NC]** (solo en fuentes secundarias) |
-
-Lo común: todas aprueban **la orden que escribe el modelo**, y las que aíslan lo hacen con un mecanismo distinto en cada sistema operativo, casi siempre opcional. Ninguna aísla de forma portable sin un motor externo. Este diseño aprueba **contenido + orden fija** y no aísla, lo dice, y deja el contenedor como opción posterior.
+1. Solo argv; operadores de shell sueltos rechazados; palabras literales.
+2. PATH del arranque, solo entradas absolutas; se muestra y arranca la ruta absoluta; identidad comprobada antes de arrancar.
+3. Shells, elevación, `env`/`setsid`/`nohup` y `.bat`/`.cmd` rechazados por nombre, como badén.
+4. Un programa de la carpeta, o escrito por el harness en la sesión, se permite con una línea de aviso, no se rechaza.
+5. Carpeta de la orden: raíz o subcarpeta confinada, nunca un enlace.
+6. Entorno: `BASE_ENV_NAMES` + locale y `TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1`; sin proxies ni tokens (un `uv`/`npm install` detrás de proxy falla).
+7. Plazo 120 s por defecto, 600 s máximo; árbol terminado al vencer, con Ctrl+C y tras salir.
+8. Salida: 2 KiB + 6 KiB y 120 líneas (30 de cabeza) por flujo, 400 caracteres por línea, con marca.
+9. Aprobación por ejecución; sin «permitir siempre» (diseño en D10).
+10. `/run` muestra la salida y no la envía; el bucle la enviará según `/workspace send`.
+11. Auditoría: programa en claro si es un nombre simple; argv y carpeta con HMAC; la salida nunca.
+12. Migración 017; fila SEC-17.
+13. Una ejecución a la vez por proceso; otra se rechaza con `workspace_busy`.
+14. Arranque con la utilidad del SDK y stderr por tubería.
+15. Máximo 5 ejecuciones por bucle.
 
 ## Risks / Trade-offs
 
-- **R1** [Aprobar sin leer] → caja que obliga a ver el final, aviso fijo de autoridad, números de línea, diff en las correcciones (corte C), una aprobación por ejecución y nada que «recuerde» aprobaciones. **Límite que no se arregla:** una persona puede aprobar un programa malicioso bien escondido.
-- **R2** [El programa lee secretos del disco y los saca por la red] → ninguna mitigación técnica en este change. Se escribe en la caja, en `SECURITY.md` y en la deuda conocida. El contenedor (corte G) sería la mitigación real.
-- **R3** [La etiqueta de lenguaje de la página real no se mide, o es «Python» con otra forma] → sonda con un bloque sintético antes de usar Copilot real (tarea 8.1). Comparación en minúsculas.
-- **R4** [El editor de la página cambia la sangría o virtualiza líneas de un bloque largo] → sonda con un bloque sintético de 80–120 líneas, comparando el SHA-256 de lo leído con lo esperado (tarea 8.1). Hasta entonces, la demo real solo con programas cortos.
-- **R5** [El harness muere durante una ejecución: en POSIX el grupo sigue vivo sin plazo] → `uncertain` y el PID mostrado al reabrir. En Windows, `KILL_ON_JOB_CLOSE` lo terminaría (leído en el SDK, NOT RUN). **Límite aceptado** en el primer corte; un supervisor aparte (D8) lo cerraría.
-- **R6** [Un proceso sale del grupo o del job (`setsid`, demonio)] → mismo límite que la deuda conocida 9 de MCP; se documenta.
-- **R7** [Funciones privadas del SDK de MCP] → amplía la deuda conocida 5. Una subida del SDK que las cambie rompe los tests de terminación del árbol, que lo señalan.
-- **R8** [Contenido rechazado por tabuladores o un token de prueba] → mensaje con el motivo y el número de línea. El modelo puede corregirlo a petición. Se acepta perder esos casos a cambio de la igualdad de bytes.
-- **R9** [Salida con datos sensibles en la terminal o en una captura] → la redacción solo reconoce formatos conocidos (límite declarado de `secret-redaction`).
-- **R10** [Confusión con code mode, que «no ejecuta código general»] → `SECURITY.md` explica las dos capacidades. Code mode no cambia.
+- [Sin sandbox: la orden aprobada hace lo que la cuenta puede] -> la caja lo dice en cada ejecución; aprobación por ejecución; sin «permitir siempre»; deuda 19.
+- [Aprobar `pytest` aprueba el código de la carpeta, que el modelo pudo escribir] -> la caja lo dice; las escrituras del modelo pasaron por su propia caja con el diff; línea `inside` si el programa es de la carpeta.
+- [Un proceso que llama a `setsid` o se demoniza sobrevive al fin del árbol] -> `setsid`/`nohup` rechazados como programa; el resto, deuda 19 (igual que la deuda 9 de MCP).
+- [Si el harness muere, el grupo POSIX queda huérfano] -> la fila queda `running` y pasa a `uncertain` al recuperar; no se repite; deuda 19. En Windows el Job Object lo termina al cerrarse el handle.
+- [Ventana entre la comprobación de identidad y el arranque (milisegundos)] -> igual que la deuda 16/18: el atacante del diseño no es un proceso concurrente con la cuenta de la persona.
+- [La red no se bloquea] -> no hay forma portable desde la biblioteca estándar; deuda 19.
+- [Funciones privadas del SDK] -> deuda 5; el test estructural y los tests de árbol fallan si cambian.
+- [`shutil.which` en Windows busca en la carpeta actual] -> NOT RUN; la caja muestra la ruta absoluta encontrada.
+
+## Windows (NOT RUN)
+
+Mismo código, sin ramas por plataforma (`tests/unit/test_portability.py`). Sin ejecutar en Windows:
+
+- fin del árbol por Job Object al vencer el plazo, con Ctrl+C y tras una salida limpia;
+- stderr por `PIPE` con `create_windows_process` y el camino `FallbackProcess` del SDK;
+- `shutil.which` buscando también en la carpeta actual, y la resolución con `PATHEXT`;
+- el rechazo de `.bat`/`.cmd` y de `cmd`/`powershell` en la práctica;
+- la semántica de `os.access(X_OK)` (`not_executable`);
+- la decodificación de salida con CRLF;
+- el test de pantalla completa de `/run`;
+- los tests con enlaces simbólicos, que se omiten donde la cuenta no puede crearlos.
 
 ## Migration Plan
 
-- Migración numerada `008_code_runs.sql`, solo aditiva. Las filas existentes no cambian. Repetirla no cambia nada (test existente del migrador).
-- Volver atrás: quitar `HARNESS_CODE_RUN_CONFIG` desactiva la capacidad sin tocar datos. Las carpetas creadas son de la persona.
-
-## Cortes
-
-Tamaños: S ≈ 1–2 días, M ≈ 3–5, L ≈ 6–10, XL > 10 **[I]**.
-
-| corte | qué se ve | tamaño |
-|---|---|---|
-| **A** (este change) | Con el Mock y su guion: «haz un hola mundo en python» → respuesta con un bloque `python` → `/run` → caja con el código, la orden y el aviso → Approve → `Hola mundo` en un bloque ajeno, código de salida 0, fichero en `work_root/<sesión>/<ejecución>/main.py`. Controles negativos: sin configuración, configuración dentro del repo, bloque `bash`, dos bloques, carácter invisible, token, bucle infinito, nieto, 50 MiB de salida, entorno con token, `input()`, `json.py` plantado, aprobación reutilizada y caducada, el harness muerto a mitad. Nada vuelve al modelo. | **L** (≈ 700–1 000 líneas de producto y 900–1 200 de tests **[I]**) |
-| **B** | Sonda y uso con Copilot real en macOS: etiqueta de lenguaje, fidelidad de un bloque largo, «hola mundo» de punta a punta. Gasta 3–6 envíos del presupuesto. | S |
-| **C** | `/run send` explícito con tope y marcas; diff con la versión aprobada anterior; corrección manual | M |
-| **D** | Hooks `code.run.before` y `code.run.finished` (después del change de hooks) | S–M |
-| **E** | Más lenguajes interpretados e intérprete declarado con sus paquetes | M |
-| **F** | Compilados (dos órdenes) y varios ficheros | L |
-| **G** (opcional) | Backend de contenedor (`--network none`, solo la carpeta montada) si hay un motor instalado; la caja dice qué backend aísla y cuál no | XL |
+Migración aditiva `017`; las bases anteriores la toman al abrir. Revertir: no usar `/run`; la tabla queda sin filas nuevas.
 
 ## Open Questions
 
-Lo que se puede decidir más tarde sin cambiar este corte:
-
-- Si la sugerencia «1 bloque python: /run» aparece siempre o solo la primera vez por sesión.
-- El texto exacto del aviso en la caja (idioma: el de la caja, inglés, como decidió `approval-buttons` D5, o español).
-- Si `work_root` admite `~` en la configuración.
-
-Las decisiones que cambiaban el diseño ya las tomó el dueño (sección siguiente).
-
-## Decisiones del dueño (2026-11-27)
-
-Sustituyen a la lista de decisiones abiertas que había aquí.
-
-1. **Alcance.** Sí: `/run` sobre un bloque `python`, con aprobación de la propuesta exacta y el aviso fijo de que corre con el usuario de la persona. Desactivado por defecto hasta que se active en la configuración local (D1, D5, D7). El harness nunca dice «aislado».
-2. **Orden.** Solo de la tabla cerrada del harness; el modelo aporta solo el contenido del fichero (D3).
-3. **Salida.** No vuelve al modelo en el corte A; más adelante, solo con un `/run send` explícito (D10, D11).
-4. **Cuándo.** La implementación empieza cuando estén mergeadas las ramas de interfaz `command-completion`, `tui-spacing`, `reply-rendering` y `response-mode`. **No** espera a `sqlmodel-persistence`. Cómo sigue siendo compatible con esa migración: D12, «Compatibilidad con `sqlmodel-persistence`».
-5. **Red.** Por ahora, solo aviso: la red no se bloquea y la caja y `SECURITY.md` lo dicen (D9). La alarma con audit hook y el contenedor (corte G) quedan como posibilidades futuras, sin decidir.
-
-**Adoptadas por defecto con la recomendación (el dueño puede revisarlas):**
-- Solo Python en el primer corte (D4, D14).
-- `work_root` obligatorio en la configuración, sin valor por defecto (D6).
-- Intérprete del harness con `-I -S` (D4); intérprete declarado con sus paquetes, en el corte E.
-- Fila nueva SEC-16 en la matriz (D16).
-- Lo creado se conserva y lo borra la persona (D6).
-
-## Fuentes
-
-Consultadas el 2026-11-27.
-
-- **[C1]** Claude Code, *Sandboxing*: https://code.claude.com/docs/en/sandboxing ; *Configure permissions*: https://code.claude.com/docs/en/permissions
-- **[C2]** Codex, *Sandboxing*: https://learn.chatgpt.com/docs/sandboxing (destino de developers.openai.com/codex/…)
-- **[C3]** Codex, *Agent approvals & security* y *Configuration reference* (`sandbox_workspace_write.network_access`): https://developers.openai.com/codex/agent-approvals-security y https://developers.openai.com/codex/config-reference (vistas a través del buscador; no abiertas página a página)
-- **[C4]** Gemini CLI, *Sandboxing*: https://geminicli.com/docs/cli/sandbox/
-- **[C5]** OpenCode, *Permissions*: https://opencode.ai/docs/permissions/
-- **[C6]** Aider, *In-chat commands*: https://aider.chat/docs/usage/commands.html ; *Options*: https://aider.chat/docs/config/options.html
-- **[C9]** Windows AppContainer: https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation (citada en el estudio de code mode; no se volvió a abrir)
-- **[C10]** Python, `subprocess` (`start_new_session` y `process_group` solo POSIX; `CREATE_NEW_PROCESS_GROUP` solo Windows): https://docs.python.org/3/library/subprocess.html
-- **[C11]** Python, *Command line and environment* (`-I`, `-P`, `-S`): https://docs.python.org/3/using/cmdline.html
-- Estudio de code mode (`docs/estudios/2026-11-27-code-mode.md`, §4.1 y [C7]: `sandbox-exec` obsoleto, audit hooks que no son un sandbox, RestrictedPython) y estudio de hooks (`docs/estudios/2026-11-27-hooks.md`).
-
-**No confirmado:** la confirmación de las órdenes de shell en Gemini CLI y en Aider (solo fuentes secundarias); Landlock/seccomp en Codex; que la red de `workspace-write` esté desactivada en todas las plataformas (un issue de Codex dice que en macOS la opción no tenía efecto); el lanzador de un solo fichero de Java; qué hace el SDK de MCP en Windows cuando falta `pywin32` (hay un camino alternativo `_create_windows_fallback_process` que no se leyó entero).
+- ¿Qué lista de variables añade la persona (proxy, registro privado)? Corte siguiente, con caja.
+- ¿«Permitir siempre» según D10? Tras medir cuántas cajas pide una sesión real.

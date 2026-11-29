@@ -2,53 +2,62 @@
 
 ## Why
 
-Wilson escribió en la conversación «haz un hola mundo en python» y luego «haz el programa y córrelo». Copilot Web (una página de chat sin llamadas a herramientas) respondió con **un** bloque de código y **afirmó haberlo ejecutado**; el harness ejecutó **0** procesos y escribió **0** ficheros (relato de Wilson del 2026-11-27; con Copilot Web no existe otro camino: `harness/` no tiene hoy ninguna vía que lleve un bloque de una respuesta a un proceso, comprobado con el grep de la tarea 1.1). La única forma de que el código «corra» es que el harness lo guarde y lo ejecute. Wilson decidió el 2026-11-27 la forma: **guardar y ejecutar con aprobación**. El harness muestra el código exacto y la orden exacta, Wilson aprueba con el botón ligado al hash exacto, el fichero se guarda en una carpeta de trabajo aparte y se ejecuta con límite de tiempo. La salida se le muestra a él y, más adelante y como paso aparte, puede volver al modelo para que corrija.
+El MVP ya lee (`workspace-tools`), escribe y edita tras una caja con el diff exacto (`workspace-write`) y deshace la última escritura (`workspace-undo`), pero no puede **correr las pruebas** después de editar. Comprobado el 2026-11-29 sobre `develop` + `feature/code-run` antes de este cambio: `grep -rn "create_subprocess\|Popen\|_create_platform_compatible_process" harness/` da **1** sitio, el supervisor MCP (`harness/mcp/client.py`), y **0** caminos desde la conversación hasta un proceso. En una sesión real el ciclo «edita, corre `pytest`, lee el fallo, corrige» exige hoy salir del harness, correr la orden a mano y pegar la salida: 3 cambios de ventana por vuelta.
 
-Es la capacidad de más riesgo del proyecto. Por primera vez, texto ajeno (escrito por un modelo al que se puede dirigir con una inyección desde un documento, una nota o un resultado de herramienta) se convierte en un proceso que corre con la cuenta de la persona. El estudio de code mode (`docs/estudios/2026-11-27-code-mode.md`, §4.1, opción C') descartó «Python en subproceso sin sandbox» por dar «autoridad ambiente», y este change lo hace a propósito. La única puerta fuerte es la persona. Este change dice qué limita el daño además de esa puerta y qué no limita nada.
+Copilot Web no ejecuta nada: es una página de chat. Cuando se le pide «córrelo» puede **afirmar** que lo hizo. La única forma de que algo corra es que lo ejecute el harness, y la única puerta fuerte es la persona.
+
+Es la capacidad de más riesgo del proyecto: una orden aprobada corre con la cuenta de la persona, **sin sandbox**, y `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo puede haber escrito en esta misma sesión. Este change dice qué limita el daño además de esa puerta y qué no limita nada.
+
+Medido en macOS arm64 el 2026-11-29 con `scratchpad/measure/m.py` (fuera del repo; reproducible con los tests citados en el design, D7):
+
+- un árbol que obedece SIGTERM termina **0,03–0,05 s** después del plazo;
+- un árbol que ignora SIGTERM termina **2,03 s** después (los 2 s de gracia de `_end_tree` y luego SIGKILL);
+- `python -c pass` tarda **0,02 s** de reloj desde la aprobación hasta el código de salida.
 
 ## What Changes
 
-- **Nuevo comando de conversación `/run [n]`** (pantalla completa y modo plano). Toma el bloque de código número `n` de la **última respuesta completa** de la sesión actual, que el harness guarda en memoria. Solo valen los bloques cuya etiqueta de lenguaje está en la tabla cerrada; en el primer corte, solo `python`/`py`. El harness **nunca** ejecuta nada sin que la persona escriba `/run`.
-- **La orden no la escribe el modelo.** Sale de una tabla cerrada por lenguaje: `python` → `[<intérprete del harness>, "-I", "-S", "-X", "utf8", "main.py"]`. El nombre del fichero también lo fija la tabla. Del modelo solo sale el contenido del fichero.
-- **Propuesta y aprobación propias** (formato `ai-harness/code-run/1`, dominio de hash propio). El hash cubre la ruta del fichero, su SHA-256 y sus bytes, el argv exacto, la carpeta de trabajo, el entorno exacto que recibirá el proceso, los límites y la postura de red. La caja de aprobación existente lo muestra entero, con un aviso fijo del harness: «corre con tu usuario: puede leer y cambiar tus ficheros y usar la red». «Approve» solo se habilita cuando el final ya se ha mostrado, y la propuesta nunca se pliega. Una aprobación vale para una ejecución: caduca y se usa una sola vez.
-- **Desactivado por defecto.** Sin un fichero local `HARNESS_CODE_RUN_CONFIG` (fuera del repo, con las mismas reglas de permisos que la lista MCP), `/run` responde que está desactivado y no crea nada. Un repo clonado no lo puede aportar.
-- **Carpeta de trabajo por ejecución**, `<work_root>/<sesión>/<ejecución>/`. `work_root` lo declara la persona. Se rechaza si está dentro del repo, del directorio de datos o del vault, o si los contiene. Las carpetas se crean solo para el dueño y en exclusiva, y el fichero también. Lo creado se conserva y el harness no borra nada.
-- **Ejecución acotada:** sin shell, con entorno depurado (las variables básicas de la lista MCP, sin tokens ni proxies), stdin cerrado, plazo de reloj (10 s por defecto, 120 s como máximo), salida acotada por flujo con marca visible de truncado, terminación del árbol de procesos (grupo de procesos en POSIX, Job Object en Windows, ambos mediante las utilidades del SDK de MCP que ya se usan) y código de salida registrado.
-- **Salida como texto ajeno.** Se sanea, se redactan las credenciales, se muestra en un bloque plegable marcado como ajeno y **no se guarda** en SQLite ni en disco. **Nada vuelve al modelo** en el primer corte.
-- **Auditoría y estado** en una migración nueva (`008_code_runs.sql`), sin contenido: identificadores, hashes, tamaños, estado, código de salida, duración y motivo de la parada. Una ejecución interrumpida porque el harness murió queda `uncertain` y nunca se repite sola.
-- **Fila nueva de la matriz SEC: SEC-16, «código del modelo ejecutado»** (adoptada por defecto por el dueño el 2026-11-27; puede revisarla). Exige editar `scripts/check_sec_matrix.py` y `docs/security/sec-states.json`.
+**Este change reemplaza la propuesta anterior** («`/run [n]` ejecuta un bloque de código de la última respuesta», 2026-11-27): con la carpeta de trabajo ya en `develop`, lo que hace falta es correr **una orden** en esa carpeta, no guardar un bloque en otra.
+
+- **Nueva orden de conversación `/run [--cwd DIR] [--timeout S] PROGRAMA [ARG ...]`** (pantalla completa y modo plano). Solo se acepta escrita entera: `/ru` y `/r` no la ejecutan. La escribe solo la persona; ningún texto del modelo ni de una salida la dispara.
+- **Sin shell.** Es una lista de palabras (argv), que se pasan tal cual: sin tuberías, redirecciones, globbing, variables ni `;`. Una palabra que es un operador de shell (`|`, `&&`, `>`, `;`…) se rechaza con `shell_syntax`. Los shells, la elevación (`sudo`…) y los que escapan del grupo (`env`, `setsid`, `nohup`…) se rechazan por nombre (`program_refused`), y también los `.bat`/`.cmd`.
+- **El programa se busca en el PATH de la conversación al empezar**, solo en sus entradas absolutas, y la caja muestra la ruta absoluta encontrada y el fichero real si es un enlace. Antes de arrancar se comprueba que sigue siendo el mismo fichero (`executable_changed`).
+- **Carpeta de trabajo confinada:** la raíz de `/workspace` o una subcarpeta suya, con las mismas reglas que las lecturas (sin enlaces, sin componentes prohibidos).
+- **Entorno por lista blanca:** las variables básicas de la lista MCP más el locale, y `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0` y `PYTHONDONTWRITEBYTECODE=1` fijados por el harness. Nada más: ni tokens, ni proxies, ni `HARNESS_*`, ni `VIRTUAL_ENV`, ni `PYTHONPATH`.
+- **Una caja por ejecución** con la orden exacta (una fila por palabra, invisibles visibles), el programa, la carpeta, los nombres del entorno, los límites, quién la propone, adónde va la salida, el aviso «tu cuenta, SIN sandbox… aprobar la orden aprueba ese código también», un hash propio (`ai-harness/workspace-run/v1`) y la caducidad. Sin «permitir siempre» en este corte.
+- **Límites:** plazo por defecto de 120 s (máximo 600 s); al vencer, con Ctrl+C y también tras una salida limpia se termina **todo el árbol de procesos** (grupo en POSIX, Job Object en Windows, con las utilidades del SDK de MCP que ya usa el supervisor). stdin cerrado. Una orden a la vez en todo el proceso. Salida acotada por flujo (2 KiB de cabeza + 6 KiB de cola, 120 líneas, 400 caracteres por línea) con una marca de lo que no se muestra.
+- **Salida como texto ajeno:** se redacta (también una clave privada partida en varias líneas), los invisibles y bidi se muestran como `<U+XXXX>`, y nunca se interpreta. Con `/run` se muestra y **no se envía a nadie**. Se informan el código de salida y la duración.
+- **Auditoría** en una migración nueva, `017_workspace_runs.sql` (la 016 la usa PR #55): el nombre del programa en claro, argv y carpeta como HMAC con clave local, tamaños, código de salida, duración, motivo de la parada. La salida nunca se guarda. Una ejecución que deja `running` un proceso muerto pasa a `uncertain` y no se repite.
+- **Costura para el bucle del agente** (`harness/workspace/run_step.py`): el tercer tipo de paso (lectura / escritura / **ejecución**) con su `ToolEntry`, el mismo `run_flow`, el modo plan que no ejecuta, un máximo de 5 ejecuciones por bucle y la salida devuelta al proveedor solo con `/workspace send on`. **No se conecta a `loop_flow` en este corte** (D11).
+- **Fila nueva de la matriz: SEC-17, «Ejecución de órdenes en la carpeta de trabajo»**, con `scripts/check_sec_matrix.py` y `docs/security/sec-states.json`.
 
 ## Qué NO entra en el alcance
 
-Lo que un lector daría por supuesto y no está:
-
-- **No hay sandbox.** El programa aprobado puede leer y borrar los ficheros de la persona, abrir conexiones de red, lanzar otros procesos y quedarse vivo si sale de su grupo (`setsid`, un demonio). El harness no lo encierra y no dice que lo encierre: ni `sandbox-exec`, ni Job Objects como restricción, ni AppContainer, ni contenedores, ni WASM en este change. La red **no** se bloquea.
-- No se ejecutan órdenes escritas por el modelo, de shell ni de ningún otro tipo. Tampoco `pip install`, argumentos del modelo, entrada por stdin, programas interactivos o con ventana, ni servidores que se quedan escuchando.
-- No hay lenguajes compilados, ni varios ficheros, ni más lenguajes que Python, ni un intérprete distinto del del harness, en el primer corte.
-- No se envía la salida al modelo ni hay bucle de corrección automático. Una corrección es otra respuesta del modelo, otro `/run` y otra aprobación.
-- No hay paso `run` en un Skill (SEC-14 no cambia), ni ejecución desde `skill`, `ask` o la CLI, ni ejecución disparada por el texto del modelo. El plan JSON de code mode es otra cosa y no se toca.
-- No se limita la memoria ni la CPU: no hay forma portable desde la biblioteca estándar.
-- No se prueba con la página real de Copilot en el primer corte. Antes hace falta la sonda de la etiqueta de lenguaje (tarea 8.1).
+- **No hay sandbox.** La orden aprobada puede leer, cambiar y borrar ficheros de la persona, usar la red y lanzar procesos. Un proceso que se sale de su grupo (`setsid` dentro de un script, un demonio) sobrevive al fin del árbol. La red **no** se bloquea. No se limita memoria ni CPU. La caja lo dice.
+- **No hay «permitir siempre»** ni reglas guardadas; el diseño seguro queda escrito para el corte siguiente (D10).
+- **No se conecta al bucle del agente** en este corte: `agent-by-default` está cambiando `loop_flow`, el catálogo y la caja. Queda la costura con sus tests (D11).
+- No hay órdenes interactivas, entrada por stdin, terminal (pty), ventanas ni servidores de larga vida que se quieran dejar corriendo: el árbol se termina siempre.
+- No hay ejecución desde la CLI (`main.py`), un Skill, `/plan` ni `ask`.
+- No se prueba con la página real de Copilot ni con Edge.
 
 ## Corte, riesgo, SEC y plataformas
 
-- **Corte:** **11 · Ejecución de código aprobada** (nuevo; hay que añadirlo a `docs/plan/2026-11-24-ai-harness-cortes.md` con la aprobación de Wilson, tarea 1.3). Es una forma del «Experimento de agente» (punto 4 del orden del Corte 9). Por decisión del dueño (2026-11-27), la implementación empieza cuando estén mergeadas las ramas de interfaz `command-completion`, `tui-spacing`, `reply-rendering` y `response-mode`. No espera a `sqlmodel-persistence`: el corte A usa una migración SQL numerada y SQL literal, compatibles con esa migración posterior (design D12).
-- **Riesgo: N2.** Ejecuta código ajeno con la cuenta de la persona.
-- **SEC que cubre:** 01 (credenciales en la salida y en la auditoría), 03 (inyección: el texto del modelo no elige la orden, el fichero ni la carpeta, y no aprueba), 04 (traversal y enlaces en la carpeta de trabajo), 07 (ejecución interrumpida → `uncertain`, sin repetir), 08 (reinicio), 12 (aprobación ligada al hash exacto, de un solo uso y con caducidad), 15 (plazo y tope de salida) y la nueva **16**.
-- **Plataformas:** la puerta es macOS. En Windows el mismo código queda **NOT RUN** hasta ejecutarlo en el PC de pruebas de Wilson. Allí se comprueban en concreto la terminación del árbol por Job Object, el intérprete del entorno virtual, la decodificación de la salida y la herencia de ACL de la carpeta de trabajo.
+- **Corte:** **13 · Ejecución de código aprobada** de `docs/plan/2026-11-24-ai-harness-cortes.md` (paso 2.4 del plan por hitos). Su contenido cambia: una orden en la carpeta de trabajo en lugar de un bloque de la respuesta. La tabla de cortes se actualiza con la aprobación de Wilson (tarea 1.3).
+- **Riesgo: N2.** Ejecuta código con la cuenta de la persona.
+- **SEC que cubre:** 01 (credenciales en la salida y en la auditoría), 03 (el texto del modelo o de una salida no ejecuta ni aprueba), 04 (carpeta confinada, sin enlaces), 07 (ejecución interrumpida → `uncertain`), 12 (aprobación ligada al hash exacto, con caducidad), 15 (plazo, tope de salida, una a la vez, máximo por bucle) y la nueva **17**.
+- **Plataformas:** la puerta es macOS. Windows queda **NOT RUN** (el mismo código, sin ramas por plataforma); lo que no está comprobado allí se nombra en el design (Windows) y en la deuda conocida 19.
 
 ## Capabilities
 
 ### New Capabilities
-- `code-execution`: qué bloque de una respuesta del modelo se puede proponer para ejecutar, cómo el harness fija el fichero, la orden, la carpeta y el entorno, qué se aprueba y se hashea, cómo se ejecuta con límites, cómo se muestra la salida y qué se registra. Desactivada salvo configuración local.
+- `code-execution`: qué orden se puede pedir, cómo se resuelve el programa, la carpeta y el entorno, qué muestra y liga la caja, cómo se ejecuta con límites, cómo se muestra la salida, qué se registra y cómo la usará el bucle.
 
 ### Modified Capabilities
-Ninguna. Grep del 2026-11-27 sobre `openspec/specs/` (`grep -rn -i "ejecut\|subproceso\|proceso\|bloque de código"`): ningún requisito vigente trata de ejecutar código o procesos. Los únicos aciertos son «el usuario ejecuta `<comando>`» en escenarios de `memory-*` y `llm-provider`. `human-approval`, `interactive-shell` y `secret-redaction` (deltas de `mcp-gateway`) viven en changes sin archivar. Este change **reutiliza** su conducta (caja de aprobación, botones, redacción) sin cambiar sus requisitos. Lo nuevo va en `code-execution`.
+Ninguna. Grep del 2026-11-29 sobre `openspec/specs/` (`grep -rln -i "ejecut\|subproceso\|/run\b"`): los aciertos son «el usuario ejecuta `<comando>`» en escenarios de `memory-*` y `llm-provider`, y el arranque de servidores MCP del supervisor. Ningún requisito vigente trata de ejecutar una orden de la persona. `workspace-tools`, `workspace-write` y `workspace-undo` viven en changes sin archivar; este change **reutiliza** su confinamiento, su caja y su recuperación sin cambiar sus requisitos.
 
 ## Impact
 
-- **Código nuevo (en la implementación, no en esta propuesta):** `harness/code_run/` (tabla de lenguajes, extracción del bloque, propuesta, carpeta de trabajo, ejecución acotada, configuración), `/run` en `harness/shell/parser.py` y `conversation.py`, y la migración `harness/storage/migrations/008_code_runs.sql`.
-- **Código que se mueve:** la terminación del árbol (`_end_tree` y la creación del proceso con las utilidades del SDK) pasa de `harness/mcp/client.py` a un módulo compartido. `tests/security/test_mcp_structure.py` y un test estructural nuevo fijan los dos únicos sitios que pueden crear un proceso.
-- **Dependencias:** ninguna nueva. Biblioteca estándar, el SDK `mcp==2.3.0` que ya está y sus funciones privadas, lo que aumenta la deuda conocida 5.
-- **Documentación:** `SECURITY.md` (sección nueva «Ejecución de código»), `docs/security/sec-matrix.md` (SEC-16), `docs/security/known-debt.md` (sin sandbox, red sin bloquear, proceso huérfano si muere el harness en POSIX), `docs/runbook/code-run.md` y el plan por cortes.
-- **Sin cambios:** los Skills, la política MCP, el proveedor de Copilot y la vista que hoy tiene la caja de aprobación de los Skills.
+- **Código nuevo:** `harness/workspace/run.py` (modelo de la orden y ejecutor acotado), `harness/workspace/run_flow.py` (caja, aprobación, filas, recuperación), `harness/workspace/run_step.py` (costura del bucle), `/run` en `harness/shell/commands.py` y `conversation.py`, `harness/storage/migrations/017_workspace_runs.sql`.
+- **Tests nuevos:** `tests/unit/test_workspace_run*.py` y `tests/security/test_workspace_run_structure.py` (un único sitio que arranca un proceso desde la carpeta de trabajo, siempre con una lista).
+- **Dependencias:** ninguna nueva. Usa funciones privadas del SDK `mcp` fijado (deuda conocida 5).
+- **Documentación:** `SECURITY.md` («Ejecutar órdenes en la carpeta de trabajo»), `docs/security/sec-matrix.md` (SEC-17), `docs/security/known-debt.md` (19), `docs/runbook/workspace-tools.md` («Ejecutar una orden (code-run)»).
+- **Demo:** `scripts/demo_code_run.py`.

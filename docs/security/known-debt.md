@@ -177,6 +177,23 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado, como la deuda 16: el atacante del diseño es el contenido de la carpeta y lo que propone el modelo, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-write/tasks.md` 7.5.
 - **Dueño:** Wilson.
 
+## 19. Ejecutar órdenes: sin sandbox, procesos que se escapan y Windows sin ejecutar (rama `feature/code-run`)
+
+- **Qué:**
+  - **Sin sandbox.** Una orden aprobada con `/run` corre con la cuenta de la persona: lee, cambia y borra sus ficheros, usa la red y lanza procesos. No hay `sandbox-exec`, AppContainer, contenedor ni WASM. **La red no se bloquea** y no se limita memoria ni CPU: no hay forma portable desde la biblioteca estándar.
+  - **El código que la orden ejecuta.** Aprobar `python -m pytest`, `npm test` o `make` aprueba ejecutar los `conftest.py`, scripts y tests de la carpeta, que el modelo pudo escribir en la sesión (cada escritura pasó por su caja con el diff). La caja lo dice; el harness no lo examina.
+  - **Procesos que se escapan.** Un proceso que llama a `setsid`, se demoniza o se sale del Job Object sobrevive al fin del árbol (igual que la deuda 9). `setsid`, `nohup`, `env` y los shells se rechazan **como programa**, pero `python -c "import os; os.setsid()"` o un script de la carpeta lo hacen igualmente: es un badén, no una frontera.
+  - **Grupo huérfano si el harness muere (POSIX).** Si el proceso del harness muere con una orden en marcha, nadie termina su grupo; la fila queda `running` y la recuperación la pasa a `uncertain` sin repetirla. En Windows el Job Object (`KILL_ON_JOB_CLOSE`) termina el árbol al cerrarse su handle.
+  - **La ventana antes de arrancar.** Entre la última comprobación de la identidad del programa y de la carpeta y el arranque quedan milisegundos en los que un proceso con la cuenta de la persona podría cambiar el fichero; como en las deudas 16 y 18, no hay `fexecve` portable.
+  - **Funciones privadas del SDK** (`_create_platform_compatible_process`, `_close_pipe`, y `_end_tree` del supervisor): amplía la deuda 5.
+  - **Sin «permitir siempre».** Cada ejecución pide su caja; el diseño seguro de una regla está en `openspec/changes/code-run/design.md` D10, sin implementar.
+  - **El bucle sin conectar.** `harness/workspace/run_step.py` deja probada la costura (misma caja, modo plan, 5 por bucle, `/workspace send off`), pero `loop_flow` no la usa hasta que `agent-by-default` esté en `develop` (`openspec/changes/code-run/tasks.md` 6.2).
+  - **El entorno por lista blanca rompe** un `uv sync`/`npm install` detrás de un proxy (los proxies no pasan), un registro privado con token en el entorno y un `.venv` activado por `VIRTUAL_ENV`.
+  - **Windows.** NOT RUN: el fin del árbol por Job Object (plazo, Ctrl+C, tras salir), stderr por tubería con `create_windows_process` y el camino `FallbackProcess` del SDK, `shutil.which` que busca también en la carpeta actual y usa `PATHEXT` (un `python.exe` de la carpeta podría ganar si la carpeta es la actual del harness), el rechazo de `.bat`/`.cmd`, la semántica de `os.access(X_OK)`, la decodificación con CRLF y el test de pantalla completa de `/run`. Los tests con enlaces simbólicos se omiten donde la cuenta no puede crearlos.
+- **Riesgo:** una orden aprobada sin leer la caja puede hacer cualquier cosa que la cuenta de la persona pueda hacer.
+- **Decisión:** aceptado en el primer corte (decisiones por defecto del dueño, `openspec/changes/code-run/design.md`, revisables): la puerta es la caja por ejecución, que dice todo lo anterior.
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:

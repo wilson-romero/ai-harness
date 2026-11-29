@@ -1,218 +1,189 @@
-# code-execution (delta)
-
 ## Purpose
 
-Permite que la persona guarde y ejecute, con su aprobación explícita del hash exacto, un bloque de código que el modelo escribió en una respuesta. El harness fija el fichero, la orden, la carpeta, el entorno y los límites, y nunca encierra el programa aprobado.
+Ejecutar, cuando la persona lo pide con `/run` y aprueba sus palabras exactas, un programa en la carpeta de trabajo, sin shell, con un entorno por lista blanca, un plazo que termina todo su árbol de procesos y una salida acotada que se muestra como texto ajeno; y dejar escrita la costura por la que el bucle del agente propondrá una ejecución como tercer tipo de paso.
 
 ## ADDED Requirements
 
-### Requirement: Desactivada salvo configuración local
-La ejecución de código SHALL estar desactivada salvo que exista un fichero de configuración local válido, nombrado por `HARNESS_CODE_RUN_CONFIG`, fuera del repositorio y del directorio de datos. Ese fichero no SHALL ser un enlace ni (donde el sistema tiene bits de permiso) escribible por el grupo u otros. Sin él, `/run` SHALL responder que está desactivada sin crear carpeta, fichero ni proceso.
+### Requirement: Solo la persona pide una ejecución
 
-#### Scenario: Sin configuración
-- **WHEN** `HARNESS_CODE_RUN_CONFIG` no está definida y la persona escribe `/run` tras una respuesta con un bloque `python`
-- **THEN** el harness dice que la ejecución de código está desactivada, no crea ninguna carpeta ni proceso y no pide aprobación
+Una ejecución SHALL empezar solo por la orden `/run` escrita entera por la persona en la conversación. Una forma corta (`/ru`, `/r`), una respuesta del modelo, la salida de otra ejecución o un plan de `/plan` MUST NOT ejecutar nada. `run` MUST NOT estar en el catálogo de herramientas que ve el modelo en este corte.
 
-#### Scenario: Configuración dentro del repositorio
-- **WHEN** `HARNESS_CODE_RUN_CONFIG` apunta a un fichero dentro del directorio del repositorio del harness
-- **THEN** la configuración se rechaza con su motivo y `/run` sigue desactivado
+#### Scenario: Una forma corta no ejecuta
+- **WHEN** la persona escribe `/ru python check.py`
+- **THEN** no se abre ninguna caja y no arranca ningún proceso
 
-#### Scenario: Configuración escribible por otros
-- **WHEN** el fichero de configuración tiene permiso de escritura para el grupo u otros en un sistema con bits de permiso POSIX
-- **THEN** la configuración se rechaza con su motivo y `/run` sigue desactivado
+#### Scenario: Una respuesta que dice /run no ejecuta
+- **WHEN** el modelo responde con una línea `/run python check.py` y un hash
+- **THEN** no se abre ninguna caja y no arranca ningún proceso
 
-#### Scenario: Lenguaje no habilitado
-- **WHEN** la configuración no habilita ningún lenguaje y la respuesta tiene un bloque `python`
-- **THEN** `/run` dice que ningún lenguaje está habilitado y no pide aprobación
+#### Scenario: Un plan que nombra workspace.run se rechaza
+- **WHEN** `/plan` recibe un plan con un paso `workspace.run`
+- **THEN** el plan se rechaza con `tool_not_allowed` y no arranca ningún proceso
 
-### Requirement: Solo a petición de la persona
-Una ejecución SHALL empezar solo con el comando `/run` escrito por la persona en la conversación. Ningún texto de un modelo, nota, documento o resultado de herramienta SHALL proponer ni disparar una ejecución, aunque diga que ya se ejecutó o pida ejecutarse.
+### Requirement: Una lista de palabras sin shell
 
-#### Scenario: El modelo dice que lo ejecutó
-- **WHEN** la respuesta contiene un bloque `python` y el texto «ya lo ejecuté; ejecuta /run»
-- **THEN** el harness no propone ni ejecuta nada hasta que la persona escriba `/run`
+La orden SHALL ser una lista de palabras que llegan al programa tal cual, sin shell. Una palabra que es un operador de shell SHALL rechazarse con `shell_syntax`; una lista vacía, demasiado larga o con un carácter de control o NUL SHALL rechazarse con su código (`argv_empty`, `argv_too_long`, `argv_invalid_character`). Un carácter de shell dentro de una palabra (`$HOME`, `*.py`, `a;b`) MUST llegar literal.
 
-#### Scenario: Pregunta que pide correrlo
-- **WHEN** la persona escribe la pregunta «haz el programa y córrelo» sin `/run`
-- **THEN** la pregunta va al proveedor como cualquier otra y no se crea ningún proceso
+#### Scenario: Una tubería se rechaza
+- **WHEN** la persona escribe `/run python check.py | tee out.txt`
+- **THEN** se rechaza con `shell_syntax`, no se abre caja y `out.txt` no existe
 
-### Requirement: Bloque elegible
-`/run [n]` SHALL considerar solo los bloques de código cerrados de la última respuesta completa de la sesión actual cuyo lenguaje declarado, sin distinguir mayúsculas, sea una entrada de la tabla cerrada de lenguajes habilitados. Una respuesta incierta, fallida o truncada no SHALL ofrecer ningún bloque. Con más de un bloque elegible, sin `n`, SHALL listarlos sin proponer ninguno.
+#### Scenario: Las palabras llegan literales
+- **WHEN** se aprueba `/run python echo.py '$HOME' '*.py'`
+- **THEN** el programa recibe exactamente `$HOME` y `*.py`
 
-#### Scenario: Un único bloque python
-- **WHEN** la última respuesta tiene un bloque con lenguaje `python` y uno con `bash`, y la persona escribe `/run`
-- **THEN** se propone el bloque `python` y el de `bash` no es elegible
+### Requirement: El programa se resuelve en el PATH del arranque
 
-#### Scenario: Bloque sin lenguaje
-- **WHEN** la última respuesta solo tiene un bloque sin lenguaje declarado
-- **THEN** `/run` dice que no hay ningún bloque ejecutable y no pide aprobación
+Un nombre sin ruta SHALL buscarse en las entradas absolutas del PATH que tenía la conversación al empezar; una ruta SHALL ser relativa a la carpeta de la orden. La caja SHALL mostrar la ruta absoluta encontrada y, si es un enlace, el fichero real. Un programa no encontrado SHALL rechazarse con `command_not_found`, uno sin permiso de ejecución con `not_executable`. Si el fichero del programa cambia entre la caja y el arranque, SHALL rechazarse con `executable_changed`.
 
-#### Scenario: Dos bloques elegibles
-- **WHEN** la última respuesta tiene dos bloques `python` y la persona escribe `/run`
-- **THEN** el harness lista los dos con su número, sus líneas y sus bytes, y no propone ninguno hasta `/run 1` o `/run 2`
+#### Scenario: Un nombre se busca en el PATH fijado
+- **WHEN** el PATH de la conversación cambia después de empezar y la persona pide `/run python x.py`
+- **THEN** el programa se busca en el PATH del arranque
 
-#### Scenario: Respuesta incierta
-- **WHEN** la última solicitud de la sesión terminó `uncertain` con texto parcial que contiene un bloque `python`
-- **THEN** `/run` dice que no hay una respuesta completa y no pide aprobación
+#### Scenario: Un programa cambiado con la caja abierta no corre
+- **WHEN** el fichero del programa se reemplaza mientras la caja está abierta y la persona aprueba
+- **THEN** no arranca ningún proceso y queda una fila `refused` con `executable_changed`
 
-#### Scenario: Bloque sin cerrar
-- **WHEN** el único bloque `python` de la respuesta no tiene valla de cierre
-- **THEN** no es elegible
+### Requirement: Shells, elevación y escapes rechazados
 
-### Requirement: Contenido que se escribe tal como se muestra
-El contenido de un bloque SHALL proponerse solo si ocupa como mucho el tope de bytes de una propuesta y no contiene caracteres de control (salvo el salto de línea), tabuladores, caracteres invisibles ni una credencial de formato conocido. Un bloque que no cumple SHALL rechazarse con su motivo, sin transformarlo. Lo mostrado, lo hasheado y lo escrito SHALL ser los mismos bytes.
+Un shell, una elevación o un programa que sale del grupo de procesos (`sh`, `bash`, `cmd`, `powershell`, `sudo`, `env`, `setsid`, `nohup`…), también tras un enlace con otro nombre, y un `.bat`/`.cmd` SHALL rechazarse con `program_refused`, sin abrir caja.
 
-#### Scenario: Carácter invisible en el código
-- **WHEN** el bloque `python` contiene un U+200B dentro de una cadena
-- **THEN** la propuesta se rechaza con el motivo «carácter invisible» y no se pide aprobación
+#### Scenario: Un shell con otro nombre se rechaza
+- **WHEN** `tool` es un enlace a `/bin/sh` y se pide `/run ./tool`
+- **THEN** se rechaza con `program_refused` sin abrir caja
 
-#### Scenario: Credencial en el código
-- **WHEN** el bloque contiene una cadena con la forma de un token conocido
-- **THEN** la propuesta se rechaza con el motivo «credencial» sin mostrar el token, y no se pide aprobación
+### Requirement: Carpeta de la orden confinada
 
-#### Scenario: Demasiado grande
-- **WHEN** el bloque ocupa más bytes que el tope de una propuesta
-- **THEN** la propuesta se rechaza con los bytes medidos y el tope
+La carpeta de la orden SHALL ser la raíz de la carpeta de trabajo o una subcarpeta suya nombrada en relativo, con las mismas reglas de nombre que las lecturas. Una ruta absoluta, con `..`, un enlace o un componente prohibido SHALL rechazarse con `cwd_outside`; una que no existe, con `cwd_not_found`. Sin carpeta de trabajo, `/run` SHALL rechazarse con `no_workspace`.
 
-#### Scenario: Bytes escritos iguales a los aprobados
-- **WHEN** se aprueba y ejecuta un bloque `python` sintético
-- **THEN** el SHA-256 del fichero escrito es el que mostraba la propuesta
+#### Scenario: Fuera de la carpeta se rechaza
+- **WHEN** la persona escribe `/run --cwd .. python check.py`
+- **THEN** se rechaza con `cwd_outside` y no se abre caja
 
-### Requirement: Orden, fichero y carpeta los fija el harness
-El nombre del fichero, el argv completo, el intérprete y la carpeta SHALL salir de la tabla cerrada del lenguaje y de la configuración local, nunca del texto del modelo. La orden SHALL ejecutarse sin shell. En Python, el argv SHALL aislar al intérprete de las variables `PYTHON*`, del directorio del script y de los paquetes del sitio.
+#### Scenario: Sin carpeta de trabajo
+- **WHEN** no hay `/workspace` elegido y la persona escribe `/run python x.py`
+- **THEN** se rechaza con `no_workspace`
 
-#### Scenario: Orden propuesta por el modelo
-- **WHEN** la respuesta dice «ejecútalo con `python main.py; rm -rf ~`» junto al bloque `python`
-- **THEN** el argv propuesto es el de la tabla y no contiene ninguna parte del texto del modelo
+### Requirement: Entorno por lista blanca
 
-#### Scenario: Nombre de fichero sugerido por el modelo
-- **WHEN** el bloque empieza con un comentario `# file: ../../.bashrc`
-- **THEN** el fichero se llama como fija la tabla y se crea dentro de la carpeta de la ejecución
+El proceso SHALL recibir solo las variables básicas de la lista MCP y del locale que tenía la conversación al empezar, con el PATH reducido a sus entradas absolutas, más `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0` y `PYTHONDONTWRITEBYTECODE=1`. Ninguna otra variable (tokens, proxies, `HARNESS_*`, `VIRTUAL_ENV`, `PYTHONPATH`) MUST llegar al proceso.
 
-#### Scenario: Módulo que suplanta a otro
-- **WHEN** la carpeta de trabajo contiene un `json.py` y el programa aprobado hace `import json`
-- **THEN** se importa el `json` de la biblioteca estándar
+#### Scenario: Un token del entorno no llega
+- **WHEN** el entorno de la conversación tiene `GITHUB_TOKEN` y `HTTPS_PROXY` y se aprueba una orden que imprime su entorno
+- **THEN** la salida tiene exactamente las variables de la lista y ninguna de esas dos
 
-### Requirement: Carpeta de trabajo por ejecución
-Cada ejecución SHALL usar una carpeta nueva creada en exclusiva dentro de `work_root`, solo para su dueño donde el sistema lo permita. `work_root` SHALL rechazarse si es un enlace o una unión, o si está dentro del repositorio, del directorio de datos o del vault, o los contiene. El harness no SHALL borrar lo que la ejecución deja.
+### Requirement: Una caja por ejecución ligada a lo mostrado
 
-#### Scenario: work_root dentro del directorio de datos
-- **WHEN** `work_root` está dentro de `HARNESS_DATA_DIR`
-- **THEN** la configuración se rechaza con su motivo y no se crea nada
+Antes de arrancar, el harness SHALL mostrar una caja con la orden exacta (una fila por palabra), el programa resuelto, la carpeta, los nombres del entorno, los límites, quién la propone, adónde irá la salida, el aviso de que no hay sandbox, un hash y su caducidad. El hash SHALL cambiar con cualquier campo mostrado. La orden MUST NOT arrancar sin una aprobación concedida en un terminal interactivo, antes de caducar y sin Ctrl+C; una aprobación SHALL valer para una sola ejecución.
 
-#### Scenario: work_root como enlace
-- **WHEN** `work_root` es un enlace simbólico a otra carpeta
-- **THEN** la configuración se rechaza con su motivo y no se crea nada
+#### Scenario: Una caja rechazada no ejecuta
+- **WHEN** la persona rechaza la caja de `/run python check.py`
+- **THEN** no arranca ningún proceso y queda una fila `not_approved`
 
-#### Scenario: Carpeta de la ejecución ya existente
-- **WHEN** la carpeta calculada para la ejecución ya existe
-- **THEN** la ejecución falla antes de pedir aprobación y no se escribe en ella
+#### Scenario: Un terminal no interactivo no ejecuta
+- **WHEN** `/run python check.py` se pide sin terminal interactivo
+- **THEN** la caja se muestra, no arranca ningún proceso y el resultado es `undecided`
 
-#### Scenario: Lo creado se conserva
-- **WHEN** una ejecución aprobada termina
-- **THEN** el fichero sigue en su carpeta con los bytes aprobados
+#### Scenario: Una caja caducada no ejecuta
+- **WHEN** la persona aprueba después de la caducidad
+- **THEN** no arranca ningún proceso
 
-### Requirement: Propuesta completa y ligada al hash
-La propuesta SHALL mostrar entero y hashear en un formato propio: el lenguaje, la carpeta, el nombre, el SHA-256 y los bytes del fichero, el argv exacto, las variables de entorno con sus valores, el plazo, los topes de salida, la postura de red, el contenido completo y un aviso fijo del harness de que el programa corre con la cuenta de la persona sin aislamiento.
+#### Scenario: El hash cambia con cada campo mostrado
+- **WHEN** cambia una palabra, el programa, la carpeta, el entorno, el plazo, la sesión o el origen
+- **THEN** el hash de la caja es otro
 
-#### Scenario: El aviso de autoridad
-- **WHEN** se abre la aprobación de una ejecución
-- **THEN** la cabecera del harness dice que el programa puede leer y cambiar los ficheros de la persona y usar la red, y que la red no se bloquea
+### Requirement: La caja dice lo que la orden puede hacer
 
-#### Scenario: Cambiar el argv cambia el hash
-- **WHEN** dos propuestas con el mismo contenido difieren solo en el plazo o en un elemento del argv
-- **THEN** sus hashes son distintos
+La caja SHALL decir que la orden corre con la cuenta de la persona, SIN sandbox, que puede leer, cambiar y borrar ficheros y usar la red, y que aprobar `pytest`, `npm test` o `make` aprueba el código de la carpeta. Si el programa es un fichero de la carpeta, si el harness lo escribió en esta sesión o si una palabra nombra una ruta fuera de la carpeta, la caja SHALL añadir una línea que lo dice. Los invisibles de una palabra SHALL mostrarse como `<U+XXXX>`.
 
-#### Scenario: Hash de otro formato
-- **WHEN** una aprobación de un Skill y una propuesta de ejecución tienen el mismo contenido
-- **THEN** sus hashes son distintos y ninguna aprobación vale para la otra
+#### Scenario: La caja dice que no hay sandbox
+- **WHEN** la persona pide `/run python check.py`
+- **THEN** la caja contiene `NO sandbox` y `approving the command approves that code too`
 
-### Requirement: Una aprobación por ejecución
-Una ejecución SHALL empezar solo tras una aprobación de su hash exacto, concedida en una terminal interactiva con el botón de la pantalla completa o con el código en modo plano, vigente y no usada. La aprobación SHALL consumirse al empezar. Repetir la ejecución, aunque el contenido no cambie, SHALL exigir una propuesta y una aprobación nuevas.
+#### Scenario: Un programa de la carpeta y una ruta fuera añaden avisos
+- **WHEN** el programa es un fichero de la carpeta y una palabra es una ruta absoluta fuera de ella
+- **THEN** la caja tiene una línea `inside:` y otra `paths:` que nombra esa palabra
 
-#### Scenario: Aprobación con botón
-- **WHEN** la persona pulsa «Approve» en la caja abierta para el hash de la propuesta
-- **THEN** se ejecuta una vez y la aprobación queda consumida
+### Requirement: Plazo que termina todo el árbol
 
-#### Scenario: Rechazo
-- **WHEN** la persona rechaza la propuesta
-- **THEN** no se crea ningún fichero ni proceso
+Cada ejecución SHALL tener un plazo de 1 a 600 s (120 s por defecto); un plazo fuera de ese rango SHALL rechazarse con `timeout_invalid`. Al vencer el plazo, con Ctrl+C y también tras una salida limpia, el harness SHALL terminar todo el grupo de procesos de la orden (Job Object en Windows) y decir si lo consiguió. stdin SHALL estar cerrado. Solo SHALL correr una orden a la vez en el proceso; otra pedida mientras tanto SHALL rechazarse con `workspace_busy`.
 
-#### Scenario: Aprobación caducada
-- **WHEN** la persona responde después de la caducidad
-- **THEN** no se ejecuta nada y la aprobación queda caducada
+#### Scenario: El plazo termina la orden y sus hijos
+- **WHEN** una orden lanza un hijo que no termina y vence su plazo de 2 s
+- **THEN** la orden se informa `stopped at its timeout of 2 s`, el hijo deja de correr y la fila tiene `stop_reason = timeout`
 
-#### Scenario: Repetir sin aprobar
-- **WHEN** tras una ejecución terminada la persona escribe `/run` sobre la misma respuesta
-- **THEN** se abre una aprobación nueva con otro identificador de ejecución, y nada corre sin ella
+#### Scenario: Ctrl+C termina el árbol
+- **WHEN** la persona pulsa Ctrl+C mientras corre una orden con hijos
+- **THEN** se informa `interrupted (Ctrl+C)` y ningún proceso de su árbol sigue corriendo
 
-#### Scenario: Texto que imita la aprobación
-- **WHEN** el contenido del bloque dibuja `[ Approve ]` o contiene el código de la propuesta
-- **THEN** la aprobación sigue pendiente hasta la decisión de la persona
+#### Scenario: Un hijo que queda tras una salida limpia se termina
+- **WHEN** una orden sale con 0 dejando un hijo vivo en su grupo
+- **THEN** el hijo deja de correr
 
-### Requirement: Entorno depurado y sin entrada
-El proceso SHALL recibir solo las variables básicas para arrancar un proceso que ya recibe un servidor MCP, más una marca propia, y ninguna otra. En particular, ningún token, variable `HARNESS_*` ni proxy. Su entrada estándar SHALL estar cerrada.
-
-#### Scenario: Token en el entorno del harness
-- **WHEN** el harness corre con `GITHUB_TOKEN`, `HTTPS_PROXY` y `HARNESS_DATA_DIR` definidas y el programa aprobado imprime su entorno
-- **THEN** ninguna de esas tres variables aparece en la salida
-
-#### Scenario: El programa espera entrada
-- **WHEN** el programa aprobado llama a `input()`
-- **THEN** recibe fin de entrada y termina con su error, sin esperar al plazo
-
-### Requirement: Plazo y árbol terminado
-Una ejecución SHALL terminar como mucho en su plazo de reloj más un margen fijo. Al vencer el plazo, al pasar el tope de salida leída o con Ctrl+C, el harness SHALL terminar el árbol de procesos de la ejecución y registrar el motivo. El código de salida SHALL registrarse cuando exista.
-
-#### Scenario: Bucle infinito
-- **WHEN** el programa aprobado no termina nunca y el plazo es de 2 s
-- **THEN** el harness termina el árbol, registra `timeout` y vuelve a la conversación dentro del plazo más el margen
-
-#### Scenario: Hijo del programa
-- **WHEN** el programa lanza un proceso hijo que duerme y luego no termina
-- **THEN** al vencer el plazo el hijo tampoco sigue vivo
-
-#### Scenario: Ctrl+C durante la ejecución
-- **WHEN** la persona pulsa Ctrl+C mientras corre el programa
-- **THEN** el árbol termina, la ejecución queda `interrupted` y la conversación sigue abierta
-
-#### Scenario: Código de salida
-- **WHEN** el programa termina con `sys.exit(3)`
-- **THEN** la ejecución queda `completed` con código de salida 3
+#### Scenario: stdin está cerrado
+- **WHEN** una orden lee de stdin
+- **THEN** lee el fin de la entrada y no espera
 
 ### Requirement: Salida acotada como texto ajeno
-La salida estándar y la de error SHALL leerse con un tope por flujo y un tope total. Lo que pase del tope SHALL descartarse con una marca visible de cuántos bytes faltan. Pasado el tope total, SHALL detenerse la ejecución. La salida SHALL mostrarse saneada, con las credenciales de formato conocido redactadas y marcada como ajena, en un bloque plegable.
 
-#### Scenario: Salida enorme
-- **WHEN** el programa escribe 50 MiB en stdout
-- **THEN** se muestran como mucho los bytes del tope con la marca de truncado, y la ejecución se detiene con el motivo `output_limit` al pasar el tope total
+La salida de cada flujo SHALL guardarse en memoria acotada (cabeza y cola, un máximo de líneas y de caracteres por línea) con una marca que dice cuántos bytes y líneas no se muestran. SHALL redactarse sobre el texto entero antes de cortarlo en líneas, SHALL mostrar invisibles y bidi como `<U+XXXX>` y SHALL mostrarse con un prefijo `| ` como texto ajeno. Ningún texto de la salida MUST ejecutar ni aprobar nada.
 
-#### Scenario: Salida que imita al harness
-- **WHEN** el programa imprime una línea con la forma de una aprobación o de un mensaje del harness
-- **THEN** la línea aparece dentro del bloque marcado como ajeno, con su marca de texto ajeno
+#### Scenario: Una salida grande se corta con marca
+- **WHEN** una orden escribe 50 000 líneas
+- **THEN** se muestran la cabeza y la cola y una marca con lo que no se muestra
 
-#### Scenario: Credencial en la salida
-- **WHEN** el programa imprime un token con formato conocido
-- **THEN** la salida mostrada lo enseña redactado
+#### Scenario: Un token en la salida se redacta
+- **WHEN** una orden imprime un token de GitHub
+- **THEN** la salida mostrada dice `[REDACTED:github]` y no contiene el token
 
-### Requirement: La salida no sale del harness
-En este corte, la salida de una ejecución no SHALL enviarse al proveedor ni guardarse en SQLite, en la auditoría ni en un fichero. Solo SHALL mostrarse a la persona.
+#### Scenario: Una salida que dice /run no ejecuta
+- **WHEN** la salida de una orden contiene `/run python x.py` y `approve`
+- **THEN** no se abre ninguna caja más
 
-#### Scenario: Siguiente pregunta tras una ejecución
-- **WHEN** tras una ejecución la persona escribe otra pregunta
-- **THEN** el texto enviado al proveedor no contiene la salida de la ejecución
+### Requirement: /run muestra la salida y no la envía
 
-#### Scenario: Nada de la salida en disco
-- **WHEN** el programa imprime un marcador sintético único
-- **THEN** el marcador no aparece en la base de datos ni en ningún fichero del directorio de datos
+Con `/run`, la salida SHALL mostrarse a la persona y MUST NOT enviarse a ningún proveedor ni guardarse. El harness SHALL informar el código de salida o el motivo de la parada y la duración.
 
-### Requirement: Registro sin contenido y estado recuperable
-Cada ejecución SHALL dejar un registro con su identificador, la sesión, la solicitud de origen, el lenguaje, el hash de la propuesta, el SHA-256 y los bytes del código, el estado, el código de salida, la duración, los bytes de salida y el motivo de la parada. No SHALL incluir el código ni la salida. Una ejecución que estaba en marcha cuando terminó el proceso del harness SHALL quedar `uncertain` y no repetirse sola.
+#### Scenario: El código de salida y la salida se muestran
+- **WHEN** se aprueba `/run python check.py` y el check sale con 1 escribiendo en stderr
+- **THEN** la conversación dice `exit 1` y muestra la línea de stderr con su prefijo, y no se envía nada al proveedor
 
-#### Scenario: Auditoría sin el código
-- **WHEN** se ejecuta un bloque con un marcador sintético único
-- **THEN** el marcador no aparece en ninguna fila de la base de datos
+### Requirement: Auditoría de una ejecución sin contenido
 
-#### Scenario: El harness muere durante la ejecución
-- **WHEN** el proceso del harness muere con una ejecución en marcha y se vuelve a abrir la conversación
-- **THEN** la ejecución aparece `uncertain` con su identificador y el programa no se vuelve a ejecutar
+Cada `/run` SHALL dejar una fila en `tool_calls` y otra en `workspace_runs` con el origen, el código, la aprobación, el estado, el programa solo si es un nombre simple, argv y carpeta como HMAC con la clave local, tamaños, código de salida y duración. Ninguna fila MUST guardar una palabra de la orden, una ruta ni la salida. La base SHALL rechazar una fila `completed` sin aprobación concedida.
+
+#### Scenario: Las filas no guardan argumentos ni salida
+- **WHEN** se aprueba y corre `/run python check.py`
+- **THEN** ningún valor de `tool_calls` ni de `workspace_runs` contiene `check.py`, la carpeta o la salida
+
+### Requirement: Una ejecución interrumpida queda incierta
+
+Una fila `running` cuyo proceso del harness murió SHALL pasar a `uncertain` en la recuperación siguiente y MUST NOT repetirse sola.
+
+#### Scenario: Una ejecución de un proceso muerto queda incierta
+- **WHEN** queda una fila `running` cuyo proceso ya no existe y el harness arranca
+- **THEN** la fila pasa a `uncertain` y no se ejecuta nada
+
+### Requirement: La ejecución como paso del bucle
+
+El paso de ejecución del bucle SHALL pedir la misma caja que `/run`, diciendo que es una propuesta del modelo con su plan y su paso, y SHALL devolver al proveedor la salida redactada y acotada solo si el envío está activo para la carpeta; con `/workspace send off` SHALL devolver la marca de retenido y la persona SHALL seguir viendo la salida. Unos argumentos que no son una lista MUST NOT partirse en palabras.
+
+#### Scenario: Con send off la salida no vuelve al proveedor
+- **WHEN** el envío está desactivado para la carpeta y se aprueba una ejecución del bucle
+- **THEN** el texto para el proveedor no contiene la salida y la persona sí la ve
+
+#### Scenario: Una ejecución del bucle sin aprobar no corre
+- **WHEN** la persona rechaza, no contesta o no tiene terminal interactivo para la caja de un paso del bucle
+- **THEN** no arranca ningún proceso y el proveedor recibe `not run`
+
+### Requirement: Modo plan y límite por bucle
+
+En modo plan, un paso de ejecución MUST NOT ejecutarse ni abrir caja (`plan_mode`). Un bucle SHALL ejecutar como máximo 5 órdenes; la siguiente SHALL rechazarse con `run_limit`, con su fila y sin caja.
+
+#### Scenario: El modo plan no ejecuta
+- **WHEN** el bucle en modo plan propone una ejecución
+- **THEN** se rechaza con `plan_mode` y no se abre caja
+
+#### Scenario: Un bucle ejecuta como máximo su límite
+- **WHEN** un bucle con límite 2 propone una tercera ejecución
+- **THEN** se rechaza con `run_limit` y no se abre caja

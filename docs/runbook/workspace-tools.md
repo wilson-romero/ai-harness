@@ -1,4 +1,4 @@
-# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3 y B4)
+# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3, B4 y code-run)
 
 El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde `/plan` y `/agent` la leen con `workspace.read` y `workspace.list`. Desde B3, `/plan` y `main.py workspace write|edit` crean y editan ficheros con una caja por fichero («Probar escribir y editar»). Diseño: `openspec/changes/workspace-tools/design.md` y `openspec/changes/workspace-write/design.md`.
 
@@ -217,6 +217,29 @@ Qué mirar:
 
 La demo completa, con los casos negativos, es `uv run python scripts/demo_workspace_undo.py` y termina en `demo: PASS`.
 
+## Ejecutar una orden (code-run)
+
+`/run`, en la conversación, ejecuta **un programa** en la carpeta de trabajo después de su caja (change `code-run`). Se teclea entero (`/ru` no lo ejecuta). **Corre con tu cuenta y sin sandbox.**
+
+```sh
+#   /workspace <la ruta que imprime>
+#   /run python -m pytest -q                 (la caja muestra cada palabra; escribe su código)
+#   /run --cwd src --timeout 30 python -m pytest tests/test_app.py
+#   /run python -m pytest | tail             (shell_syntax: no hay shell)
+```
+
+Qué mirar:
+- la caja dice `Run approval requested`, la ruta absoluta del programa (`program:`), la carpeta (`cwd:`), los **nombres** del entorno (`env:`), los límites, `source: /run, typed by you; output shown here only, sent nowhere` y el aviso `NO sandbox`;
+- debajo, `command:` y una fila `argv[n]` por palabra: un espacio o un invisible dentro de una palabra se ve;
+- tras aprobar, `run: approved; running …` y después `ran: …: exit N in X s; its process tree was ended`, y la salida de cada flujo (`stdout: N bytes, L lines`) con el prefijo `| `;
+- con un plazo vencido, `stopped at its timeout of N s`; con Ctrl+C, `interrupted (Ctrl+C)`; en los dos casos se termina todo su árbol;
+- los rechazos sin caja: `shell_syntax`, `program_refused` (`bash`, `sudo`, `env`…), `command_not_found`, `cwd_outside` (`--cwd ..`), `no_workspace`, `workspace_busy`;
+- la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT source, state, code, program, exit_code, stop_reason FROM workspace_runs"`; ninguna columna guarda una palabra, una ruta ni la salida.
+
+Lo que necesitan las herramientas habituales con la lista blanca del entorno: `uv` y `npm` usan `HOME` y `PATH`; `pytest`, solo `PATH`. Un `.venv` activado no se hereda (`VIRTUAL_ENV` no pasa): usa `uv run pytest` o `.venv/bin/python -m pytest`. Un `uv sync` o `npm install` detrás de un proxy falla: los proxies no pasan.
+
+La demo completa, con los casos negativos y el plazo, es `uv run python scripts/demo_code_run.py` y termina en `demo: PASS`.
+
 ## Windows
 
 Es el mismo código, sin ramas por plataforma. En Windows queda **NOT RUN** hasta ejecutarlo en el PC de pruebas (`openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2). Las órdenes, en PowerShell:
@@ -228,6 +251,8 @@ uv run pytest tests/unit/test_workspace_write.py tests/security/test_workspace_w
 uv run python scripts/demo_workspace_write.py
 uv run pytest tests/unit/test_workspace_undo.py tests/unit/test_workspace_undo_shell.py tests/unit/test_workspace_undo_audit.py -rs
 uv run python scripts/demo_workspace_undo.py
+uv run pytest tests/unit/test_workspace_run.py tests/unit/test_workspace_run_flow.py tests/unit/test_workspace_run_shell.py tests/unit/test_workspace_run_step.py tests/security/test_workspace_run_structure.py -rs
+uv run python scripts/demo_code_run.py
 ```
 
 Qué hay que mirar allí:
@@ -237,6 +262,7 @@ Qué hay que mirar allí:
 - un nombre corto 8.3: `dir /x` lo muestra, y tiene que dar `not_found`;
 - una raíz de más de 240 caracteres.
 
+- (code-run) `/run --timeout 2 python tree.py` de la demo: el hijo deja de escribir `beat.txt` (Job Object); `/run cmd /c dir` y `/run x.bat` dan `program_refused`; un `python.exe` en la carpeta **no** gana al del PATH;
 - (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
 - (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
 - (B4) `/undo` de un fichero abierto en otro programa: tiene que dar `target_busy` y dejarlo como estaba.
