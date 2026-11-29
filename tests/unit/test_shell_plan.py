@@ -36,6 +36,10 @@ from tests.plan_support import (
 from tests.shell_support import CODE, INTERRUPT, Action, ScriptedTerminal, make_conversation
 
 PLAN_LINE = f"/plan {QUESTION}"
+# agent-by-default D2: with the agent on, `/plan` is plan mode, a loop
+# (tests/unit/test_agent_default.py). These tests are of the one question of code-mode slice 2,
+# which `/plan` still is with the agent off for the provider.
+AGENT_OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
 
 
 @pytest.fixture
@@ -45,6 +49,7 @@ def mcp(tmp_path, hang_guard) -> McpList:  # noqa: F811
 
 def _run(conn, data_dir, mcp, provider, lines, approvals=(), **options):
     terminal = ScriptedTerminal(list(lines), list(approvals))
+    options.setdefault("environ", AGENT_OFF)
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
                                            mcp_config=options.pop("mcp_config", mcp.load),
                                            **options)
@@ -332,7 +337,8 @@ def test_an_answer_after_the_expiry_runs_nothing(conn, data_dir, mcp):
     terminal = Late([PLAN_LINE], [CODE])
     conversation, _, _ = make_conversation(conn, data_dir, terminal,
                                            scripted_mock(plan_reply(ALPHA)),
-                                           mcp_config=mcp.load, clock=lambda: times[-1])
+                                           mcp_config=mcp.load, clock=lambda: times[-1],
+                                           environ=AGENT_OFF)
     asyncio.run(conversation.run())
     assert mcp.starts() == 0
     assert _plans(conn) == [("not_run", "expired", "code", "expired", None)]
@@ -343,7 +349,7 @@ def test_a_terminal_that_is_not_interactive_never_approves(conn, data_dir, mcp):
     terminal = ScriptedTerminal([PLAN_LINE], [CODE], interactive=False)
     conversation, _, _ = make_conversation(conn, data_dir, terminal,
                                            scripted_mock(plan_reply(ALPHA)),
-                                           mcp_config=mcp.load)
+                                           mcp_config=mcp.load, environ=AGENT_OFF)
     asyncio.run(conversation.run())
     assert terminal.questions == [] and mcp.starts() == 0
     assert _plans(conn) == [("not_run", "undecided", None, "undecided", None)]
@@ -380,7 +386,7 @@ def test_the_policy_is_decided_again_when_the_plan_runs(conn, data_dir, mcp):
 
     terminal = Narrowing([PLAN_LINE], [CODE])
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
-                                           mcp_config=mcp.load)
+                                           mcp_config=mcp.load, environ=AGENT_OFF)
     asyncio.run(conversation.run())
     assert mcp.starts() == 0
     assert _calls(conn) == [("get_project_metadata", "denied", "denied", "tool_not_allowed", 1)]
@@ -434,7 +440,7 @@ def test_ctrl_c_while_a_step_runs_stops_the_plan_and_its_tree(conn, data_dir, tm
     provider = scripted_mock(plan_reply(ALPHA, BETA))
     terminal = ScriptedTerminal([PLAN_LINE], [CODE])
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
-                                           mcp_config=mcp.load)
+                                           mcp_config=mcp.load, environ=AGENT_OFF)
 
     def press_when_called() -> None:
         deadline = time.monotonic() + 30

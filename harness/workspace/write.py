@@ -464,6 +464,14 @@ def _new_view(change: Change) -> str:
     return text.replace("\r\n", "\n") if change.newline == "crlf" else text
 
 
+def _error_kind(exc: BaseException) -> str:
+    """An error as the harness may say it to the model: its type and errno, never its text."""
+    if isinstance(exc, WorkspaceRefused):
+        return exc.code
+    errno = getattr(exc, "errno", None)
+    return f"{type(exc).__name__}, errno {errno}" if errno is not None else type(exc).__name__
+
+
 def _drop(temp: Path) -> None:
     try:
         os.unlink(temp)
@@ -601,7 +609,10 @@ def apply_change(root: Root, change: Change,
         written = read_back(root, change.relative)
         info = os.lstat(target)
     except (WorkspaceRefused, OSError) as exc:
-        raise WriteUncertain(f"the written file cannot be read back ({exc})") from None
+        # Independent review of #60, BAJA-1: the exception's text names the absolute path
+        # (and so the account's name) and this detail goes back to the model: its kind only.
+        raise WriteUncertain(f"the written file cannot be read back ({_error_kind(exc)})") \
+            from None
     if written != change.new_sha256:
         raise WriteUncertain("the file read back is not the one approved")
     return Applied(written, info.st_size, info.st_dev, info.st_ino)

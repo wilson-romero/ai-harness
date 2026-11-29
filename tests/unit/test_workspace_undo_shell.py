@@ -60,7 +60,7 @@ def test_a_plan_asking_to_undo_changes_nothing(conn, data_dir, folder):
     from tests.unit.test_workspace_undo import RESPONSES
     RESPONSES["deshaz el cambio"] = plan_reply(UNDO_STEP)
     try:
-        text = _converse(conn, data_dir, folder.root, ["/plan deshaz el cambio"], [CODE, CODE])
+        text = _converse(conn, data_dir, folder.root, ["deshaz el cambio"], [CODE, CODE])
     finally:
         del RESPONSES["deshaz el cambio"]
     assert "tool_not_allowed" in text and "Undo approval requested" not in text
@@ -120,9 +120,9 @@ async def test_the_full_screen_undoes_with_its_buttons(tmp_path):
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.send(pilot, f"/workspace {built.root}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
-        await tui.send(pilot, f"/plan {ASK_READ}")
+        await tui.send(pilot, ASK_READ)
         await tui.ready(pilot)
-        await tui.send(pilot, f"/plan {ASK_EDIT}")
+        await tui.send(pilot, ASK_EDIT)
         await tui.approval_box(pilot)
         await pilot.press("end")  # Approve waits until the end of the diff is on the screen
         await _enabled(tui, pilot, "approve")

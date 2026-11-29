@@ -629,10 +629,9 @@ En la rama `feature/code-mode-loop` (A2, 2026-11-27). En tu lista local, una her
 
 En la rama `feature/code-mode-loop` (A3, 2026-11-27). Con `/plan`, lo que leen las herramientas **solo** se muestra. Con `/agent PREGUNTA`, el resultado de cada plan vuelve al proveedor como datos, y el modelo puede responder o proponer otro plan, turno a turno.
 
-**Cómo se activa.** Hacen falta dos cosas:
+**Cómo se activa.** Desde `agent-by-default` (decisión del dueño del 2026-11-29) **no hace falta nada**: un mensaje normal es el agente cuando hay alguna herramienta (la carpeta de trabajo o una lectura de la lista MCP), y además puede proponer cambios de ficheros, cada uno con su caja ([runbook](docs/runbook/workspace-tools.md), «El agente por defecto»). `/agent PREGUNTA` es su alias (se escribe entero) y `/plan` es el modo plan: el mismo bucle, solo lecturas, sin escribir nada.
 
-- escribir `/agent` entero, en cada pregunta (no tiene forma corta);
-- que `HARNESS_LOOP_PROVIDERS` nombre al proveedor de la sesión, por ejemplo `HARNESS_LOOP_PROVIDERS=mock`. Sin ella, `/agent` no registra ni envía nada, y `/plan` sigue igual con o sin ella.
+- `HARNESS_LOOP_PROVIDERS` sin definir permite el agente con todos los proveedores; definida en blanco, o `none`, lo apaga (los mensajes van como conversación sin herramientas, `/agent` se rechaza y `/plan` vuelve a ser la pregunta única cuyos resultados solo se muestran); una lista, por ejemplo `HARNESS_LOOP_PROVIDERS=mock`, nombra los permitidos.
 
 `HARNESS_LOOP_MAX_TURNS` fija el tope de turnos con catálogo: 5 por defecto, de 1 a 10. `/agent --box PREGUNTA` lleva a la caja todo plan de ese bucle, también los de lecturas `auto_read`.
 
@@ -692,7 +691,7 @@ Por variables de entorno (ver `.env.example`):
 | `HARNESS_MOCK_RESPONSES` | (vacía) | Ruta absoluta de un JSON (objeto texto → respuesta, hasta 1 MiB) con respuestas guionizadas del Mock: responde con la primera clave, en orden alfabético, contenida en el prompt. Solo para pruebas y demos. |
 | `HARNESS_MCP_CONFIG` | (vacía) | Ruta **absoluta** de la lista local de servidores MCP, fuera del repositorio. Sin ella no hay servidores. |
 | `HARNESS_AUTO_READ` | `on` | `on` u `off`. Con `off`, todo plan pide la caja aunque sus lecturas sean `auto_read`. Sin definir, vacía o en blanco es `on`. Cualquier otro valor es un error. |
-| `HARNESS_LOOP_PROVIDERS` | (vacía) | Proveedores, separados por comas, que pueden recibir los resultados de un `/agent`. Vacía: `/agent` no envía nada. |
+| `HARNESS_LOOP_PROVIDERS` | (sin definir: todos) | Proveedores, separados por comas, con los que corre el agente (un mensaje normal, `/agent`, `/plan` en modo plan). `none`, o definida en blanco: ninguno; los mensajes van como conversación sin herramientas. |
 | `HARNESS_LOOP_MAX_TURNS` | `5` | Tope de turnos con catálogo de un `/agent`, de 1 a 10; después va un turno de cierre. |
 
 ## Estados de una solicitud
