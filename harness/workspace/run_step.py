@@ -155,7 +155,6 @@ _BEARER = re.compile(r"\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{12,})")
 _NETRC = re.compile(r"^\s*(?:machine\s+\S+|default)\b.*\b(?:password|login|account)\s+\S",
                     re.IGNORECASE)
 _NETRC_PASSWORD = re.compile(r"^\s*password\s+\S+\s*$", re.IGNORECASE)
-_LONE_HEX = re.compile(r"^\s*([0-9a-fA-F]{32,})\s*$")
 _LONE_B64 = re.compile(r"^\s*([A-Za-z0-9+/]{40,}={0,2})\s*$")  # a key's body line, alone
 _LONG_RUN = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
 _DIGEST = re.compile(r"^(?:sha1|sha256|sha384|sha512|md5)[-:]", re.IGNORECASE)
@@ -248,9 +247,8 @@ def credential_line(line: str) -> bool:
     if any(_secret_value(m.group(1), literal=False) and re.search(r"\d", m.group(1))
            for m in _BEARER.finditer(line)):
         return True
-    hexed = _LONE_HEX.match(line)  # `openssl rand -hex 32`; a git object id (40) is not
-    if hexed and len(hexed.group(1)) != 40:
-        return True
+    # A token alone on its line: `openssl rand -hex 32`, a key's body line; a git object id
+    # (40 hex) is not one (`_long_token`).
     lone = _LONE_B64.match(line)
     if lone and _long_token(lone.group(1)):
         return True

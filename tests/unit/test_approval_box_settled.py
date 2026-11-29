@@ -94,3 +94,19 @@ async def test_a_window_that_shrinks_keeps_what_it_showed(tmp_path):
 
 async def test_a_window_that_shrinks_then_grows_counts_each_settled_screen(tmp_path):
     await _resizes(tmp_path, [(80, 30), (80, 16), (80, 44)])
+
+
+async def test_the_region_has_its_rows_from_the_first_frame(tmp_path):
+    """The line under the region starts with the text it keeps (the count of rows left): the
+    first frame already lays the region out as it stays, so no row is drawn where the settled
+    screen does not show it."""
+    tui = Tui(tmp_path / "datos", arm_s=0.05, mcp_config=lambda: LoadedConfig(None))
+    async with tui.app.run_test(size=(80, 24)) as pilot:
+        box = ApprovalScreen(HEADER, CONTENT, "a" * 64, "Approve or Reject.", DETAILS)
+        tui.app.push_screen(box)
+        await tui.until(pilot, lambda: box.is_mounted and box.shown)
+        area = box.query_one(ProposalArea)
+        first = area.scrollable_content_region.height
+        await _settle(pilot, box)
+        assert area.scrollable_content_region.height == first
+        await _close(tui, pilot)
