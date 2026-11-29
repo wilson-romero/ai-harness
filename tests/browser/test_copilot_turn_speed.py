@@ -510,6 +510,59 @@ async def test_a_signal_already_busy_before_sending_does_not_count(talk, copilot
     assert r.text == WHOLE and timing.end == "window"
 
 
+# -- valid when present (real-page runs of 2026-11-28): the signal ends a reply where it shows,
+# the stability window where it does not, question by question.
+
+
+async def test_a_signal_that_shows_in_some_replies_only_ends_those_and_the_window_the_rest(
+        talk, copilot_app, data_dir):
+    """The second reply shows no end signal at all (no stop control with the reply, no done
+    control, never aria-busy): it ends by the 4 s window, whole; the replies before and after
+    it, with the signal, still end by it."""
+    measured(data_dir)
+    copilot_app.quiet_for = ("ZQX-END-2",)
+    prompts = [f"a veces {n} ZQX-END-{n}" for n in (1, 2, 3)]
+    async with talk() as t:
+        s = t.session()
+        texts = [(await t.ask(s, p)).text for p in prompts]
+    assert texts == [make_reply(p) for p in prompts]
+    assert [x.end for x in t.timings] == ["signal", "window", "signal"]
+    assert [x.early_endings for x in t.timings] == [0, 0, 0]
+    assert copilot_app.prompt_count == 3
+    window, fast = t.timings[1].phases_ms["reply_end"], t.timings[2].phases_ms["reply_end"]
+    assert window >= REAL_WINDOW_MS and window - fast >= 2500  # control: the window is the old one
+
+
+async def test_a_done_control_that_shows_while_the_text_still_streams_is_caught(
+        talk, copilot_app, data_dir):
+    """The done control appears halfway, then the reply pauses 0.8 s and goes on: the fast end
+    fires in the pause, the check after it sees the text grow, and the whole reply comes
+    back, counted as one early end. The probe refuses such a rule
+    (`test_speed_takes_a_rule_valid_when_present_and_refuses_an_early_one`); this is the
+    guard behind it."""
+    done = FAST_END | {"signal": "done_control"}
+    r, timing = await ask_once(talk, data_dir, copilot_app.url(early="done_control", pause_ms="800"),
+                               fast_end=done)
+    assert r.text == WHOLE
+    assert timing.early_endings == 1
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "known limit (D11, tasks 12.11): the check after a fast end watches only until confirm_ms "
+    "after it fired; a pause longer than that, with the signal already done, returns the "
+    "reply cut as completed. The probe is what refuses such a rule (it is early there)"))
+async def test_limit_a_done_control_shown_before_a_long_pause_does_not_cut_the_reply(
+        talk, copilot_app, data_dir):
+    """The review of 99d55e7: the done control appears halfway and the reply pauses 2.5 s;
+    measured, 65 of 122 characters come back `completed`, ended by the signal. The bound that
+    holds is the one above (`test_a_done_control_that_shows_while_the_text_still_streams_is_caught`):
+    text that resumes within confirm_ms of the fast end is caught."""
+    done = FAST_END | {"signal": "done_control"}
+    r, timing = await ask_once(talk, data_dir, copilot_app.url(early="done_control", pause_ms="2500"),
+                               fast_end=done)
+    assert r.text == WHOLE, (len(r.text), len(WHOLE), timing.end)
+
+
 async def test_the_fast_end_acts_only_in_the_modes_it_was_measured_in(talk, copilot_app,
                                                                      data_dir):
     menu = json.loads(MENU.read_text(encoding="utf-8"))

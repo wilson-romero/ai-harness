@@ -167,8 +167,17 @@ def test_text_that_changes_after_the_signal_restarts_the_confirmation(probe):
     assert probe.fast_fire(s, "stop_hidden", 500) == 900
 
 
+# Every end send of `speed` says its mode and its prompt (1-based, of SPEED_PROMPTS).
+ORDER = (5, 6, 1, 2, 3, 4)  # met rows first fall on the long and the search prompts
+
+
+def sent(rules: dict, n: int, mode: str = "auto", prompt: int | None = None) -> dict:
+    return {"rules": rules, "mode": mode,
+            "detail": {"prompt": prompt if prompt is not None else ORDER[n % len(ORDER)]}}
+
+
 def test_an_early_rule_is_never_valid_and_none_is_chosen(probe):
-    sends = [{"rules": {"stop_hidden+500": {"met": True, "early": n == 3, "delay_ms": 100}}}
+    sends = [sent({"stop_hidden+500": {"met": True, "early": n == 3, "delay_ms": 100}}, n)
              for n in range(8)]
     summary = probe.summarise_fast(sends, 8)
     assert summary["stop_hidden+500"]["valid"] is False
@@ -176,22 +185,159 @@ def test_an_early_rule_is_never_valid_and_none_is_chosen(probe):
 
 
 def test_a_rule_met_on_fewer_sends_than_planned_is_not_valid(probe):
-    sends = [{"rules": {"stop_hidden+500": {"met": True, "early": False, "delay_ms": 100}}}
-             for _ in range(7)]
+    sends = [sent({"stop_hidden+500": {"met": True, "early": False, "delay_ms": 100}}, n)
+             for n in range(7)]
     assert probe.summarise_fast(sends, 8)["stop_hidden+500"]["valid"] is False
 
 
 def test_the_soonest_valid_rule_is_chosen(probe):
     good = {"met": True, "early": False}
-    sends = [{"rules": {"stop_hidden+500": good | {"delay_ms": 520},
-                        "stop_hidden+1000": good | {"delay_ms": 1020}}} for _ in range(8)]
+    sends = [sent({"stop_hidden+500": good | {"delay_ms": 520},
+                   "stop_hidden+1000": good | {"delay_ms": 1020}}, n) for n in range(8)]
     assert probe.choose_fast(probe.summarise_fast(sends, 8)) == {"signal": "stop_hidden",
                                                                  "confirm_ms": 500}
 
 
+# -- fast end: valid when present (real-page runs of 2026-11-28) ------------------------------
+# A rule whose signal does not show in some replies is still taken when it was never early,
+# fired only where the end could be judged, and, in each mode, was met on at least half of
+# that mode's sends, including the long prompt (5) and the search prompt (6) it sent.
+# Where the signal does not show, the provider keeps the stability window.
+
+MET_RULE = {"met": True, "early": False, "fired": True, "delay_ms": 300}
+ABSENT_RULE = {"met": False, "early": False, "fired": False, "delay_ms": None}
+
+
+def present_on(met: int, planned: int, **odd) -> list[dict]:
+    rows = [MET_RULE] * met + [ABSENT_RULE] * (planned - met)
+    for index, row in odd.items():
+        rows[int(index.lstrip("n"))] = row
+    return [sent({"done_control+500": r}, n) for n, r in enumerate(rows)]
+
+
+@pytest.mark.parametrize("met, planned, valid", [
+    (6, 6, True), (4, 6, True), (3, 6, True), (2, 6, False), (1, 6, False), (0, 6, False),
+    (6, 12, True), (5, 12, False), (4, 8, True), (3, 8, False),
+])
+def test_a_rule_is_valid_when_present_on_at_least_half_the_sends(probe, met, planned, valid):
+    summary = probe.summarise_fast(present_on(met, planned), planned)["done_control+500"]
+    assert summary["valid"] is valid
+    assert (probe.choose_fast({"done_control+500": summary}) is not None) is valid
+
+
+def test_a_partial_rule_with_one_early_send_is_not_valid(probe):
+    early = MET_RULE | {"early": True}
+    summary = probe.summarise_fast(present_on(4, 6, n2=early), 6)["done_control+500"]
+    assert summary["early"] == 1 and summary["valid"] is False
+
+
+def test_a_rule_that_fired_where_the_end_could_not_be_judged_is_not_valid(probe):
+    """It fired on a send without a truth (no marker in the read turn): nobody can say it was
+    not early there, so it is not taken even if met on every other send."""
+    unjudged = {"met": False, "early": False, "fired": True, "delay_ms": None}
+    summary = probe.summarise_fast(present_on(5, 6, n5=unjudged), 6)["done_control+500"]
+    assert summary["unjudged"] == 1 and summary["valid"] is False
+    assert probe.summarise_fast(present_on(5, 6), 6)["done_control+500"]["valid"] is True  # control
+
+
+def test_analysis_tells_a_rule_that_fired_without_a_truth(probe):
+    s = samples(probe, [(0, True, "a"), (100, False, "a b"), (700, False, "a b"),
+                        (900, False, "a b")])
+    rule = probe.analyse_fast(s, probe.Locators.model_validate(
+        json.loads(SYNTHETIC.read_text(encoding="utf-8"))["locators"]))["rules"]["stop_hidden+500"]
+    assert rule["fired"] is True and rule["met"] is False and rule["early"] is False
+
+
+def test_on_an_equal_delay_the_rule_met_more_often_wins(probe):
+    sends = present_on(4, 6)
+    for n, send in enumerate(sends):
+        send["rules"]["stop_hidden+500"] = MET_RULE if n < 5 else ABSENT_RULE
+    assert probe.choose_fast(probe.summarise_fast(sends, 6))["signal"] == "stop_hidden"
+
+
+def test_the_summary_says_valid_when_present(probe):
+    aria = [sent({"aria_busy+500": r}, n) for n, r in enumerate([MET_RULE] * 2 + [ABSENT_RULE] * 4)]
+    result = {"end_sends": [], "end_sends_planned": 6, "sends_used": 6, "sends_planned": 6,
+              "arms": {}, "questions": 2,
+              "fast_rules": probe.summarise_fast(present_on(4, 6), 6)
+              | {"aria_busy+500": probe.summarise_fast(aria, 6)["aria_busy+500"]}}
+    text = "\n".join(probe.speed_lines(result))
+    assert "fast end done_control+500 ms: valid when present (met 4/6, early 0, mean delay 300 ms) in auto" in text
+    assert "fast end aria_busy+500 ms: not valid (met 2/6, early 0, mean delay 300 ms" in text
+    assert "auto: met on fewer than half" in text
+
+
+# -- review of 99d55e7: per mode, prompts 5 and 6, the --only wording ---------------------------
+
+
+def test_a_rule_met_only_on_the_short_prompts_is_not_valid(probe):
+    """Real run A: the two sends not met were prompts 5 (long, in phases) and 6 (search and
+    citations), the very prompts added to catch early ends. 4/6 is not enough then."""
+    rows = {1: MET_RULE, 2: MET_RULE, 3: MET_RULE, 4: MET_RULE, 5: ABSENT_RULE, 6: ABSENT_RULE}
+    sends = [sent({"stop_hidden+500": r}, 0, prompt=p) for p, r in rows.items()]
+    s = probe.summarise_fast(sends, 6)["stop_hidden+500"]
+    assert s["valid"] is False and s["modes"] == []
+    text = probe.fast_verdict(s)
+    assert "auto: prompt 5 never met" in text and "auto: prompt 6 never met" in text
+    rows[5] = MET_RULE  # control: with 5 met, 6 is still missing
+    s = probe.summarise_fast([sent({"stop_hidden+500": r}, 0, prompt=p) for p, r in rows.items()], 6)
+    assert s["stop_hidden+500"]["valid"] is False
+    rows[6], rows[1] = MET_RULE, ABSENT_RULE  # control: 5 and 6 met, 5/6 in all
+    s = probe.summarise_fast([sent({"stop_hidden+500": r}, 0, prompt=p) for p, r in rows.items()], 6)
+    assert s["stop_hidden+500"]["valid"] is True
+
+
+def test_the_modes_written_are_those_where_the_rule_passed(probe):
+    """The review's case: auto met 4/6 with 5 and 6 met, deep (prompts 1 and 5) met 0/2. The
+    rule is taken for auto only, never for a mode where it was never met."""
+    auto = [sent({"stop_hidden+500": MET_RULE if p in (5, 6, 2, 3) else ABSENT_RULE}, 0, prompt=p)
+            for p in range(1, 7)]
+    deep = [sent({"stop_hidden+500": ABSENT_RULE}, 0, "deep", p) for p in (1, 5)]
+    s = probe.summarise_fast(auto + deep, 8)["stop_hidden+500"]
+    assert s["valid"] is True and s["modes"] == ["auto"]
+    assert "deep: met on fewer than half" in probe.fast_verdict(s)
+    deep[1]["rules"]["stop_hidden+500"] = MET_RULE  # control: deep's prompt 5 met, 1/2
+    s = probe.summarise_fast(auto + deep, 8)["stop_hidden+500"]
+    assert s["modes"] == ["auto", "deep"]
+    deep[0]["rules"]["stop_hidden+500"], deep[1]["rules"]["stop_hidden+500"] = MET_RULE, ABSENT_RULE
+    s = probe.summarise_fast(auto + deep, 8)["stop_hidden+500"]  # deep met only on prompt 1
+    assert s["modes"] == ["auto"] and "deep: prompt 5 never met" in probe.fast_verdict(s)
+
+
+def test_a_mode_that_sent_neither_the_long_nor_the_search_prompt_is_not_taken(probe):
+    auto = [sent({"stop_hidden+500": MET_RULE}, 0, prompt=p) for p in range(1, 7)]
+    deep = [sent({"stop_hidden+500": MET_RULE}, 0, "deep", p) for p in (1, 2)]
+    s = probe.summarise_fast(auto + deep, 8)["stop_hidden+500"]
+    assert s["modes"] == ["auto"] and "deep: neither prompt 5 nor 6 sent" in probe.fast_verdict(s)
+
+
+def test_an_early_send_in_one_mode_refuses_the_rule_in_every_mode(probe):
+    auto = [sent({"stop_hidden+500": MET_RULE}, 0, prompt=p) for p in range(1, 7)]
+    deep = [sent({"stop_hidden+500": MET_RULE | {"early": n == 0}}, 0, "deep", p)
+            for n, p in enumerate((1, 5))]
+    assert probe.summarise_fast(auto + deep, 8)["stop_hidden+500"]["valid"] is False
+
+
+def test_the_printed_reason_follows_the_planned_sends(probe):
+    """Fewer sends made than planned: the reason says so, and the half is of the planned."""
+    s = probe.summarise_fast(present_on(3, 6)[:4], 6)["done_control+500"]
+    text = probe.fast_verdict(s)
+    assert s["valid"] is False and "not every planned send was made" in text
+
+
+def test_an_only_run_never_prints_a_rule_as_valid(probe):
+    result = {"end_sends": [], "end_sends_planned": 2, "sends_used": 2, "sends_planned": 2,
+              "only": [5, 6], "arms": {},
+              "fast_rules": probe.summarise_fast(
+                  [sent({"stop_hidden+500": MET_RULE}, 0, prompt=p) for p in (5, 6)], 2)}
+    text = "\n".join(probe.speed_lines(result))
+    assert "fast end stop_hidden+500 ms: met 2/2, early 0, mean delay 300 ms (--only: not judged)" in text
+    assert "valid" not in text.split("fast end chosen")[0]
+
+
 def test_on_a_tie_the_signal_measure_chose_wins(probe):
     good = {"met": True, "early": False, "delay_ms": 520}
-    sends = [{"rules": {"aria_busy+500": good, "stop_hidden+500": good}} for _ in range(8)]
+    sends = [sent({"aria_busy+500": good, "stop_hidden+500": good}, n) for n in range(8)]
     summary = probe.summarise_fast(sends, 8)
     assert probe.choose_fast(summary)["signal"] == "aria_busy"  # control: by name alone
     assert probe.choose_fast(summary, "stop_hidden")["signal"] == "stop_hidden"
