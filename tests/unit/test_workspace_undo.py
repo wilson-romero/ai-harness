@@ -328,7 +328,7 @@ def test_a_folder_that_check_root_now_refuses_is_not_undone(conn, data_dir, fold
         raise WorkspaceRefused("home", "the home folder is not a work folder")
 
     terminal = ScriptedTerminal([], [CODE])
-    asker = Asker(terminal=terminal, show=lambda h, c: "\n".join(h + c), say=lambda _: None,
+    asker = Asker(terminal=terminal, show=lambda h, c, d: "\n".join(h + c + d), say=lambda _: None,
                   ttl_s=900)
     outcome = undo_flow.run_undo(conn, key=args_key(data_dir), data_dir=data_dir,
                                  session_id=session, folder=Folder(root), recheck=refuse,

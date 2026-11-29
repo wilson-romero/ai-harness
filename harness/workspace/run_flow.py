@@ -35,7 +35,7 @@ from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root, check_root_unchanged
 from harness.workspace.render import visible
 from harness.workspace.server import Folder, folder_hmac
-from harness.workspace.write_flow import ALREADY_REJECTED, Asker, RunGuard, ask
+from harness.workspace.write_flow import ALREADY_REJECTED, Asker, Notice, RunGuard, ask
 
 RUN_BUTTON_QUESTION = ("Approve runs this one command now, exactly as shown; Reject runs "
                        "nothing.")
@@ -308,7 +308,7 @@ def _how(command: run.Command) -> str:
 
 def header_lines(command: run.Command, request: RunRequest, *, folder: str,
                  approval_hash: str, expires: str, written: bool,
-                 files: list[int] | None = None) -> list[str]:
+                 files: list[int] | None = None) -> Notice:
     """The harness's notice of a run: no path and no word of the command, so its height does
     not grow with them (review of #63, finding 11: a long path wrapped the header until the
     rows had no room and Approve never armed). The program's and the folder's full paths are
@@ -346,8 +346,9 @@ def header_lines(command: run.Command, request: RunRequest, *, folder: str,
                      "runs: their content is not part of this approval" if many else
                      f"  files:    word {listed} names a file of the folder, read when the "
                      "command runs: its content is not part of this approval")
-    lines += [f"  hash:     {approval_hash}", f"  expires:  {expires} (UTC)"]
-    return lines
+    # loop-prompt-economy D5 (#62): the box's shared layout, the technical fields below.
+    details = [f"  hash:     {approval_hash}", f"  expires:  {expires} (UTC)"]
+    return Notice(lines, details, details)
 
 
 def content_rows(command: run.Command, *, where: str) -> list[str]:

@@ -59,8 +59,8 @@ def context(conn, data_dir, folder, answers, *, sending=True, plan_mode=False, b
     terminal = ScriptedTerminal([], list(answers), interactive=interactive)
     shown: list[str] = []
 
-    def show(header, content):
-        shown.append("\n".join([*header, *content]))
+    def show(header, content, details=()):
+        shown.append("\n".join([*header, *content, *details]))
         return shown[-1]
 
     asker = Asker(terminal=terminal, show=show, say=lambda _: None, ttl_s=60)

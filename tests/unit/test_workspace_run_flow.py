@@ -63,8 +63,8 @@ def asker(answers, *, interactive=True, clock=None, after_show=None):
     terminal = ScriptedTerminal([], list(answers), interactive=interactive)
     shown: list[str] = []
 
-    def show(header, content):
-        text = "\n".join([*header, *content])
+    def show(header, content, details=()):
+        text = "\n".join([*header, *content, *details])
         shown.append(text)
         if after_show is not None:
             after_show()

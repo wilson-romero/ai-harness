@@ -222,15 +222,15 @@ async def test_a_fractional_scroll_short_of_the_end_is_not_the_end(tmp_path):
 
 async def test_a_window_too_small_for_the_proposal_says_so(tmp_path):
     """Independent review (2026-11-27): at 80x24 the header, the question and the buttons
-    left the proposal no rows. Since code-run's review of #63 (finding 11) the header takes at
-    most half the box and scrolls, so 80x24 keeps rows; a smaller window still leaves none:
-    Approve stays disabled and the box says why."""
+    left the proposal no rows. Since the review of #62 (finding 4) the proposal keeps rows
+    there (`test_loop_prompt_economy_box`); at 40x14 even its minimum does not fit above the
+    buttons. Approve stays disabled and the box says why."""
     tui, effect = _skill_tui(tmp_path)
-    async with tui.app.run_test(size=(80, 14)) as pilot:
+    async with tui.app.run_test(size=(40, 14)) as pilot:
         await _approval(tui, pilot)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.3)
-        assert _box(tui).query_one(ProposalArea).size.height == 0
+        assert not _box(tui)._area_on_screen(_box(tui).query_one(ProposalArea))
         assert _button(tui, "approve").disabled
         assert NO_ROOM in _text(tui, "approval-more")
         await pilot.press("ctrl+c")

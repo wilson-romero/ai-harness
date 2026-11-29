@@ -42,8 +42,11 @@ from harness.workspace.write import (
 
 WRITE_BUTTON_QUESTION = ("Approve writes this one file now, exactly as the diff shows; Reject "
                          "writes nothing.")
-WARNING = ("this file is written with your account, with no sandbox; another tool may run it "
-           "later (make, npm, pytest, a virtual environment's Python)")
+# loop-prompt-economy D5: one short line, above the diff, never folded.
+# One line, above the diff and right under the file (review of #62, findings 4 and 5): the
+# meaning of the warning before loop-prompt-economy, a virtual environment's Python included.
+WARNING = ("written with your account, with no sandbox; make, npm, pytest or a virtual "
+           "environment's Python may run it later")
 
 
 @dataclass(frozen=True)
@@ -109,12 +112,14 @@ class Asker:
     """How a box is shown and decided, the same for the CLI and the conversation."""
 
     terminal: Terminal
-    show: Callable[[list[str], list[str]], str]  # (header, content rows) -> the text decided
+    # (header, content rows, details) -> the text decided; the details go below the content
+    show: Callable[[list[str], list[str], list[str]], str]
     say: Callable[[str], None]
     ttl_s: int
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     confirm_rejection: bool = False
     interrupted: Callable[[], bool] = lambda: False  # Ctrl+C while the box was open
+    explain: bool = False  # loop-prompt-economy D6: every technical field on its own line
 
 
 def prepare(root: Root, tool: str, arguments: Mapping[str, Any], reads: Reads) -> Change:
@@ -124,9 +129,54 @@ def prepare(root: Root, tool: str, arguments: Mapping[str, Any], reads: Reads) -
                         list(arguments["new_lines"]), reads)
 
 
+SHOWN_NOTE = ("the diff above is exactly what is written; an old line's invisible characters "
+              "show as <U+XXXX>")
+
+
+@dataclass(frozen=True)
+class Notice:
+    """The harness's lines of a file change's box (loop-prompt-economy D5): `head` above the
+    diff (the file, the kind of change, its size, the warning), `details` below it (the
+    folder, the format, the source, the hash, the expiry). Never a line of the file: those
+    are the box's content rows, and the approval hash binds them, not this layout."""
+
+    head: list[str]
+    details: list[str]
+    explained: list[str]  # the same fields, one per line (the output style `explain`, D6)
+
+    @property
+    def lines(self) -> list[str]:
+        return [*self.head, *self.details]
+
+    def below(self, explain: bool) -> list[str]:
+        return self.explained if explain else self.details
+
+
+def details_lines(*, where: str, folder: str, format_line: str, source: str, shown: str,
+                  approval_hash: str, expires: str) -> tuple[list[str], list[str]]:
+    """The technical fields below the diff, compact and one per line: the hash last but one
+    either way, next to the question that asks for its first characters in the plain mode."""
+    place = f"{terminal_safe(where)} (keyed hash {folder[:16]})"
+    compact = [
+        f"  details:  folder {place}; {format_line}",
+        f"  source:   {source}; {shown}",
+        f"  hash:     {approval_hash}",
+        f"  expires:  {expires} (UTC)",
+    ]
+    explained = [
+        f"  folder:   {place}",
+        f"  format:   {format_line}",
+        f"  source:   {source}",
+        f"  shown:    {shown}",
+        f"  hash:     {approval_hash}",
+        f"  expires:  {expires} (UTC)",
+    ]
+    return compact, explained
+
+
 def header_lines(change: Change, *, where: str, folder: str, source: str, approval_hash: str,
-                 expires: str) -> list[str]:
-    """The harness's notice: never a line of the file (those are the box's content rows)."""
+                 expires: str) -> Notice:
+    """The harness's notice of a write or an edit (see `Notice`)."""
     old = len(change.old_raw) if change.old_raw is not None else 0
     what = ("a new file (it does not exist)" if change.kind == "create"
             else "an edit of a file read in this session")
@@ -136,30 +186,29 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
               or change.old_raw.endswith(b"\n"))
     final = ("yes" if change.final_newline else "no") if change.kind == "create" else (
         f"{'yes' if before else 'no'} -> {'yes' if change.final_newline else 'no'}")
-    return [
+    head = [
         f"{'Write' if change.kind == 'create' else 'Edit'} approval requested",
         f"  file:     {terminal_safe(change.relative)}: {what}",
-        f"  folder:   {terminal_safe(where)} (keyed hash {folder[:16]})",
-        f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
-        f"  format:   newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
-        f"newline {final}, mode {mode}",
-        f"  source:   {source}",
         f"  warning:  {WARNING}",
-        "  shown:    the diff below is exactly what is written; an old line's invisible "
-        "characters show as <U+XXXX>",
-        f"  hash:     {approval_hash}",
-        f"  expires:  {expires} (UTC)",
+        f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
     ]
+    format_line = (f"newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
+                   f"newline {final}, mode {mode}")
+    return Notice(head, *details_lines(where=where, folder=folder, format_line=format_line,
+                                       source=source, shown=SHOWN_NOTE,
+                                       approval_hash=approval_hash, expires=expires))
 
 
-def ask(asker: Asker, header: list[str], rows: list[str], approval_hash: str,
+def ask(asker: Asker, notice: Notice, rows: list[str], approval_hash: str,
         asked: datetime, *, button_question: str = WRITE_BUTTON_QUESTION
         ) -> tuple[str, str | None]:
     """Show one box and decide it: (`granted`, `rejected`, `expired` or `undecided`, and the
     means of a decision). Only a grant answered before `asked + ttl_s`, on an interactive
     terminal and with no Ctrl+C while the box was open, is `granted`. The writes and `/undo`
     (workspace-undo D2) decide through here, so there is one guard to keep."""
-    shown = asker.show(header, rows)
+    # The content rows and the warning are the same in every style; only where the technical
+    # fields sit below the diff changes (loop-prompt-economy D5, D6).
+    shown = asker.show(notice.head, rows, notice.below(asker.explain))
     if asker.terminal.is_interactive():
         verdict = decide(asker.terminal, shown, approval_hash,
                          confirm_rejection=asker.confirm_rejection,
@@ -332,7 +381,7 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
 
     asker = Asker(terminal=terminal, show=view.approval, say=view.say, ttl_s=setting.ttl_s,
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
-                  interrupted=interrupted)
+                  interrupted=interrupted, explain=setting.explain)
     results: list[StepResult] = []
     stopped: WriteOutcome | None = None
     stopped_at: int | None = None

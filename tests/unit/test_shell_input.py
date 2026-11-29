@@ -17,7 +17,8 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/plan {}",  # code-mode slice 2: with no MCP list, refused before sending
              "/agent {}",  # code-mode A3: without HARNESS_LOOP_PROVIDERS, refused the same
              "/workspace {}", "/workspace send {}",  # workspace-tools B2
-             "/run {}", "/run --cwd {} x", "/run --timeout {} x"]  # code-run: refused
+             "/run {}", "/run --cwd {} x", "/run --timeout {} x",  # code-run: refused
+             "/detail {}", "/output {}"]  # loop-prompt-economy D3, D6
 
 
 def test_every_command_that_takes_arguments_is_covered():

@@ -43,7 +43,7 @@ def test_an_edit_that_adds_the_final_newline_shows_it(root):
     assert (change.added, change.removed) == (1, 1)
     from harness.workspace.write_flow import header_lines
     header = "\n".join(header_lines(change, where="w", folder="f" * 64, source="s",
-                                     approval_hash="h" * 64, expires="e"))
+                                     approval_hash="h" * 64, expires="e").lines)
     assert "final newline no -> yes" in header
 
 
@@ -101,7 +101,7 @@ def test_an_unexpected_error_in_a_change_closes_its_rows(conn, data_dir, root, m
         raise RuntimeError("synthetic failure")
 
     monkeypatch.setattr(write_flow, "prepare", boom)
-    asker = write_flow.Asker(terminal=ScriptedTerminal([]), show=lambda h, r: "", say=print,
+    asker = write_flow.Asker(terminal=ScriptedTerminal([]), show=lambda h, r, d: "", say=print,
                              ttl_s=900)
     outcome = write_flow.run_change(
         "write", {"path": "docs/x.md", "lines": ["x"]}, WriteCall("write", b"{}", "docs/x.md"),

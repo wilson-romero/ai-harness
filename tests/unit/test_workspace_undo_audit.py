@@ -128,9 +128,9 @@ def test_015_applies_on_a_database_that_already_has_014(tmp_path):
     data.mkdir()
     conn = connect(data)
     try:
-        earlier = migrate(conn, _migrations_without(tmp_path, "earlier", 15))
+        earlier = migrate(conn, _migrations_without(tmp_path, "earlier", 15, 17))
         assert 15 not in earlier and 14 in earlier
-        assert migrate(conn) == [15]
+        assert migrate(conn) == [15, 17]
         assert "workspace_undos" in {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master")}
     finally:

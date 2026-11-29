@@ -100,7 +100,8 @@ def test_every_command_of_d10_and_nothing_else():
                              "agent",  # code-mode A3
                              "workspace",  # workspace-tools B2
                              "undo",  # workspace-undo
-                             "run"}  # code-run
+                             "run",  # code-run
+                             "detail", "output"}  # loop-prompt-economy
 
 
 @pytest.mark.parametrize("line, message", [

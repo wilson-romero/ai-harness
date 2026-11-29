@@ -235,8 +235,8 @@ def _ask(answers):
     terminal = ScriptedTerminal([], list(answers))
     shown: list[str] = []
 
-    def show(header, content):
-        shown.append("\n".join([*header, *content]))
+    def show(header, content, details=()):
+        shown.append("\n".join([*header, *content, *details]))
         return shown[-1]
 
     return Asker(terminal=terminal, show=show, say=lambda _: None, ttl_s=60), shown

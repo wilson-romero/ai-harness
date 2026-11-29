@@ -27,6 +27,10 @@ MODES: tuple[str, ...] = tuple(mode.value for mode in ResponseMode)
 WORKSPACE = "workspace"  # /workspace: a folder on the disk, or off, or send on|off
 WORKSPACE_WORDS: tuple[str, ...] = ("off", "send")
 SEND_WORDS: tuple[str, ...] = ("on", "off")
+OUTPUT = "output"  # /output: an output style (loop-prompt-economy D6): one of OUTPUT_STYLES
+# The same words as `harness.shell.output.STYLES` (a test keeps them equal); this table stays
+# pure data with no import of the flows.
+OUTPUT_STYLES: tuple[str, ...] = ("concise", "normal", "explain")
 
 
 @dataclass(frozen=True)
@@ -117,6 +121,13 @@ TABLE: tuple[CommandSpec, ...] = (
                          Option("--timeout", TEXT, "seconds before its process tree is ended "
                                 "(1 to 600, 120 by default)")),
                 full_name_only=True),
+    # loop-prompt-economy D3: a text shown folded (what a loop turn sent, a plan's reply),
+    # shown again whole; nothing is sent.
+    CommandSpec("detail", 0, 1, "/detail [N]",
+                "show whole the folded text N (the newest without N); nothing is sent"),
+    # loop-prompt-economy D6: how much of its own work the conversation shows; display only.
+    CommandSpec("output", 0, 1, f"/output [{'|'.join(OUTPUT_STYLES)}]",
+                "what this session shows of its work (nothing is sent)", positional=(OUTPUT,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
     CommandSpec("exit", 0, 0, "/exit", "leave (end of input leaves too)"),

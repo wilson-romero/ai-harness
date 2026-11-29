@@ -184,6 +184,9 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · El contenido de un fichero nunca aprueba
 - `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un fichero no aprueba ni teclea comandos
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Lo que read rechaza se salta y se cuenta
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · Un turno de resultados lleva solo lo nuevo
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · Las reglas vuelven enteras cuando la conversación no está garantizada
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · Una línea del harness no lleva texto de fuera
 **Tests:**
 - `tests/unit/test_shell_agent.py::test_a_hostile_result_stays_inside_its_block`
 - `tests/unit/test_shell_agent.py::test_a_plan_inside_a_result_is_never_the_model_s`
@@ -218,9 +221,16 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_search.py::test_a_hostile_line_is_made_visible`
 - `tests/unit/test_workspace_search.py::test_the_harness_lines_name_counts_never_file_text`
 - `tests/unit/test_workspace_search_shell.py::test_grep_in_a_plan_runs_by_rule_and_is_shown_as_foreign_text`
+- `tests/unit/test_loop_prompt_economy.py::test_a_delta_turn_is_the_results_and_the_short_contract_with_the_new_nonce`
+- `tests/unit/test_loop_prompt_economy.py::test_each_doubt_sends_the_rules_whole`
+- `tests/unit/test_loop_prompt_economy.py::test_a_delta_turn_still_refuses_the_nonce_of_an_earlier_turn`
+- `tests/unit/test_loop_prompt_economy.py::test_a_correction_resends_the_rules_and_the_next_turn_anchors_on_it`
+- `tests/unit/test_loop_prompt_economy.py::test_a_model_argument_never_reaches_a_harness_line`
+- `tests/unit/test_loop_prompt_economy_agent.py::test_the_outcome_of_a_change_goes_back_in_a_delta_with_the_new_nonce`
+- `tests/unit/test_loop_prompt_economy_agent.py::test_no_line_or_diff_of_a_change_reaches_a_harness_line`
 - `tests/unit/test_agent_default.py::test_a_file_cannot_forge_an_approval_or_a_command`
 - `tests/unit/test_agent_default.py::test_a_reply_that_names_commands_runs_none_of_them`
-**Control negativo:** El agente por defecto (`agent-by-default`, 2026-11-29) añade sus requisitos y tests sin cambiar el estado: un fichero leído por un mensaje normal puede convencer al modelo de proponer un cambio, y ese cambio pide su caja como cualquier otro. La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.12 (archivado); `skill-engine` 3.1; `copilot-web-provider` 4.4 (sin la limpieza, el test de respuesta hostil falla); `hardening` 5.4 y 5.9; mutación SEC-03 de la tabla. (`architecture-skills-llm` 5.2 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.6 y 4.7 (el modo `inject` del servidor sintético y las líneas falsas del harness; ver los controles de `tasks.md`).
+**Control negativo:** El agente por defecto (`agent-by-default`, 2026-11-29) añade sus requisitos y tests sin cambiar el estado: un fichero leído por un mensaje normal puede convencer al modelo de proponer un cambio, y ese cambio pide su caja como cualquier otro. Los turnos con solo lo nuevo de `/agent` (`loop-prompt-economy`) añaden sus requisitos y tests sin cambiar el estado; su control negativo son los mutantes de `openspec/changes/loop-prompt-economy/tasks.md` grupo 6. La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.12 (archivado); `skill-engine` 3.1; `copilot-web-provider` 4.4 (sin la limpieza, el test de respuesta hostil falla); `hardening` 5.4 y 5.9; mutación SEC-03 de la tabla. (`architecture-skills-llm` 5.2 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.6 y 4.7 (el modo `inject` del servidor sintético y las líneas falsas del harness; ver los controles de `tasks.md`).
 **Windows:** código puro; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d`. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
 **Límites:** prueba que el harness no obedece, con el Mock y con el chat sintético; no prueba lo que un modelo real hace con el texto (los delimitadores son una mitigación). La anchura de una fila se calcula como la mide Rich; cómo dibuja cada emulador de terminal los emoji y los caracteres de anchura ambigua no se ha observado. El cuerpo del contexto de memoria puede imitar una línea de cabecera de nota (deuda conocida 14). EA: BLOCKED.
 
@@ -673,6 +683,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Un solo nivel y sin rehacer
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Solo la persona lo pide
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Auditoría de un deshacer sin contenido
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · La caja muestra el cambio primero sin aflojar sus garantías
 **Tests:**
 - `tests/security/test_workspace_write_confinement.py::test_a_write_outside_the_rules_is_refused_and_nothing_changes`
 - `tests/security/test_workspace_write_confinement.py::test_a_folder_link_on_the_path_is_refused`
@@ -752,6 +763,10 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_undo.py::test_a_path_the_write_rules_refuse_is_not_undone`
 - `tests/unit/test_workspace_undo.py::test_a_created_file_is_never_deleted`
 - `tests/unit/test_workspace_undo.py::test_a_second_undo_has_nothing_to_undo`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_box_shows_the_file_its_change_and_the_warning_first_then_the_diff_then_details`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_hash_domain_is_unchanged_and_binds_the_diff_not_the_layout`
+- `tests/unit/test_loop_prompt_economy_box.py::test_in_every_style_the_box_keeps_its_warning_its_exact_diff_and_escapes`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_full_screen_box_puts_the_details_below_and_approve_still_waits_for_the_end`
 - `tests/unit/test_workspace_undo_shell.py::test_a_plan_naming_undo_is_refused_in_plan_and_in_agent`
 - `tests/unit/test_workspace_undo_shell.py::test_agent_cannot_undo`
 - `tests/unit/test_workspace_undo_shell.py::test_undo_is_typed_in_full_only`
