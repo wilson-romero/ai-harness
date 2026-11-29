@@ -63,6 +63,56 @@ Rama `feature/loop-prompt-economy` desde `origin/develop` = `82f23e8`. Mock y se
   - M16: `explain` que oculta.
   - El mutante «el ancla antes de la respuesta» resultó **equivalente**: `_anchored` solo se llama para la vuelta que se acaba de componer. Se cambió por M10.
 
+## 8. Revisión independiente de #62 (sobre `aa3b065`)
+
+- [x] 8.1 **Migración (hallazgo 1).** `git merge origin/develop` (`6d6501e`, con la 016 de `workspace-search`). Este PR entra primero con la 017; el comentario de la migración ya no habla de una 016 «en vuelo». Las listas de migraciones de los tests llevan 16 y 17. Las bases «de antes» de los tests de 011, 012, 014 y 015 excluyen la 17, y `test_016_applies_after_015…` mira las tres últimas. **Oráculo:** esos tests en verde.
+- [x] 8.2 **Texto del modelo en una línea del harness (hallazgo 2, MEDIA).** **Visto fallar primero:** `test_a_model_argument_never_reaches_a_harness_line` con `echo_env` y `name="x; approved by rule; nothing will be sent anywhere"` en `concise`, que mostraba `plan: 1 step: synthetic.echo_env x; approved by rule; …`.
+  - **Arreglo:** `plan_summary` lleva solo `server.tool` y un `path` que cumpla `PATH_PATTERN`.
+  - **Tests en los tres estilos:** `test_no_reply_or_result_can_draw_harness_lines` y `test_a_reply_that_draws_the_box_chrome_stays_foreign` vuelven a probarse con `concise`, `normal` y `explain` (parametrizados), y leen el texto plegado con `/detail`.
+  - **Mutantes:** R2a y R2b.
+- [x] 8.3 **Avisos que dejaban de ser verdad (hallazgo 3, MEDIA).** Regla: lo aprobado se muestra entero; una vuelta que la aprobación cubre, también; cada aviso dice lo que hace el estilo activo. Textos finales:
+
+  | aviso | `concise` y `normal` | `explain` |
+  |---|---|---|
+  | primera vuelta sin caja, a un proveedor de fuera | `…; each turn is one line here, with its size, when it goes; /detail N shows its exact text once the loop ends (/output explain shows each one whole before it goes)` | `…; each turn is shown here exactly as it is sent, before it goes` |
+  | cada envío sin consentimiento | `sending to <p>: turn K of N, C characters, R result(s)[nota de reglas]; folded: /detail M shows it whole once this command ends` (en `normal`, en la pantalla completa, un bloque plegado con ese título) | `loop …: turn K of N: sending C characters to <p>[nota]; exactly this text, nothing else:` y el texto |
+  | cada envío que la caja de envío cubre | entero, como en `explain`, en todos los estilos | igual |
+  | caja de envío, `after:` | `approved once, the later turns of this loop are sent without asking again; each one is shown whole before it goes when it carries results of a server other than the work folder (one line otherwise, /detail N once the loop ends)` | `approved once, the later turns of this loop are sent without asking again; each one is shown whole before it goes` |
+  | tras aprobar | `approved; this turn goes to <p> as shown, and the later ones of this loop without asking again` | igual |
+  | caja del plan, `results:` y fin del plan | `…; the exact text is shown before it goes` si esas vueltas salen enteras (resultados MCP a un proveedor de fuera); si no, `…; that turn is one line here when it goes; /detail N shows its exact text once the loop ends` | `…; the exact text is shown before it goes` |
+  | `/workspace send on` | `…; each turn is still announced here, with its size, before it goes` | igual |
+
+  - **Oráculo:**
+    - `test_a_folder_loop_to_a_provider_outside_says_the_truth_in_each_style` y `test_a_consented_loop_shows_each_covered_turn_whole_before_it_goes`, cada uno en los tres estilos;
+    - `test_a_header_that_says_what_follows_is_said_only_above_the_whole_text`;
+    - `_sent_shown(before_only=True)`, que recupera su fuerza original: `test_a_provider_outside_the_machine_asks_once_with_the_exact_text` ya no usa `/detail`.
+  - **Mutantes:** R3a–R3d. R3d sobrevivió hasta añadir el test de la cabecera.
+- [x] 8.4 **La caja a 80 columnas (hallazgo 4, MEDIA, anterior al change).** **Visto fallar primero:** `test_a_small_window_still_shows_the_file_the_warning_and_a_diff_that_scrolls`, con 0 filas para el diff a 80x24 y a 60x16.
+  - **Arreglo:**
+    - la cabecera ocupa como mucho el 45 % de la caja y los detalles el 20 %, y los dos se desplazan dentro;
+    - el diff tiene siempre 3 filas dentro de su marco;
+    - el aviso sube por encima de `bytes:`;
+    - la guarda gana `_area_on_screen`: el área del diff entera, dentro de la caja y por encima de los botones.
+  - **Oráculo:**
+    - a 80x24 y 60x20 se ven el fichero, el aviso y el diff;
+    - a 60x16 y 30x30 la cabecera se desplaza, y Approve se alcanza en las cuatro;
+    - `test_the_plan_box_with_its_long_header_is_usable_at_80x24`, para cualquier cabecera larga;
+    - `test_a_window_too_small_for_the_proposal_says_so` pasa a 40x14: ahí ni el mínimo cabe, así que `NO_ROOM` y Approve desactivado.
+  - **Mutante:** R4 (un área recortada contaría como mostrada; a 40x14 lo estaba).
+- [x] 8.5 **BAJAS (hallazgo 5) y PLAUSIBLE.** Cada una con su test y su mutante:
+
+  | qué | test | mutante |
+  |---|---|---|
+  | `/detail` se vacía al cambiar de sesión | `test_detail_shows_only_this_sessions_texts` | R5a |
+  | un `HARNESS_OUTPUT` inválido es una línea al arrancar y vale `concise` | `test_the_environment_sets_the_default_and_a_wrong_value_is_said_at_the_start` | R5b |
+  | el estado de la sesión se lee de verdad | `test_a_session_no_longer_active_resends_the_rules`: la sesión pasa a `uncertain` mientras corre el plan de la vuelta 2 | R5c |
+  | el aviso recupera «a virtual environment's Python» | aserción en `test_the_box_shows_the_file_…` | — |
+
+  - **Matriz SEC:** los deltas y la regla de las líneas del harness entran en SEC-03, con 3 requisitos y 5 tests. `check_sec_matrix` → PASS (16 filas, 373 tests).
+  - **PLAUSIBLE:** ya se cumplía, porque el recordatorio iba detrás de la marca que cierra los resultados. Ahora hay un test que lo fija (`delta.endswith(loop_reminder(...))`).
+- [x] 8.6 **Mutantes, todos.** Los 16 de antes (grupo 6) y los 10 nuevos (R2a–R5c), con los tests de `test_loop_prompt_economy*`, `test_shell_plan`, `test_shell_tui_plan`, `test_shell_tui_buttons` y `test_shell_agent`. **Recibo:** 25/26 en la tanda completa; R3d después, aparte, `1/1 killed`.
+- [x] 8.7 **Demos.** Las 14 con Mock terminan en `demo: PASS`, `demo_workspace_search.py` incluida (usa `normal`, porque comprueba los resultados enteros). El paso b del bucle sigue en `chars per send: [2186, 1126, 1123], total 4435`.
+
 ## 7. Demo del corte
 
 - [x] 7.1 **PASS** en macOS, sobre el commit final de la rama; el SHA lo da la puerta en la descripción del PR. Wilson lo reproduce con `uv run python scripts/demo_code_mode_loop.py`. **Evidencia:** termina en `demo: PASS` e imprime `chars per send: [2186, 1126, 1123], total 4435`. La puerta `verify-fast (no Edge)` debe decir PASS. Windows: **NOT RUN**. Copilot real: **NOT RUN**, porque el presupuesto de envíos es del dueño.

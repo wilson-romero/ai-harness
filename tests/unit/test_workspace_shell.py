@@ -314,7 +314,7 @@ def test_send_on_turns_it_back_on_without_a_box(conn, data_dir, folder):
         f"/workspace {folder.root}", "/workspace send off", "/workspace send on",
         f"/agent {QUESTION}"], environ=ON)
     assert "workspace: send: on for mock; /agent sends what reads of this folder return " \
-           "without asking; each turn is still shown before it goes" in terminal.text
+           "without asking; each turn is still announced here, with its size, before it goes" in terminal.text
     assert terminal.questions == []  # no box of any kind
     assert len(provider.prompts) == 2 and "def greet" in provider.prompts[1]
     assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = 'workspace.send' "

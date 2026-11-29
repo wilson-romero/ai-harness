@@ -1542,13 +1542,28 @@ class ApprovalScreen(ModalScreen[None]):
         area = self.query_one(ProposalArea)
         getattr(area, f"scroll_{how}")(animate=False)
 
+    def _area_on_screen(self, area: Any) -> bool:
+        """Whether the whole proposal area, frame included, lies inside the box and above its
+        buttons: what scrolls inside it is then what the person sees."""
+        box = self.query_one("#approval-box").content_region
+        bottom = box.bottom
+        for name in ("#approval-buttons", "#approval-confirm"):
+            bar = self.query_one(name)
+            if bar.display and bar.region.height:
+                bottom = min(bottom, bar.region.y)
+        region = area.region
+        return region.y >= box.y and region.bottom <= bottom
+
     def _watch_scroll(self) -> None:
         """Mark the end as shown once it is on the screen (by keys, the wheel or the bar),
         say how much is left, and enable Approve once armed and shown."""
         area = self.query_one(ProposalArea)
         approve = self.query_one("#approve", Button)
-        if not area.size.height:
+        if not area.size.height or not self._area_on_screen(area):
             # Not laid out yet, or no rows left for it (a small window): nothing is shown.
+            # The proposal keeps a minimum height (review of #62, finding 4); in a window
+            # too small even for that, part of it would fall under the buttons or outside the
+            # box, and an end "reached" there was never on the screen.
             if area.is_mounted and self.armed:
                 self.query_one("#approval-more", Static).update(plain(NO_ROOM, "bold"))
             approve.disabled = True
@@ -1768,9 +1783,13 @@ class HarnessApp(App[int]):
                     padding: 0 $box-x;
                     border-title-color: $approval-frame; border-title-style: bold;
                     background: $box-fill; }
-    #approval-header { height: auto; }
-    #approval-content { height: 1fr; border: round $foreign-frame; }
-    #approval-details { height: auto; }
+    /* Review of #62, finding 4: whatever the header's length, the proposal keeps rows. The
+       header and the details take at most a share of the box and scroll inside it (their top
+       rows, the file and the warning, stay on the screen); the proposal always has 3 rows
+       inside its frame, so its end can be reached and Approve enabled. */
+    #approval-header { height: auto; max-height: 45%; overflow-y: auto; }
+    #approval-content { height: 1fr; min-height: 5; border: round $foreign-frame; }
+    #approval-details { height: auto; max-height: 20%; overflow-y: auto; }
     #approval-more { height: auto; }
     #approval-question { height: auto; margin: 0 0 $row 0; }
     #approval-message { height: auto; }

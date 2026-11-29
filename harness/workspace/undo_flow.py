@@ -190,9 +190,9 @@ def header_lines(change: Change, *, where: str, folder: str, target: str, approv
         "Undo approval requested",
         f"  file:     {terminal_safe(change.relative)}: back to what it was before the write "
         f"{target[:8]}",
+        f"  warning:  {WARNING}",
         f"  bytes:    {len(old)} -> {len(change.new_raw)}; lines +{change.added} "
         f"-{change.removed}",
-        f"  warning:  {WARNING}",
     ]
     format_line = (f"newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
                    f"newline {'yes' if before else 'no'} -> {after}, mode {change.mode:o} kept")

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from harness.core.errors import UsageError
 from harness.mcp.plan_flow import INSTRUCTIONS, PLAN, RESULT, SENT
 
 CONCISE, NORMAL, EXPLAIN = "concise", "normal", "explain"
@@ -44,15 +43,21 @@ SAID = {
 }
 
 
-def default_style(environ: Mapping[str, str]) -> str:
-    """`HARNESS_OUTPUT` (concise, normal or explain; concise when unset or blank). Anything
-    else is refused: nothing is shown otherwise than the person asked."""
+def env_problem(environ: Mapping[str, str]) -> str | None:
+    """Why `HARNESS_OUTPUT` is not used, in one line for the start of `chat`, or None (review
+    of #62, finding 5: said once at the start, never as a failure later)."""
     raw = (environ.get(OUTPUT_ENV) or "").strip()
-    if not raw:
-        return DEFAULT_STYLE
-    if raw not in STYLES:
-        raise UsageError(f"{OUTPUT_ENV} must be one of {', '.join(STYLES)}")
-    return raw
+    if raw and raw not in STYLES:
+        return (f"warning: {OUTPUT_ENV} must be one of {', '.join(STYLES)}; it is not used, "
+                f"and the default is {DEFAULT_STYLE}")
+    return None
+
+
+def default_style(environ: Mapping[str, str]) -> str:
+    """`HARNESS_OUTPUT` (concise, normal or explain), else concise: unset, blank, or any other
+    value, which `env_problem` reports at the start."""
+    raw = (environ.get(OUTPUT_ENV) or "").strip()
+    return raw if raw in STYLES else DEFAULT_STYLE
 
 
 def shown(style: str, kind: str) -> str:

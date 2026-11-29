@@ -62,10 +62,11 @@ def test_the_box_shows_the_file_its_change_and_the_warning_first_then_the_diff_t
                    [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}"], approvals=[CODE])
     above, diff, below = _box_of(text.split("\n"))
     assert [line.split(":")[0].strip() for line in above] == [
-        "Edit approval requested", "file", "bytes", "warning"]
+        "Edit approval requested", "file", "warning", "bytes"]
     assert above[1] == "  file:     src/app.py: an edit of a file read in this session"
-    assert re.fullmatch(r"  bytes:    \d+ -> \d+; lines \+1 -1", above[2])
-    assert above[3] == f"  warning:  {WARNING}" and "no sandbox" in above[3]
+    assert above[2] == f"  warning:  {WARNING}" and "no sandbox" in above[2]
+    assert "virtual environment's Python" in WARNING  # finding 5: the meaning kept
+    assert re.fullmatch(r"  bytes:    \d+ -> \d+; lines \+1 -1", above[3])
     assert diff[0].startswith("| ") and '| -    return f"hello, {name}"' in diff
     assert [line.split(":")[0].strip() for line in below] == ["details", "source", "hash",
                                                               "expires"]
@@ -160,6 +161,49 @@ async def test_the_full_screen_box_puts_the_details_below_and_approve_still_wait
     assert target.read_text(encoding="utf-8") == "\n".join(LINES) + "\n"
 
 
+# -- review of #62, finding 4: a usable box in a small window -------------------------------------
+
+DEEP = "docs/carpeta-de-nombre-largo/otra-carpeta-larga/nota-larga.md"  # 61 of 64 characters
+LONG_DEEP = {"id": "w", "server": "workspace", "tool": "write",
+             "args": {"path": DEEP, "lines": LINES}}
+
+
+@pytest.mark.parametrize(("size", "whole_head"), [((80, 24), True), ((60, 20), True),
+                                                  ((60, 16), False), ((30, 30), False)])
+async def test_a_small_window_still_shows_the_file_the_warning_and_a_diff_that_scrolls(
+        tmp_path, size, whole_head):
+    """At 80x24 and 60x20 the file and the warning are on the screen with the diff. Smaller
+    still, the header scrolls inside its share of the box; the diff keeps its rows and its
+    end can be reached, so Approve can be enabled at every size (before: NO_ROOM)."""
+    built_folder = builder.build(tmp_path / "base")
+    (built_folder.root / DEEP).parent.mkdir(parents=True)
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    tui = Tui(data_dir, Recording({"crea una nota larga": plan_reply(LONG_DEEP)}), arm_s=0.2,
+              environ={}, mcp_config=lambda: LoadedConfig(None))
+    target = built_folder.root / DEEP
+    async with tui.app.run_test(size=size) as pilot:
+        await tui.send(pilot, f"/workspace {built_folder.root}")
+        await tui.until(pilot, lambda: "Workspace" in tui.side())
+        await tui.send(pilot, "/plan crea una nota larga")
+        box = await tui.approval_box(pilot)
+        await _enabled(tui, pilot, "reject")
+        await pilot.pause(0.3)
+        area = box.query_one("#approval-content")
+        assert area.size.height >= 3  # the diff always has rows (never NO_ROOM here)
+        screen = tui.screen()
+        assert "file:" in screen and "Approve" in screen
+        assert ("warning:" in screen) or not whole_head
+        assert _button(tui, "approve").disabled  # the end of the diff is not shown yet
+        await pilot.press("end")
+        await _enabled(tui, pilot, "approve")
+        await pilot.click("#approve")
+        await tui.until(pilot, lambda: target.exists())
+        await tui.ready(pilot)
+        await tui.send(pilot, "/exit")
+    assert target.read_text(encoding="utf-8") == "\n".join(LINES) + "\n"
+
+
 # -- D6 on the full screen ------------------------------------------------------------------------
 
 
@@ -201,7 +245,7 @@ async def test_each_style_on_the_full_screen(tmp_path, hang_guard):  # noqa: F81
     # normal: the sends and the plans are folded blocks, the results whole.
     details = [(fold, folded[0]) for kind, fold, folded in normal if kind == "detail"]
     assert len(details) == 4 and {fold for fold, _ in details} == {"collapsed"}
-    assert sum(words.startswith("sent: turn") for _, words in details) == 2
+    assert sum(words.startswith("sending to mock: turn") for _, words in details) == 2
     assert sum(words.startswith("plan: 1 step") for _, words in details) == 2
     assert normal[-1] == ("opened", "expanded", None)
     # explain: nothing folded.

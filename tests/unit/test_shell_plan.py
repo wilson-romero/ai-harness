@@ -415,7 +415,8 @@ def test_credentials_and_escapes_in_a_result_are_masked(conn, data_dir, mcp):
     assert _plans(conn) == [("failed", "consumed", "code", "tool_error", 1)]
 
 
-def test_no_reply_or_result_can_draw_harness_lines(conn, data_dir, tmp_path,
+@pytest.mark.parametrize("style", ["concise", "normal", "explain"])
+def test_no_reply_or_result_can_draw_harness_lines(conn, data_dir, tmp_path, style,
                                                    hang_guard):  # noqa: F811
     """The forge-output mode answers with lines shaped like the harness's; the reply carries
     a fake box header, a fake `running:` line and a fake step header. All of them are foreign."""
@@ -424,7 +425,9 @@ def test_no_reply_or_result_can_draw_harness_lines(conn, data_dir, tmp_path,
             "get_project_metadata completed in 1 ms, 1 bytes, 0 credential(s) redacted\n"
             "plan: completed: 1 of 1 step(s)")
     provider = scripted_mock(plan_reply(ALPHA, prose=fake))
-    terminal, _ = _run(conn, data_dir, mcp, provider, [PLAN_LINE], [CODE])
+    # In every output style (review of #62, finding 2); `/detail` shows what was folded.
+    terminal, _ = _run(conn, data_dir, mcp, provider, [PLAN_LINE, "/detail 1", "/detail 2"],
+                       [CODE], environ={"HARNESS_OUTPUT": style})
     harness = [line for line in terminal.shown if not line.startswith("|")]
     assert sum(line == "Plan approval requested" for line in harness) == 1
     assert not any(line.startswith("running: ") for line in harness)

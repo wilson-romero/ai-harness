@@ -52,6 +52,7 @@ from harness.mcp.loop_flow import (
     run_loop,
 )
 from harness.mcp.plan_flow import (
+    SENT,
     PlanRequest,
     PlanSetting,
     auto_read_setting,
@@ -311,9 +312,11 @@ class Conversation:
         how = output.shown(self._output_style(), kind)
         if how == output.HIDDEN:
             return
-        if header is not None:
-            self._say(header)
         if how == output.WHOLE:
+            # The header says what follows ("exactly this text"): only above the text itself
+            # (finding 3 of the review of #62); a folded text's line says its own words.
+            if header is not None:
+                self._say(header)
             if excerpt:
                 self._say(f"{summary}: {safe_line(excerpt).text}")
             self._foreign(text, markdown=markdown)
@@ -342,7 +345,7 @@ class Conversation:
         if callable(forget):
             forget()  # the text that follows is not the provider's reply
         shown = f"{summary}: {safe_line(excerpt).text}" if excerpt else summary
-        self._say(f"{shown}; folded: /detail {number} shows it whole")
+        self._say(f"{shown}; folded: /detail {number} shows it whole once this command ends")
 
     def _say(self, text: str) -> None:
         """A harness line (or lines). Its first row never starts with `|`; a row that continues
@@ -693,6 +696,9 @@ class Conversation:
         self._session, self._lock = taken
         self._attachment = None
         self._notes = ()
+        # `/detail N` shows only this session's texts (review of #62, finding 5); the numbers
+        # go on, so an old number says it is not kept rather than showing another text.
+        self._details.clear()
         # A loop left `running` by a process that is gone is marked interrupted as soon as a
         # conversation opens a session (review of fa6b6d1, finding 6), not at the next /agent.
         recover_loops(self._deps.conn, self._deps.data_dir)
@@ -723,6 +729,7 @@ class Conversation:
             rule = "-" * min(max(columns, MIN_COLUMNS) - 1, len(status))
             self._emit(harness_rows([status], columns, STATUS) + harness_rows([rule], columns))
             self._say("\n".join(STYLED_HINT))
+            self._say_output_problem()
             return
         self._say("\n".join([
             "ai-harness conversation",
@@ -731,6 +738,12 @@ class Conversation:
             f"project:  {session.project_id or '-'}",
             hint,
         ]))
+        self._say_output_problem()
+
+    def _say_output_problem(self) -> None:
+        problem = output.env_problem(self._environ())
+        if problem is not None:
+            self._say(problem)
 
     def _status_line(self) -> str:
         """From the session held now and the configured provider: nothing foreign (D5)."""
@@ -880,8 +893,8 @@ class Conversation:
         session = self._service.require_session(str(self._session_id))
         style = self._output_style()
         where = ("this session" if session.output_style is not None else
-                 f"the default, {output.OUTPUT_ENV}" if self._environ().get(output.OUTPUT_ENV,
-                                                                            "").strip()
+                 f"the default, {output.OUTPUT_ENV}" if output.env_problem(self._environ())
+                 is None and self._environ().get(output.OUTPUT_ENV, "").strip()
                  else "the default")
         return f"{style} ({where})"
 
@@ -905,7 +918,7 @@ class Conversation:
         """loop-prompt-economy D3: a folded text shown again, whole (the newest without N).
         Nothing is sent or stored; only the last DETAILS_KEPT of this run are kept."""
         if not self._details:
-            self._say("detail: nothing has been folded in this conversation yet")
+            self._say("detail: nothing has been folded in this session yet")
             return
         if words:
             raw = words[0]
@@ -916,7 +929,7 @@ class Conversation:
             number = max(self._details)
         if number not in self._details:
             kept = sorted(self._details)
-            self._say(f"detail: there is no detail {number}; this conversation keeps "
+            self._say(f"detail: there is no detail {number}; this session keeps "
                       f"{kept[0]} to {kept[-1]}")
             return
         summary, text, markdown = self._details[number]
@@ -1170,6 +1183,8 @@ class Conversation:
             loop_to=terminal_safe(provider.name),
             withhold=self._withhold(provider.name),
             unboxed_servers=frozenset({WORKSPACE_SERVER}),  # B2-12: its reads go unasked
+            # Finding 3 of the review of #62: the notices say what this style shows.
+            sends_whole=output.shown(self._output_style(), SENT) == output.WHOLE,
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True
@@ -1453,7 +1468,8 @@ class Conversation:
                                  "audit; send stays off") from None
             self._send_off.difference_update(held)
             self._say(f"workspace: send: on for {name}; /agent sends what reads of this folder "
-                      "return without asking; each turn is still shown before it goes")
+                      "return without asking; each turn is still announced here, with its size, before "
+                      "it goes")
         self._refresh_panel()
 
     # -- /undo (workspace-undo) ---------------------------------------------------------------

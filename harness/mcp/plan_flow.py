@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -168,6 +169,32 @@ class PlanSetting:
     # loop-prompt-economy D6: the output style `explain` shows a file change's box with every
     # technical field on its own line. Display only: the box's content and hash never change.
     explain: bool = False
+    # loop-prompt-economy, review of #62 finding 3: whether the output style shows each send
+    # of `/agent` whole (`explain`), and whether the provider is outside this machine. With
+    # both, a turn whose results need the send box is shown whole in every style: a style
+    # never reduces what a consent covers. Display and wording only.
+    sends_whole: bool = True
+    outside: bool = False
+
+
+def results_shown_whole(setting: PlanSetting, servers) -> bool:
+    """Whether the turn that sends these servers' results back is shown whole before it goes
+    (finding 3, rule a): in a style that shows every send whole, or when the results are of a
+    server that the send box covers (any but the work folder's) and the provider is outside
+    this machine. Otherwise the turn is one line (rule b)."""
+    servers = set(servers)
+    return setting.sends_whole or (setting.outside and (
+        not servers or any(server not in setting.unboxed_servers for server in servers)))
+
+
+LOOP_SHOWN_WHOLE = "the exact text is shown before it goes"
+LOOP_SHOWN_LINE = ("that turn is one line here when it goes; /detail N shows its exact text "
+                   "once the loop ends")
+
+
+def loop_shown(setting: PlanSetting, servers) -> str:
+    """What the screen does with the turn that carries these results, in true words."""
+    return LOOP_SHOWN_WHOLE if results_shown_whole(setting, servers) else LOOP_SHOWN_LINE
 
 
 AUTO_READ_ENV = "HARNESS_AUTO_READ"
@@ -246,25 +273,30 @@ SUMMARY_MAX_CHARS = 160  # of the steps in a folded plan's one-line summary
 ARG_SHOWN_CHARS = 60  # of the one argument each step shows there
 
 
-def _main_argument(step) -> str:
-    """The one argument a step shows in the summary: its `path`, else its first scalar."""
-    arguments = step.arguments
-    names = (["path"] if "path" in arguments else []) + sorted(arguments)
-    for name in names:
-        value = arguments[name]
-        if isinstance(value, (str, int)) and not isinstance(value, bool):
-            text = safe_line(str(value)).text
-            return text if len(text) <= ARG_SHOWN_CHARS else text[:ARG_SHOWN_CHARS - 1] + "…"
+def _shown_path(step) -> str:
+    """The `path` of a step when the work folder's path grammar restricts it, else nothing.
+
+    The summary is a harness line: it holds only words the harness chose and identifiers it
+    validated (review of #62, finding 2). The server and the tool are names of the local list
+    (a valid plan names only listed ones); a model's free text, such as `echo_env`'s `name`,
+    could read as a harness statement and is never put there. A path that matches the
+    folder's grammar (letters, digits, `.`, `_`, `-` and `/`, no space) cannot."""
+    from harness.workspace.server import PATH_MAX_CHARS, PATH_PATTERN  # no import cycle
+
+    value = step.arguments.get("path")
+    if isinstance(value, str) and len(value) <= min(PATH_MAX_CHARS, ARG_SHOWN_CHARS) and \
+            re.fullmatch(PATH_PATTERN, value):
+        return value
     return ""
 
 
 def plan_summary(plan: Plan) -> str:
-    """The steps of a validated plan in one line (loop-prompt-economy D4): `server.tool` and
-    one argument each, in order, bounded. The names are the local list's; the argument is
-    the model's, cleaned to one line, and shown as text from outside."""
+    """The steps of a validated plan in one harness line (loop-prompt-economy D4): each
+    `server.tool`, in order, with its `path` only where the path grammar restricts it, bounded.
+    Every other argument is the model's text and stays in the plan, shown as foreign text."""
     parts = []
     for step in plan.steps:
-        argument = _main_argument(step)
+        argument = _shown_path(step)
         parts.append(f"{step.server}.{step.tool}" + (f" {argument}" if argument else ""))
     text = safe_line("; ".join(parts)).text
     return text if len(text) <= SUMMARY_MAX_CHARS else text[:SUMMARY_MAX_CHARS - 1] + "…"
@@ -341,7 +373,7 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
                           setting)
     results = (RESULTS_SHOWN_ONLY if setting.loop_to is None else
                f"sent back to {setting.loop_to} as data in the next turn of this /agent loop; "
-               "the exact text is shown before it goes")
+               + loop_shown(setting, {step.server for step in plan.steps}))
     header = approval_header(proposal, plan, approval_hash, expires, deadline, results, why)
     # The box shows the very content that was hashed, line by line (D7).
     shown = view.approval(header, proposal.content.split("\n"))
@@ -390,7 +422,8 @@ async def _run(plan: Plan, plan_id: str, request: PlanRequest, request_id: UUID,
         execute_plan, setting.data_dir, approved, setting.load_config, setting.environ,
         clock=setting.clock, on_step=on_step,
     ))
-    show_report(view, report, len(plan.steps), deadline, loop_to=setting.loop_to)
+    show_report(view, report, len(plan.steps), deadline, loop_to=setting.loop_to,
+                loop_shown=loop_shown(setting, {step.server for step in plan.steps}))
     return PlanOutcome("ran", report)
 
 
@@ -438,7 +471,7 @@ def step_header(result: StepResult, total: int) -> str:
 
 
 def show_report(view: PlanView, report: PlanReport, total: int, deadline: int, *,
-                loop_to: str | None = None) -> None:
+                loop_to: str | None = None, loop_shown: str = LOOP_SHOWN_WHOLE) -> None:
     for result in report.steps:
         header = step_header(result, total)
         if result.text and result.status != "completed":
@@ -447,7 +480,8 @@ def show_report(view: PlanView, report: PlanReport, total: int, deadline: int, *
             view.result(header, result.text)
         elif result.text:
             lines = result.text.count("\n") + 1
-            view.detail(header, f"result of step {result.position}: {lines} line(s)",
+            view.say(header)  # the step's own line, in every style
+            view.detail(None, f"result of step {result.position}: {lines} line(s)",
                         result.text, kind=RESULT)
         else:
             view.say(header)
@@ -458,7 +492,7 @@ def show_report(view: PlanView, report: PlanReport, total: int, deadline: int, *
     run = sum(r.status != "not_run" for r in report.steps)
     if report.status == "completed" and loop_to is not None:
         view.say(f"plan: {report.plan_id} completed: {run} of {total} step(s); the results go "
-                 f"back to {loop_to} in the next turn, as shown before it is sent")
+                 f"back to {loop_to} in the next turn; {loop_shown}")
     elif report.status == "completed":
         view.say(f"plan: {report.plan_id} completed: {run} of {total} step(s); the results "
                  "are only on this screen, nothing was sent to the provider")

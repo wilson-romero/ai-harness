@@ -145,6 +145,12 @@ FULL_REASONS = ("correction", "no_anchor", "provider_forgets", "no_conversation"
                 "conversation_changed", "session_not_active", "catalogue_changed",
                 "mode_changed")
 KEEPS_CONVERSATION = "keeps_conversation"  # the provider's attribute that declares it
+# What the first turn without a box says of the later ones (finding 3 of the review of #62):
+# true for the active output style.
+EACH_TURN_WHOLE = "each turn is shown here exactly as it is sent, before it goes"
+EACH_TURN_LINE = ("each turn is one line here, with its size, when it goes; /detail N shows "
+                  "its exact text once the loop ends (/output explain shows each one whole "
+                  "before it goes)")
 
 
 def rules_needed(anchor: Anchor | None, *, kind: str, keeps: bool, reports_ref: bool,
@@ -346,7 +352,8 @@ class _Loop:
         self.turn: _Turn | None = None
         # Each step of a plan says it starts (from the executor's thread, through the
         # conversation's loop): the panel shows `running step k of n`.
-        self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP)
+        self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP,
+                                           outside=not synthetic)
         self.provider_name, self.state, self.record = provider_name, state, record
         # A synthetic provider's content never leaves the machine: it gets the line only. Any
         # other is asked once, in the box, before the first turn that carries results (A3-14).
@@ -400,19 +407,31 @@ class _Loop:
                 self._consent(nxt[0], text)  # a `_Stop` when not approved: nothing is sent
             elif not self.warned and not self.synthetic:
                 self.view.say(f"{self.tag}: from here on, what the reads return goes to "
-                              f"{self.provider_name}, a provider outside this machine; each "
-                              "turn is shown here exactly as it is sent, before it goes")
+                              f"{self.provider_name}, a provider outside this machine; "
+                              + (EACH_TURN_WHOLE if self.setting.sends_whole
+                                 else EACH_TURN_LINE))
             self.warned = True
-            # loop-prompt-economy D3, D6: shown as the output style says (a line, folded, or
-            # whole); the exact text is always one keypress or `/detail N` away, and it is
-            # what is sent, whatever the style.
-            lines = text.count("\n") + 1
-            self.view.detail(
-                f"{self.tag}: {_counter(nxt[0], self.loop)}: sending {len(text)} characters "
-                f"to {self.provider_name}{self.rules_note}; exactly this text, nothing else",
-                f"sent: {_counter(nxt[0], self.loop)}, {len(text)} characters, "
-                f"{lines} line(s)", text, kind=SENT)
+            self._show_sent(nxt[0], nxt[1], text)
             turn = nxt[0]
+
+    def _show_sent(self, turn: _Turn, report, text: str) -> None:
+        """loop-prompt-economy D3, D6 and finding 3 of the review of #62. A turn is shown
+        whole before it goes when the style shows every send whole, or when the person
+        consented to it in the send box (results of a server other than the work folder, to
+        a provider outside this machine): a style never reduces what a consent covers. Any
+        other turn is one line that says where it goes, its size and how to see it; the exact
+        text is what is sent either way."""
+        counter = _counter(turn, self.loop)
+        consented = report is not None and not self.synthetic and self._asks_the_box(report)
+        header = (f"{self.tag}: {counter}: sending {len(text)} characters to "
+                  f"{self.provider_name}{self.rules_note}; exactly this text, nothing else:")
+        if consented or self.setting.sends_whole:
+            self.view.result(header, text)
+            return
+        results = len(report.steps) if report is not None else 0
+        self.view.detail(
+            None, f"sending to {self.provider_name}: {counter}, {len(text)} characters, "
+            f"{results} result(s){self.rules_note}", text, kind=SENT)
 
     def _asks_the_box(self, report) -> bool:
         """Whether this turn's results need the send box (A3-14): yes unless every step of
@@ -453,8 +472,11 @@ class _Loop:
             f"  to:       {self.provider_name}, a provider outside this machine",
             f"  sends:    exactly the text below ({len(text)} characters), with what the "
             "reads returned as data",
-            "  after:    approved once, the later turns of this loop are shown and sent "
-            "without asking again",
+            "  after:    approved once, the later turns of this loop are sent without asking "
+            "again; each one is shown whole before it goes" + (
+                "" if self.setting.sends_whole else
+                " when it carries results of a server other than the work folder (one line "
+                "otherwise, /detail N once the loop ends)"),
             f"  hash:     {approval_hash}",
             f"  expires:  {expires} (UTC)",
         ]
@@ -477,8 +499,8 @@ class _Loop:
                           "nothing was sent and the loop stops")
             raise _Stop("stopped", "send_not_approved")
         self.consented = True
-        self.view.say(f"{self.tag}: approved; this turn and the later ones of this loop go to "
-                      f"{self.provider_name} as shown, without asking again")
+        self.view.say(f"{self.tag}: approved; this turn goes to {self.provider_name} as shown, "
+                      "and the later ones of this loop without asking again")
 
     async def _ask(self, turn: _Turn, text: str) -> LLMResponse:
         counter = _counter(turn, self.loop)

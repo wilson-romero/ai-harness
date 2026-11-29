@@ -126,14 +126,23 @@ def _plan_count(conn) -> int:
 DETAILS = [f"/detail {n}" for n in range(1, 13)]
 
 
-def _sent_shown(terminal: ScriptedTerminal) -> list[str]:
-    """Each turn's text as `/detail N` showed it whole, under its harness line, in order.
-    Before it went, the screen said its size and destination (`sending N characters`)."""
+TURN = r"(turn \d+ of \d+|closing turn \(.*\))"
+# Shown whole before it went: in `explain`, or a turn the send box covers (finding 3 of the
+# review of #62: a style never reduces what a consent covers).
+WHOLE_BEFORE = re.compile(rf"loop \S+: {TURN}: sending \d+ characters to mock.*; exactly this "
+                          r"text, nothing else:$")
+# One line before it went (`sending to mock: …`), then whole with `/detail N`.
+WHOLE_AFTER = re.compile(rf"detail \d+: sending to mock: {TURN}, \d+ characters, \d+ "
+                         r"result\(s\).*, whole:$")
+
+
+def _sent_shown(terminal: ScriptedTerminal, *, before_only: bool = False) -> list[str]:
+    """Each turn's text as the screen showed it whole, under its harness line, in order:
+    before it went, or (unless `before_only`) later with `/detail N`."""
     shown: list[str] = []
     lines = terminal.shown
     for i, line in enumerate(lines):
-        if re.match(r"detail \d+: sent: (turn \d+ of \d+|closing turn \(.*\)), \d+ "
-                    r"characters, \d+ line\(s\), whole:$", line):
+        if WHOLE_BEFORE.match(line) or (not before_only and WHOLE_AFTER.match(line)):
             body = []
             for row in lines[i + 1:]:
                 if not row.startswith(FOREIGN_PREFIX.rstrip()):
@@ -622,7 +631,8 @@ def test_a_workspace_turn_then_an_mcp_turn_asks_the_box_before_the_mcp_results(
     assert terminal.text.count("Send approval requested") == 1 and len(terminal.questions) == 1
     shown = terminal.shown
     box = shown.index("Send approval requested")
-    sends = [i for i, line in enumerate(shown) if ": sending " in line]
+    sends = [i for i, line in enumerate(shown) if re.search(r"(: |^)sending (\d+ characters )?"
+                                                            r"to mock", line)]
     assert len(sends) == 2 and sends[0] < box < sends[1]  # the workspace turn went unasked
     assert len(provider.prompts) == 3
 
@@ -637,7 +647,7 @@ def test_a_workspace_only_loop_sends_without_any_box(conn, data_dir, mcp, tmp_pa
 
 def test_a_provider_outside_the_machine_asks_once_with_the_exact_text(conn, data_dir, mcp):
     provider = LoopMock(THREE, synthetic=False)
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, *DETAILS], approvals=[CODE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE], approvals=[CODE])
     # One box only, before the first results; the later turn goes without asking again.
     assert len(terminal.questions) == 1 and provider.calls == 3
     assert terminal.text.count("Send approval requested") == 1
@@ -646,7 +656,8 @@ def test_a_provider_outside_the_machine_asks_once_with_the_exact_text(conn, data
     assert box < first_send
     loop_id, shown_hash = _send_box(terminal)
     assert shown_hash == _send_hash(conn, loop_id, provider.prompts[1])  # bound to what went
-    assert _sent_shown(terminal) == provider.prompts[1:]
+    # In the default style too, each turn the consent covers is shown whole before it goes.
+    assert _sent_shown(terminal, before_only=True) == provider.prompts[1:]
     assert _loops(conn) == [("completed", "answer", 3, 5, 0)]
     assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = "
                       "'loop.send_approval'") == [("granted",)]
@@ -790,7 +801,7 @@ async def test_the_side_panel_counts_the_turns(tmp_path, mcp):
         await tui.until(pilot, lambda: "turn 3 of 5" in tui.side())
         await tui.until(pilot, lambda: "completed (answer), 3 send(s)" in tui.side())
         harness = "\n".join(tui.blocks("harness"))
-        assert harness.count("exactly this text, nothing else") == 2
+        assert harness.count("sending to mock: turn") == 2  # one line each (concise)
         await tui.ready(pilot)
         await tui.send(pilot, "/exit")
     assert provider.calls == 3

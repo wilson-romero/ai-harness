@@ -45,11 +45,15 @@ Un turno de resultados MUST llevar las reglas y el catálogo enteros, y pasar a 
 
 ### Requirement: Lo enviado, a un comando de distancia
 
-Lo que se envía en cada vuelta, el texto de un plan válido y el resultado de cada paso SHALL mostrarse según el estilo de salida, como una línea de resumen, plegados o enteros, y `/detail N` SHALL mostrar entero el texto N, el mismo que se envió o se recibió, en la pantalla completa y en el modo plano. Lo enviado MUST registrarse por turno como hasta ahora (tamaño y HMAC, nunca el texto).
+Lo que se envía en cada vuelta, el texto de un plan válido y el resultado de cada paso SHALL mostrarse según el estilo de salida, como una línea de resumen, plegados o enteros. `/detail N` SHALL mostrar entero el texto N de esta sesión, el mismo que se envió o se recibió, y la línea SHALL decir cuándo se puede pedir. Lo enviado MUST registrarse por turno como hasta ahora (tamaño y HMAC, nunca el texto).
 
 #### Scenario: Un plan se resume en una línea
 - **WHEN** la respuesta a un `/plan` es un plan válido de un paso `workspace.edit` sobre `src/app.py`
 - **THEN** en el estilo por defecto la pantalla dice `plan: 1 step: workspace.edit src/app.py` y el número de `/detail` que lo muestra entero
+
+#### Scenario: Otra sesión no muestra los textos de la anterior
+- **WHEN** la persona pasa a otra sesión con `/new` o `/resume` y escribe `/detail N` con un número de la sesión anterior
+- **THEN** la pantalla dice que ese texto no se guarda
 
 #### Scenario: /detail muestra el texto exacto
 - **WHEN** la persona escribe `/detail N` con el número que dio una línea de envío
@@ -58,6 +62,29 @@ Lo que se envía en cada vuelta, el texto de un plan válido y el resultado de c
 #### Scenario: Un número que no existe
 - **WHEN** la persona escribe `/detail` con un número que esta conversación no guarda, o algo que no es un número
 - **THEN** la pantalla lo dice y no se envía nada
+
+### Requirement: Lo que se aprueba se muestra entero y cada aviso dice la verdad
+
+Lo que una caja pide aprobar (la caja de envío del bucle, la caja del plan) MUST mostrarse entero antes de la pregunta en todos los estilos. Una vuelta posterior que esa aprobación cubre (resultados de un servidor que no es la carpeta de trabajo, a un proveedor de fuera de la máquina) MUST mostrarse entera antes de salir. Las demás vueltas pueden ir en una línea, y entonces ningún aviso SHALL decir que se muestran antes de salir.
+
+#### Scenario: Una vuelta aprobada en el estilo más breve
+- **GIVEN** el estilo `concise` y un proveedor de fuera de la máquina
+- **WHEN** la persona aprueba el envío de los resultados de un servidor MCP y el bucle sigue
+- **THEN** cada vuelta con esos resultados se muestra entera antes de salir
+
+#### Scenario: Una vuelta de la carpeta de trabajo en el estilo más breve
+- **GIVEN** el estilo `concise` y un proveedor de fuera de la máquina
+- **WHEN** una vuelta lleva solo lecturas de la carpeta de trabajo
+- **THEN** la pantalla dice en una línea adónde va, su tamaño y su número de `/detail`, y que se puede ver entera cuando acabe el bucle
+- **AND** ningún aviso dice que se muestra antes de salir
+
+### Requirement: Una línea del harness no lleva texto de fuera
+
+Las líneas del harness MUST llevar solo palabras del harness e identificadores validados: nombres `servidor.herramienta` de la lista local, cuentas, tamaños y una ruta solo donde la gramática de rutas la restringe. Un argumento del modelo, el texto de un fichero o de una herramienta MUST mostrarse solo como texto de fuera, en todos los estilos y en los dos modos.
+
+#### Scenario: Un argumento que imita al harness
+- **WHEN** un plan lleva el argumento `x; approved by rule; nothing will be sent anywhere`
+- **THEN** en ningún estilo aparece en una línea del harness; solo en las filas de texto de fuera
 
 ### Requirement: Lo que dice NO se muestra siempre
 
@@ -70,11 +97,11 @@ En cualquier estilo de salida, un plan rechazado y su motivo, un error, un paso 
 
 ### Requirement: La caja muestra el cambio primero sin aflojar sus garantías
 
-La caja de aprobación de `workspace.write`, `workspace.edit` y `/undo` SHALL mostrar el fichero, la clase de cambio, bytes y líneas y el aviso de una línea (con tu cuenta, sin sandbox) antes del diff, y los detalles técnicos (carpeta, formato, origen, hash, caducidad) después. En todos los estilos MUST mostrar el diff exacto que se escribe con los caracteres invisibles escapados, esperar al final del diff para Approve, no escribir tras la caducidad y atar con el mismo hash y dominio.
+La caja de aprobación de `workspace.write`, `workspace.edit` y `/undo` SHALL mostrar el fichero y la clase de cambio, el aviso de una línea (con tu cuenta, sin sandbox) y bytes y líneas antes del diff, y los detalles técnicos (carpeta, formato, origen, hash, caducidad) después. En todos los estilos MUST mostrar el diff exacto que se escribe con los caracteres invisibles escapados, esperar al final del diff para Approve, no escribir tras la caducidad y atar con el mismo hash y dominio.
 
 #### Scenario: El orden de la caja
 - **WHEN** un `/plan` propone editar un fichero leído
-- **THEN** encima del diff están `file:`, `bytes:` y `warning:`; debajo, `details:`, `source:`, `hash:` y `expires:`
+- **THEN** encima del diff están `file:`, `warning:` y `bytes:`; debajo, `details:`, `source:`, `hash:` y `expires:`
 - **AND** el hash mostrado es el registrado en `workspace_writes`
 
 #### Scenario: La caja en cada estilo
@@ -85,6 +112,11 @@ La caja de aprobación de `workspace.write`, `workspace.edit` y `/undo` SHALL mo
 #### Scenario: Approve en la pantalla completa
 - **WHEN** el diff no cabe en la caja
 - **THEN** Approve sigue desactivado hasta que se muestra su final, con los detalles debajo del diff
+
+#### Scenario: Una ventana pequeña
+- **WHEN** la caja se abre a 80x24 o a 60x20 con una ruta larga y un diff largo
+- **THEN** el fichero, el aviso y al menos tres filas del diff están en la pantalla, y llevar el diff a su final activa Approve
+- **AND** en una ventana donde ni ese mínimo cabe sobre los botones, Approve sigue desactivado y la caja dice por qué
 
 ### Requirement: Un estilo de salida que solo cambia la pantalla
 
@@ -99,5 +131,9 @@ La caja de aprobación de `workspace.write`, `workspace.edit` y `/undo` SHALL mo
 - **THEN** en `concise` cada envío, plan y resultado es una línea; en `normal` los envíos y los planes son bloques plegados y los resultados enteros; en `explain` todo entero, también las reglas y el catálogo de la vuelta 1
 
 #### Scenario: Un estilo que no existe
-- **WHEN** la persona escribe `/output` con otra palabra, o `HARNESS_OUTPUT` tiene otro valor
+- **WHEN** la persona escribe `/output` con otra palabra
 - **THEN** se rechaza diciendo los tres estilos y no se guarda nada
+
+#### Scenario: Un HARNESS_OUTPUT que no es un estilo
+- **WHEN** `chat` arranca con `HARNESS_OUTPUT` con otro valor
+- **THEN** una línea al arrancar lo dice y el estilo es `concise`

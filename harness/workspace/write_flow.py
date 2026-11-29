@@ -41,7 +41,10 @@ from harness.workspace.write import (
 WRITE_BUTTON_QUESTION = ("Approve writes this one file now, exactly as the diff shows; Reject "
                          "writes nothing.")
 # loop-prompt-economy D5: one short line, above the diff, never folded.
-WARNING = "written with your account, with no sandbox; make, npm or pytest may run it later"
+# One line, above the diff and right under the file (review of #62, findings 4 and 5): the
+# meaning of the warning before loop-prompt-economy, a virtual environment's Python included.
+WARNING = ("written with your account, with no sandbox; make, npm, pytest or a virtual "
+           "environment's Python may run it later")
 
 
 @dataclass(frozen=True)
@@ -135,8 +138,8 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
     head = [
         f"{'Write' if change.kind == 'create' else 'Edit'} approval requested",
         f"  file:     {terminal_safe(change.relative)}: {what}",
-        f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
         f"  warning:  {WARNING}",
+        f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
     ]
     format_line = (f"newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
                    f"newline {final}, mode {mode}")

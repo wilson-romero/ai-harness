@@ -183,7 +183,7 @@ uv run python scripts/demo_workspace_write.py --prepare "$d"
 ```
 
 Qué mirar:
-- el orden de la caja (`loop-prompt-economy` D5): encima del diff, `file:` (ruta y clase de cambio), `bytes:` (antes y después, líneas `+`/`-`) y `warning:`, el aviso de una línea de que se escribe con tu cuenta y sin sandbox; después el diff; debajo, `details:` (carpeta y formato: newline, BOM, modo), `source:` (plan y paso, o la orden), `hash:` y `expires:`. Con `/output explain`, los detalles van uno por línea. El diff, el aviso y el hash son los mismos en los tres estilos;
+- el orden de la caja (`loop-prompt-economy` D5): encima del diff, `file:` (ruta y clase de cambio), `warning:` (el aviso de una línea: se escribe con tu cuenta y sin sandbox; make, npm, pytest o el Python de un entorno virtual pueden ejecutarlo) y `bytes:` (antes y después, líneas `+`/`-`); en una ventana pequeña la cabecera se desplaza dentro de la caja y el diff conserva sus filas; después el diff; debajo, `details:` (carpeta y formato: newline, BOM, modo), `source:` (plan y paso, o la orden), `hash:` y `expires:`. Con `/output explain`, los detalles van uno por línea. El diff, el aviso y el hash son los mismos en los tres estilos;
 - `n` y después `reject` rechaza; no contestar o Ctrl+C deja la caja sin decidir; en los dos casos no se escribe nada;
 - un plan con lecturas y escrituras a la vez se rechaza (`mixed_plan`): primero un `/plan` que lea, luego otro que edite;
 - `/agent` nunca ofrece ni ejecuta escrituras;

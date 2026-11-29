@@ -360,6 +360,8 @@ Diseño: `openspec/changes/loop-prompt-economy/design.md`.
 
 - `/detail N` muestra entero lo que una línea plegada numera (las 32 últimas de la conversación).
 - En los tres estilos se muestran enteros los rechazos, los errores, un paso que falló, las cajas y cada «nothing was written/sent».
+- Lo que apruebas en una caja se ve entero, y también cada vuelta posterior que esa aprobación cubre (resultados de un servidor MCP a un proveedor de fuera de la máquina). Las vueltas sin caja (las lecturas de la carpeta, o todo con el Mock) van en una línea, `sending to <proveedor>: …`, y los avisos lo dicen. `/detail N` se escribe cuando acaba el comando.
+- `/detail` solo guarda los textos de la sesión actual. Un `HARNESS_OUTPUT` que no es un estilo se avisa en una línea al arrancar y vale `concise`.
 - Lo enviado, lo registrado y lo hasheado no cambian con el estilo.
 
 ```sh
