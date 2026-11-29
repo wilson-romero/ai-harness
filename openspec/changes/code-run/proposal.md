@@ -26,7 +26,7 @@ Medido en macOS arm64 el 2026-11-29 con `scratchpad/measure/m.py` (fuera del rep
 - **Una caja por ejecución** con la orden exacta (una fila por palabra, invisibles visibles), el programa, la carpeta, los nombres del entorno, los límites, quién la propone, adónde va la salida, el aviso «tu cuenta, SIN sandbox… aprobar la orden aprueba ese código también», un hash propio (`ai-harness/workspace-run/v1`) y la caducidad. Sin «permitir siempre» en este corte.
 - **Límites:** plazo por defecto de 120 s (máximo 600 s); al vencer, con Ctrl+C y también tras una salida limpia se termina **todo el árbol de procesos** (grupo en POSIX, Job Object en Windows, con las utilidades del SDK de MCP que ya usa el supervisor). stdin cerrado. Una orden a la vez en todo el proceso. Salida acotada por flujo (2 KiB de cabeza + 6 KiB de cola, 120 líneas, 400 caracteres por línea) con una marca de lo que no se muestra.
 - **Salida como texto ajeno:** se redacta (también una clave privada partida en varias líneas), los invisibles y bidi se muestran como `<U+XXXX>`, y nunca se interpreta. Con `/run` se muestra y **no se envía a nadie**. Se informan el código de salida y la duración.
-- **Auditoría** en una migración nueva, `017_workspace_runs.sql` (la 016 la usa PR #55): el nombre del programa en claro, argv y carpeta como HMAC con clave local, tamaños, código de salida, duración, motivo de la parada. La salida nunca se guarda. Una ejecución que deja `running` un proceso muerto pasa a `uncertain` y no se repite.
+- **Auditoría** en una migración nueva, `018_workspace_runs.sql` (`develop` llega a 016 y PR #62 toma 017): el nombre del programa en claro, argv y carpeta como HMAC con clave local, tamaños, código de salida, duración, motivo de la parada. La salida nunca se guarda. Una ejecución que deja `running` un proceso muerto pasa a `uncertain` y no se repite.
 - **Costura para el bucle del agente** (`harness/workspace/run_step.py`): el tercer tipo de paso (lectura / escritura / **ejecución**) con su `ToolEntry`, el mismo `run_flow`, el modo plan que no ejecuta, un máximo de 5 ejecuciones por bucle y la salida devuelta al proveedor solo con `/workspace send on`. **No se conecta a `loop_flow` en este corte** (D11).
 - **Fila nueva de la matriz: SEC-17, «Ejecución de órdenes en la carpeta de trabajo»**, con `scripts/check_sec_matrix.py` y `docs/security/sec-states.json`.
 
@@ -44,7 +44,7 @@ Medido en macOS arm64 el 2026-11-29 con `scratchpad/measure/m.py` (fuera del rep
 - **Corte:** **13 · Ejecución de código aprobada** de `docs/plan/2026-11-24-ai-harness-cortes.md` (paso 2.4 del plan por hitos). Su contenido cambia: una orden en la carpeta de trabajo en lugar de un bloque de la respuesta. La tabla de cortes se actualiza con la aprobación de Wilson (tarea 1.3).
 - **Riesgo: N2.** Ejecuta código con la cuenta de la persona.
 - **SEC que cubre:** 01 (credenciales en la salida y en la auditoría), 03 (el texto del modelo o de una salida no ejecuta ni aprueba), 04 (carpeta confinada, sin enlaces), 07 (ejecución interrumpida → `uncertain`), 12 (aprobación ligada al hash exacto, con caducidad), 15 (plazo, tope de salida, una a la vez, máximo por bucle) y la nueva **17**.
-- **Plataformas:** la puerta es macOS. Windows queda **NOT RUN** (el mismo código, sin ramas por plataforma); lo que no está comprobado allí se nombra en el design (Windows) y en la deuda conocida 19.
+- **Plataformas:** la puerta es macOS. Windows queda **NOT RUN** (el mismo código, sin ramas por plataforma); lo que no está comprobado allí se nombra en el design (Windows) y en la deuda conocida 20.
 
 ## Capabilities
 
@@ -56,8 +56,8 @@ Ninguna. Grep del 2026-11-29 sobre `openspec/specs/` (`grep -rln -i "ejecut\|sub
 
 ## Impact
 
-- **Código nuevo:** `harness/workspace/run.py` (modelo de la orden y ejecutor acotado), `harness/workspace/run_flow.py` (caja, aprobación, filas, recuperación), `harness/workspace/run_step.py` (costura del bucle), `/run` en `harness/shell/commands.py` y `conversation.py`, `harness/storage/migrations/017_workspace_runs.sql`.
+- **Código nuevo:** `harness/workspace/run.py` (modelo de la orden y ejecutor acotado), `harness/workspace/run_flow.py` (caja, aprobación, filas, recuperación), `harness/workspace/run_step.py` (costura del bucle), `/run` en `harness/shell/commands.py` y `conversation.py`, `harness/storage/migrations/018_workspace_runs.sql`.
 - **Tests nuevos:** `tests/unit/test_workspace_run*.py` y `tests/security/test_workspace_run_structure.py` (un único sitio que arranca un proceso desde la carpeta de trabajo, siempre con una lista).
 - **Dependencias:** ninguna nueva. Usa funciones privadas del SDK `mcp` fijado (deuda conocida 5).
-- **Documentación:** `SECURITY.md` («Ejecutar órdenes en la carpeta de trabajo»), `docs/security/sec-matrix.md` (SEC-17), `docs/security/known-debt.md` (19), `docs/runbook/workspace-tools.md` («Ejecutar una orden (code-run)»).
+- **Documentación:** `SECURITY.md` («Ejecutar órdenes en la carpeta de trabajo»), `docs/security/sec-matrix.md` (SEC-17), `docs/security/known-debt.md` (20), `docs/runbook/workspace-tools.md` («Ejecutar una orden (code-run)»).
 - **Demo:** `scripts/demo_code_run.py`.

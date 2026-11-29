@@ -1,6 +1,6 @@
--- A command run in the work folder (code-run design D9). Number 017: `develop` ends at 015 and
--- the open PR #55 (`feature/workspace-search`) takes 016 (checked 2026-11-29); the migrator
--- refuses two files with one number.
+-- A command run in the work folder (code-run design D12). Number 018: `develop` ends at 016
+-- (`workspace-search`) and the open PR #62 (`output-style`) takes 017, merged first (merge order
+-- set 2026-11-29: #62, #60, #63, #61); the migrator refuses two files with one number.
 --
 -- One row per `/run` (or per run step the loop proposes), next to its `tool_calls` row (server
 -- `workspace`, tool `run`, operation `write`: it is an effect). What is kept in clear: the

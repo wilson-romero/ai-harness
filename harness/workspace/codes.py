@@ -1,8 +1,8 @@
 """Every reason a work-folder tool can refuse with (workspace-tools design D1-D4, B1-5).
 
 Stable strings: they are printed, tested and stored in `workspace_events.code`, whose CHECK
-(migration 014, which rebuilds 011's table) lists exactly `CODES`
-(tests/unit/test_workspace_audit.py compares the two).
+(migration 016, which rebuilds 014's table) lists exactly `EVENT_CODES`, that is `CODES` and
+the search's own `SEARCH_CODES` (tests/unit/test_workspace_audit.py compares the two).
 """
 
 from __future__ import annotations
@@ -66,9 +66,17 @@ CALL_CODES = ("timeout", "interrupted")
 
 CODES = tuple(dict.fromkeys((OK, *ROOT_CODES, *FORM_CODES, *WALK_CODES, *RULE_CODES,
                               *READ_CODES, *CALL_CODES)))
+# What only `glob` and `grep` can end with (workspace-search D6). Kept apart from CODES, so that
+# WRITE_RESULT_CODES, and with it the CHECK of `workspace_writes` (012), does not change.
+SEARCH_CODES = (
+    "pattern_invalid",  # the pattern is outside its grammar or does not compile
+    "pattern_too_slow",  # the matcher took longer than its time on one file and was killed
+    "search_failed",  # the matcher did not start, did not answer or died
+)
+EVENT_CODES = tuple(dict.fromkeys((*CODES, *SEARCH_CODES)))
 # Refusals decided from the arguments alone, before the disk is touched: audited as a denied
 # call (`argument_invalid`), not as a failed one.
-STRING_CODES = frozenset(FORM_CODES) | {"denied_component", "denied_name"}
+STRING_CODES = frozenset(FORM_CODES) | {"denied_component", "denied_name", "pattern_invalid"}
 
 # What only a write or an edit can end with (workspace-write D2-D8). Kept apart from CODES:
 # `workspace_events` (011) lists exactly CODES; a write's code goes to `workspace_writes` (012),
@@ -116,13 +124,15 @@ UNDO_CODES = (
     "workspace_busy",
 )
 UNDO_RESULT_CODES = tuple(dict.fromkeys((*WRITE_RESULT_CODES, *UNDO_CODES)))
+# What a refusal can carry: any write or undo code, and the three of `glob` and `grep`.
+REFUSAL_CODES = frozenset(UNDO_RESULT_CODES) | frozenset(SEARCH_CODES)
 
 
 class WorkspaceRefused(HarnessError):
     """A controlled refusal. `detail` is written by the harness and never holds file text."""
 
     def __init__(self, code: str, detail: str = "") -> None:
-        assert code in UNDO_RESULT_CODES and code not in (OK, "uncertain"), code
+        assert code in REFUSAL_CODES and code not in (OK, "uncertain"), code
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail

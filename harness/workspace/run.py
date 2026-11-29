@@ -86,7 +86,7 @@ DRAIN_AFTER_EXIT_S = 1.0
 # its timeout plus this (the tests measure it).
 TREE_END_BOUND_S = 6.0
 
-# -- the closed codes (migration 017 lists exactly RUN_RESULT_CODES) ------------------------------
+# -- the closed codes (migration 018 lists exactly RUN_RESULT_CODES) ------------------------------
 
 OK = "ok"
 RUN_CODES = (

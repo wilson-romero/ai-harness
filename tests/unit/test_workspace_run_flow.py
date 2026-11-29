@@ -265,7 +265,7 @@ def test_the_hash_binds_what_the_box_shows(conn, data_dir, session, folder):
 
 
 def _check_list(column: str) -> tuple[str, ...]:
-    sql = (MIGRATIONS_DIR / "017_workspace_runs.sql").read_text(encoding="utf-8")
+    sql = (MIGRATIONS_DIR / "018_workspace_runs.sql").read_text(encoding="utf-8")
     block = re.search(rf"{column}\s+TEXT NOT NULL CHECK \({column} IN\s*\(([^)]*)\)", sql)
     return tuple(re.findall(r"'([a-z_]+)'", block.group(1)))
 

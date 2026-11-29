@@ -7,7 +7,7 @@ environment names, the limits and the warning that there is no sandbox), decide 
 the same guard as the writes (`write_flow.ask`: a grant only on an interactive terminal,
 answered before the expiry, with no Ctrl+C), check the folder, the working directory and the
 program again, and only then run it in a worker thread (`run.run_bounded`), where Ctrl+C ends its
-tree. Every outcome leaves its two rows (`tool_calls` and `workspace_runs`, migration 017);
+tree. Every outcome leaves its two rows (`tool_calls` and `workspace_runs`, migration 018);
 a run in course holds its call lock, so that one cut by a dead process becomes `uncertain`
 at the next run and is never started again.
 
@@ -99,7 +99,7 @@ def parse_words(words: tuple[str, ...] | list[str]) -> tuple[tuple[str, ...], st
     return tuple(rest), cwd, run.TIMEOUT_DEFAULT_S if timeout_s is None else timeout_s
 
 
-# -- the rows (migration 017) ---------------------------------------------------------------------
+# -- the rows (migration 018) ---------------------------------------------------------------------
 
 
 def _tool_row(code: str, state: str) -> tuple[str, str, str, str | None]:

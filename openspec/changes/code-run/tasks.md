@@ -36,7 +36,7 @@ Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run`
 - [x] 4.1 `harness/workspace/run_flow.py`: rechazos sin caja, caja, aprobación, comprobación otra vez antes de arrancar, filas, recuperación.
   - Oráculo: `tests/unit/test_workspace_run_flow.py` (contenido de la caja, rechazo, no interactivo, caducada, concedida sin argumentos en las filas, plazo, cada rechazo con su código, sin carpeta, carpeta suspendida, otra en curso, programa cambiado con la caja abierta, líneas de aviso, hash que cambia con cada campo, CHECK igual a `RUN_RESULT_CODES` y `RUN_STATES`, `running` → `uncertain`, `completed` sin aprobación rechazada por la base).
   - Control negativo: mutantes M1, M11 y M13.
-- [x] 4.2 Migración `017_workspace_runs.sql` y listas de migraciones de los tests.
+- [x] 4.2 Migración `018_workspace_runs.sql` y listas de migraciones de los tests.
   - Oráculo: `tests/unit/test_storage.py`, `tests/security/test_sql_values.py` y los tests de orden de migraciones (`test_workspace_audit.py`, `test_workspace_write_audit.py`, `test_shell_agent.py`, `test_response_mode.py`).
 
 ## 5. La orden `/run` en la conversación
@@ -80,7 +80,7 @@ Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run`
 - [x] 7.2 Sin código por plataforma.
   - Oráculo: `tests/unit/test_portability.py` en verde; `grep -n "sys.platform\|os.name\|fcntl\|msvcrt" harness/workspace/run*.py` sin aciertos.
 - [x] 7.3 Control negativo del test estructural: `test_the_oracle_flags_every_form` comprueba que el oráculo marca `subprocess`, `os.system`, `shell=True`, `asyncio.create_subprocess_*` y una segunda llamada al arranque.
-- [x] 7.4 Documentación: `SECURITY.md` («Ejecutar órdenes en la carpeta de trabajo»), `docs/security/sec-matrix.md` (SEC-17 y sus mutaciones), `docs/security/sec-states.json`, `scripts/check_sec_matrix.py` (17 filas), `docs/security/known-debt.md` (19), runbook `docs/runbook/workspace-tools.md` («Ejecutar una orden (code-run)»).
+- [x] 7.4 Documentación: `SECURITY.md` («Ejecutar órdenes en la carpeta de trabajo»), `docs/security/sec-matrix.md` (SEC-17 y sus mutaciones), `docs/security/sec-states.json`, `scripts/check_sec_matrix.py` (17 filas), `docs/security/known-debt.md` (20), runbook `docs/runbook/workspace-tools.md` («Ejecutar una orden (code-run)»).
   - Oráculo: `uv run python scripts/check_sec_matrix.py` dice PASS con 17 filas; `scripts/check_public_safety.py` PASS.
 - [x] 7.5 `openspec validate --all --strict`.
 - [x] 7.6 Puerta rápida sin Edge (`verify-fast.sh`) en el árbol limpio del último commit: `verify-fast (no Edge): PASS on <sha>` (el SHA está en el PR).

@@ -48,14 +48,14 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 - **Qué:** la conversación guarda su entorno al empezar. Un nombre sin separador se busca con `shutil.which` sobre ese PATH reducido a entradas absolutas (`pinned_path`); una ruta (`./tool`, `bin/x`) se resuelve contra la carpeta de la orden. La caja muestra la ruta absoluta encontrada (`found`) y, si es un enlace, el nombre del fichero real. La identidad del fichero (`dev`, `ino`, tamaño, `mtime_ns`) entra en el hash y se comprueba otra vez justo antes de arrancar (`executable_changed`). Se arranca la ruta `found`, no el nombre.
 - **Por qué:** una entrada relativa o vacía del PATH (`.`) haría que un `python` de la carpeta, escrito por el modelo, ganase al del sistema. Fijar el PATH al arranque impide que algo cambie la búsqueda durante la sesión.
 - **Alternativas rechazadas:** buscar en el PATH vivo (cambia entre la caja y el arranque); exigir siempre ruta absoluta (incómodo y no más seguro: la persona copiaría lo que viera); arrancar por nombre (el sistema volvería a buscar).
-- **Impacto:** spec «El programa se resuelve en el PATH del arranque»; mutantes M8 y M13. **Windows:** `shutil.which` busca también en la carpeta actual y usa `PATHEXT` (deuda 19).
+- **Impacto:** spec «El programa se resuelve en el PATH del arranque»; mutantes M8 y M13. **Windows:** `shutil.which` busca también en la carpeta actual y usa `PATHEXT` (deuda 20).
 
 ### D3 · Shells, elevación y escapes rechazados por nombre
 
 - **Qué:** se rechazan con `program_refused`, por el nombre encontrado y por el del fichero real, sin mayúsculas y sin `.exe`: `sh bash zsh dash ksh mksh fish csh tcsh ash busybox cmd powershell pwsh wsl osascript`, `sudo doas su pkexec runas`, `env setsid nohup disown daemonize start-stop-daemon`, y cualquier `.bat`/`.cmd`.
 - **Por qué:** un shell como programa reabre todo lo que D1 cierra (`bash -c "..."`); la elevación pediría contraseña con stdin cerrado o correría como root; `setsid`/`nohup` sacan el proceso del grupo y burlan D7. Windows ejecuta los `.bat`/`.cmd` a través de `cmd.exe` aunque no haya shell.
 - **Alternativas rechazadas:** lista de programas permitidos (no hay una que sirva a pytest, npm, make, cargo, go…); no rechazar nada (la caja sería la única barrera contra `bash -c`).
-- **Impacto:** es un **badén**, no una frontera: `python -c "import os; os.system(...)"` o un script de la carpeta pueden lanzar un shell igualmente. La deuda 19 lo dice. Mutante M4.
+- **Impacto:** es un **badén**, no una frontera: `python -c "import os; os.system(...)"` o un script de la carpeta pueden lanzar un shell igualmente. La deuda 20 lo dice. Mutante M4.
 
 ### D4 · Un programa de la carpeta se permite, con una línea de aviso
 
@@ -85,7 +85,7 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 - **Por qué:** un `pytest -n` o un servidor de prueba dejan hijos; sin terminar el grupo seguirían vivos. Una orden que lee stdin esperaría para siempre. Dos órdenes a la vez mezclarían la salida y las cajas.
 - **Medido:** ver la tabla de Context. La cota de fin del árbol es `TREE_END_BOUND_S` = 6 s (los 4 s de `_end_tree` más el vaciado y holgura).
 - **Alternativas rechazadas:** `process.kill()` solo del líder (deja los hijos: mutante M5 lo demuestra); un pty (complica Windows y abre la puerta a programas interactivos); varias a la vez (sin caso de uso en este corte).
-- **Impacto:** spec «Plazo que termina todo el árbol»; mutantes M5, M6 y M12. **POSIX:** si el propio harness muere, nadie termina el grupo (deuda 19).
+- **Impacto:** spec «Plazo que termina todo el árbol»; mutantes M5, M6 y M12. **POSIX:** si el propio harness muere, nadie termina el grupo (deuda 20).
 
 ### D8 · Salida acotada como texto ajeno
 
@@ -125,7 +125,7 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 - **Qué:** cada ejecución pide su caja. El diseño seguro para el corte siguiente: una regla es el argv **exacto** + la carpeta relativa + la identidad del programa (ruta real y SHA-256 del fichero), por carpeta de trabajo (HMAC), guardada en la base con su caja propia, listable (`/run rules`) y revocable, que nunca vale si una palabra nombra una ruta fuera de la carpeta ni si el programa es de la carpeta o lo escribió el harness, y que **no** cubre el código que la orden ejecuta (un `conftest.py` nuevo). Las ejecuciones por regla quedan auditadas igual.
 - **Por qué:** «permitir `pytest`» es permitir lo que el modelo escriba en los tests. Sin medir cuántas cajas molesta pedir, no se abre esa puerta.
 - **Alternativas rechazadas:** reglas por prefijo o por programa (`pytest *`: cualquier argumento, `--rootdir=/`); reglas en un fichero de la carpeta (el modelo las escribiría).
-- **Impacto:** ninguno en las specs de este corte; deuda 19.
+- **Impacto:** ninguno en las specs de este corte; deuda 20.
 
 ### D11 · La costura del bucle, sin conectar
 
@@ -136,7 +136,7 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 
 ### D12 · Auditoría: qué en claro y qué con HMAC
 
-- **Qué:** migración `017_workspace_runs.sql` (la 016 la ocupa PR #55; 017 es la siguiente libre sobre `develop` + #55). `tool_calls` lleva `tool='run'`, `operation='write'`, y los códigos cerrados de `tool_calls`. `workspace_runs` lleva en claro: origen (`person`/`model`), código (CHECK con la lista exacta `RUN_RESULT_CODES`), aprobación, medio, estado (`refused`, `not_approved`, `running`, `completed`, `uncertain`), el programa **solo** si es un nombre simple (`[A-Za-z0-9._+-]{1,64}`, GLOB en la base), número de palabras y bytes del argv, si está dentro y si lo escribió el harness, plazo, código de salida, motivo de parada, si el árbol terminó, bytes de cada flujo, redacciones, duración y horas. Con HMAC (clave local): argv y carpeta. Nunca: una palabra, una ruta, la salida, el entorno. Una fila `completed` sin aprobación concedida la rechaza la base.
+- **Qué:** migración `018_workspace_runs.sql` (`develop` llega a 016 y PR #62 toma 017, que se mergea antes: orden #62, #60, #63, #61). `tool_calls` lleva `tool='run'`, `operation='write'`, y los códigos cerrados de `tool_calls`. `workspace_runs` lleva en claro: origen (`person`/`model`), código (CHECK con la lista exacta `RUN_RESULT_CODES`), aprobación, medio, estado (`refused`, `not_approved`, `running`, `completed`, `uncertain`), el programa **solo** si es un nombre simple (`[A-Za-z0-9._+-]{1,64}`, GLOB en la base), número de palabras y bytes del argv, si está dentro y si lo escribió el harness, plazo, código de salida, motivo de parada, si el árbol terminó, bytes de cada flujo, redacciones, duración y horas. Con HMAC (clave local): argv y carpeta. Nunca: una palabra, una ruta, la salida, el entorno. Una fila `completed` sin aprobación concedida la rechaza la base.
 - **Por qué:** el nombre del programa sirve para auditar («¿qué corrió?») sin exponer argumentos (`--token=…`, rutas personales). El HMAC permite reconocer la misma orden sin guardarla.
 - **Alternativas rechazadas:** guardar argv en claro (credenciales en argumentos); no guardar el programa (la auditoría no diría nada útil).
 - **Impacto:** spec «Auditoría de una ejecución sin contenido»; `tests/unit/test_storage.py`, `tests/security/test_sql_values.py`.
@@ -167,19 +167,19 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 9. Aprobación por ejecución; sin «permitir siempre» (diseño en D10).
 10. `/run` muestra la salida y no la envía; el bucle la enviará según `/workspace send`.
 11. Auditoría: programa en claro si es un nombre simple; argv y carpeta con HMAC; la salida nunca.
-12. Migración 017; fila SEC-17.
+12. Migración 018; fila SEC-17.
 13. Una ejecución a la vez por proceso; otra se rechaza con `workspace_busy`.
 14. Arranque con la utilidad del SDK y stderr por tubería.
 15. Máximo 5 ejecuciones por bucle.
 
 ## Risks / Trade-offs
 
-- [Sin sandbox: la orden aprobada hace lo que la cuenta puede] -> la caja lo dice en cada ejecución; aprobación por ejecución; sin «permitir siempre»; deuda 19.
+- [Sin sandbox: la orden aprobada hace lo que la cuenta puede] -> la caja lo dice en cada ejecución; aprobación por ejecución; sin «permitir siempre»; deuda 20.
 - [Aprobar `pytest` aprueba el código de la carpeta, que el modelo pudo escribir] -> la caja lo dice; las escrituras del modelo pasaron por su propia caja con el diff; línea `inside` si el programa es de la carpeta.
-- [Un proceso que llama a `setsid` o se demoniza sobrevive al fin del árbol] -> `setsid`/`nohup` rechazados como programa; el resto, deuda 19 (igual que la deuda 9 de MCP).
-- [Si el harness muere, el grupo POSIX queda huérfano] -> la fila queda `running` y pasa a `uncertain` al recuperar; no se repite; deuda 19. En Windows el Job Object lo termina al cerrarse el handle.
+- [Un proceso que llama a `setsid` o se demoniza sobrevive al fin del árbol] -> `setsid`/`nohup` rechazados como programa; el resto, deuda 20 (igual que la deuda 9 de MCP).
+- [Si el harness muere, el grupo POSIX queda huérfano] -> la fila queda `running` y pasa a `uncertain` al recuperar; no se repite; deuda 20. En Windows el Job Object lo termina al cerrarse el handle.
 - [Ventana entre la comprobación de identidad y el arranque (milisegundos)] -> igual que la deuda 16/18: el atacante del diseño no es un proceso concurrente con la cuenta de la persona.
-- [La red no se bloquea] -> no hay forma portable desde la biblioteca estándar; deuda 19.
+- [La red no se bloquea] -> no hay forma portable desde la biblioteca estándar; deuda 20.
 - [Funciones privadas del SDK] -> deuda 5; el test estructural y los tests de árbol fallan si cambian.
 - [`shutil.which` en Windows busca en la carpeta actual] -> NOT RUN; la caja muestra la ruta absoluta encontrada.
 
@@ -198,7 +198,7 @@ Mismo código, sin ramas por plataforma (`tests/unit/test_portability.py`). Sin 
 
 ## Migration Plan
 
-Migración aditiva `017`; las bases anteriores la toman al abrir. Revertir: no usar `/run`; la tabla queda sin filas nuevas.
+Migración aditiva `018`; las bases anteriores la toman al abrir. Revertir: no usar `/run`; la tabla queda sin filas nuevas.
 
 ## Open Questions
 
