@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -53,6 +53,25 @@ class WriteOutcome:
     detail: str
     call_id: str
     sha256: str | None = None
+
+
+@dataclass
+class WriteGuard:
+    """agent-by-default D5 (independent review of #60, ALTA-1): what one loop's writes must
+    not ask again. A change is known by its effect, the file it writes and the SHA-256 of the
+    bytes it would leave there, not by the words of its step: an edit with one more line of
+    context, or a `write` of the same text, is the same change."""
+
+    rejected: set[tuple[str, str]] = field(default_factory=set)
+
+    def blocks(self, change: Change) -> bool:
+        return (change.relative, change.new_sha256) in self.rejected
+
+    def reject(self, change: Change) -> None:
+        self.rejected.add((change.relative, change.new_sha256))
+
+
+ALREADY_REJECTED = "already_rejected"
 
 
 @dataclass(frozen=True)
@@ -128,7 +147,7 @@ def ask(asker: Asker, header: list[str], rows: list[str], approval_hash: str,
 
 def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
                data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
-               source: str, asker: Asker) -> WriteOutcome:
+               source: str, asker: Asker, guard: WriteGuard | None = None) -> WriteOutcome:
     """One file change, from its arguments to its rows (see the module docstring). An error
     the harness did not foresee (review of `1adfc1f`, finding 3) never ends the conversation:
     before the publication it leaves a `refused`/`write_failed` row and nothing written; while
@@ -136,7 +155,7 @@ def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn
     try:
         return _run_change(tool, arguments, call, conn=conn, key=key, data_dir=data_dir,
                            root=root, folder=folder, reads=reads, session=session,
-                           source=source, asker=asker)
+                           source=source, asker=asker, guard=guard)
     except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
         kind = "create" if tool == "write" else "edit"
         detail = f"an unexpected error ({type(exc).__name__})"  # the line adds the rest
@@ -150,7 +169,7 @@ def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn
 
 def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
                 data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
-                source: str, asker: Asker) -> WriteOutcome:
+                source: str, asker: Asker, guard: WriteGuard | None = None) -> WriteOutcome:
     recover_writes(conn, data_dir)
     kind = "create" if tool == "write" else "edit"
     started = time.monotonic()
@@ -164,14 +183,23 @@ def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, con
         call_id = record_write(conn, key, call, kind=kind, code=refused.code, state="refused",
                                duration_ms=took())
         return WriteOutcome("refused", refused.code, refused.detail, call_id)
+    sizes = {"old_bytes": len(change.old_raw) if change.old_raw is not None else None,
+             "new_bytes": len(change.new_raw), "diff_bytes": change.diff_bytes}
+    if guard is not None and guard.blocks(change):
+        # Not asked: the person already rejected this effect in this loop. The row says it was
+        # never asked (`not_asked`) and nothing was written.
+        call_id = record_write(conn, key, call, kind=kind, code=OK, state="not_approved",
+                               approval="not_asked", duration_ms=took(), **sizes)
+        return WriteOutcome("not_approved", ALREADY_REJECTED, "the person rejected this same "
+                            "change in this loop; it is not asked again", call_id)
     approval_hash = change_hash(change, session=session, source=source, folder=folder)
     asked = asker.clock()
     expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
-    sizes = {"old_bytes": len(change.old_raw) if change.old_raw is not None else None,
-             "new_bytes": len(change.new_raw), "diff_bytes": change.diff_bytes}
     header = header_lines(change, where=str(root.path), folder=folder, source=source,
                           approval_hash=approval_hash, expires=expires)
     state, means = ask(asker, header, list(change.diff), approval_hash, asked)
+    if state == "rejected" and guard is not None:
+        guard.reject(change)
     if state != "granted":
         # The box was shown and the harness refused nothing: the code is `ok`, and what the
         # person decided is the `approval` column.
@@ -300,7 +328,8 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
                                  data_dir=setting.data_dir, root=folder_state.root,
                                  folder=folder, reads=folder_state.reads,
                                  session=str(request.session_id),
-                                 source=f"plan {plan_id}, step {position}", asker=asker)
+                                 source=f"plan {plan_id}, step {position}", asker=asker,
+                                 guard=setting.write_guard)
         view.say(outcome_line(where, outcome))
         results.append(StepResult(
             position, step.id, step.server, step.tool,
@@ -312,6 +341,8 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
     status = "completed" if stopped is None else "failed"
     error = None if stopped is None else (stopped.code if stopped.status == "not_approved"
                                           else "tool_error")
+    if error == ALREADY_REJECTED:
+        error = "rejected"  # the person's own rejection, of this same change, earlier
     if cut:
         status, error = "interrupted", "interrupted"
     _plan_finished(conn, plan_id, setting.clock(), status, stopped_at, error)

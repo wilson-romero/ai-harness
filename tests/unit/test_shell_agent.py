@@ -547,7 +547,8 @@ def test_a_plan_inside_a_result_is_never_the_model_s(conn, data_dir, tmp_path, h
 # -- consent -------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("environ", [{"HARNESS_LOOP_PROVIDERS": "copilot"}, OFF])
+@pytest.mark.parametrize("environ", [{"HARNESS_LOOP_PROVIDERS": "copilot"}, OFF,
+                                     {"HARNESS_LOOP_PROVIDERS": " "}])
 def test_without_consent_nothing_leaves_the_machine(conn, data_dir, mcp, environ):
     provider = LoopMock(THREE)
     terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ=environ)
@@ -556,12 +557,12 @@ def test_without_consent_nothing_leaves_the_machine(conn, data_dir, mcp, environ
     assert "HARNESS_LOOP_PROVIDERS does not name mock; nothing was sent" in terminal.text
 
 
-@pytest.mark.parametrize("environ", [{}, {"HARNESS_LOOP_PROVIDERS": ""}])
-def test_unset_the_agent_runs_for_every_provider(conn, data_dir, mcp, environ):
+def test_unset_the_agent_runs_for_every_provider(conn, data_dir, mcp):
     """agent-by-default D1 (owner decision of 2026-11-29): no variable is needed; before it,
-    an unset `HARNESS_LOOP_PROVIDERS` refused `/agent`."""
+    an unset `HARNESS_LOOP_PROVIDERS` refused `/agent`. Set but blank is `none` (review of
+    #60, BAJA-3)."""
     provider = LoopMock(THREE)
-    _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ=environ)
+    _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ={})
     assert provider.calls == 3 and _loops(conn) == [("completed", "answer", 3, 5, 0)]
 
 

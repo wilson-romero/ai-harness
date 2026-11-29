@@ -124,8 +124,12 @@ INTERRUPTED_EXIT = 130  # Ctrl+C stopped the provider's opening: the usual code 
 MAX_QUESTION_BYTES = 64 * 1024
 MAX_FILE_BYTES = MAX_INPUT_BYTES
 MAX_COMPLETIONS = 200
+# Independent review of #60, MEDIA-1: plan mode writes nothing, but what it reads goes to the
+# provider as for a message; every line that names /plan says both.
+PLAN_SAID = ("/plan only plans: what it reads goes to the provider as for a message (/workspace "
+             "send off stops it), and it writes nothing")
 STYLED_HINT = (
-    "Type what you want and press Enter; every file change asks you first. /plan only plans.",
+    f"Type what you want and press Enter; every file change asks you first. {PLAN_SAID}.",
     "/help lists the commands; Tab completes them. Ctrl+C interrupts (never resent); /exit "
     "leaves.",
 )
@@ -143,10 +147,12 @@ COMMAND_FOLDER = "/workspace PATH"
 # agent-by-default D4, on the line that sets a work folder: writes never go without a box.
 WRITES_SAID = ("changes always ask: a message can propose to create or edit files, each one "
                "shown as its exact diff in its own box, and nothing is written unless you "
-               "approve it; /plan only plans")
+               f"approve it; {PLAN_SAID}")
 # agent-by-default D1: why a plain message goes as plain chat, said once per run.
 AGENT_OFF = ("the agent is off for {provider} ({env}); plain messages go as plain chat and "
              "/agent is refused")
+BLANK_PROVIDERS = ("{env} is set but blank, which means no provider; unset it to let the "
+                   "agent run for every provider")
 FILE_OPEN = "<<<FICHERO {nonce}"
 FILE_CLOSE = "FICHERO {nonce}>>>"
 
@@ -663,8 +669,8 @@ class Conversation:
     def _header(self) -> None:
         session = self._session
         assert session is not None
-        hint = ("Type what you want and press Enter; every file change asks you first, and /plan "
-                "only plans. /help lists the commands; /exit or end of input leaves. Ctrl+C "
+        hint = (f"Type what you want and press Enter; every file change asks you first. "
+                f"{PLAN_SAID}. /help lists the commands; /exit or end of input leaves. Ctrl+C "
                 "interrupts a question; nothing is resent.")
         if isinstance(self._terminal, StyledTerminal):
             columns = self._deps.columns()
@@ -688,6 +694,10 @@ class Conversation:
         if not self._loop_enabled():
             self._say(AGENT_OFF.format(provider=terminal_safe(self._deps.provider.name),
                                        env=PROVIDERS_ENV))
+            environ = self._environ()
+            if PROVIDERS_ENV in environ and not environ[PROVIDERS_ENV].strip():
+                # Independent review of #60, BAJA-3: only an unset variable means every one.
+                self._say(BLANK_PROVIDERS.format(env=PROVIDERS_ENV))
 
     def _status_line(self) -> str:
         """From the session held now and the configured provider: nothing foreign (D5)."""

@@ -87,8 +87,8 @@ TABLE: tuple[CommandSpec, ...] = (
                 positional=(PATH,)),
     # agent-by-default D2: plan mode, the loop of reads with no write tool; typed in full.
     CommandSpec("plan", 1, None, "/plan [--box] QUESTION",
-                "plan mode: the model reads and replies with what it would do; nothing is "
-                "written",
+                "plan mode: the model reads (what it reads goes to the provider, as for a "
+                "message) and replies with what it would do; nothing is written",
                 positional=(TEXT,), options=(BOX,), full_name_only=True),
     # agent-by-default D8: a plain message is the agent; /agent is its alias (with --box, and
     # refused, nothing sent, where the agent cannot run). Typed in full like /plan.

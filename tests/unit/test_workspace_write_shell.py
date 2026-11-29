@@ -17,6 +17,7 @@ import pytest
 from harness.mcp.config import LoadedConfig
 from harness.mcp.plan import Plan, Refusal, read_plan
 from harness.mcp.plan_prompt import build_catalogue
+from harness.shell.conversation import PLAN_SAID
 from harness.workspace import session as workspace
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder
@@ -312,7 +313,7 @@ def test_the_launch_folder_says_changes_always_ask(conn, data_dir, folder):
            "and what it reads goes to mock without asking" in text
     assert "changes always ask: a message can propose to create or edit files, each one shown " \
            "as its exact diff in its own box, and nothing is written unless you approve it; " \
-           "/plan only plans; /workspace off removes it" in text
+           f"{PLAN_SAID}; /workspace off removes it" in text
 
 
 def test_with_sending_on_by_default_a_write_still_asks_its_box(conn, data_dir, folder):

@@ -89,14 +89,21 @@ def _report(plan, *texts: str, status: str = "completed") -> PlanReport:
 # -- the settings --------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("environ", [{}, {"HARNESS_LOOP_PROVIDERS": ""},
-                                     {"HARNESS_LOOP_PROVIDERS": "  "}])
-def test_the_settings_default_to_five_turns_and_every_provider(environ):
+def test_the_settings_default_to_five_turns_and_every_provider():
     """agent-by-default D1 (owner decision of 2026-11-29): real use needs no variable. Before
     it, unset meant no provider (code-mode A3)."""
-    settings = loop_settings(environ)
+    settings = loop_settings({})
     assert (settings.max_turns, settings.providers) == (5, None)
     assert settings.allows("mock") and settings.allows("copilot")
+
+
+@pytest.mark.parametrize("value", ["", "  ", " , ", "\t"])
+def test_a_variable_set_but_blank_allows_no_provider(value):
+    """Independent review of #60, BAJA-3: only an unset variable means every provider; one
+    written and left blank never opens more than `none`."""
+    settings = loop_settings({"HARNESS_LOOP_PROVIDERS": value})
+    assert settings.providers == frozenset()
+    assert not settings.allows("mock") and not settings.allows("copilot")
 
 
 @pytest.mark.parametrize("raw", ["none", " none ", "none,"])

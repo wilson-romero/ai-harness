@@ -34,7 +34,8 @@ LAUNCH = "the folder chat started in"
 # agent-by-default D4: the line says plainly that every change asks.
 WRITES = ("changes always ask: a message can propose to create or edit files, each one shown as "
           "its exact diff in its own box, and nothing is written unless you approve it; /plan "
-          "only plans")
+          "only plans: what it reads goes to the provider as for a message (/workspace send off "
+          "stops it), and it writes nothing")
 OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
 
 

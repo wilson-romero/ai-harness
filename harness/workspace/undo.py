@@ -153,6 +153,25 @@ def _read_record(path: Path) -> bytes:
         os.close(fd)
 
 
+def created_path(data_dir: Path, call_id: str, *, key: bytes,
+                 row_path_hmac: str | None) -> str | None:
+    """The path a creation of this session wrote, from its own copy, only when the copy is the
+    harness's, of a creation, and names the file its row's keyed hash names; else None. Used
+    to say which created file `/undo` leaves in place (agent-by-default D6)."""
+    try:
+        record = json.loads(_read_record(undo_dir(data_dir) / f"{call_id}.json").decode("ascii"))
+    except (WorkspaceRefused, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("format") != UNDO_FORMAT:
+        return None
+    relative = record.get("path")
+    if record.get("call_id") != call_id or record.get("kind") != "create" or \
+            not isinstance(relative, str) or row_path_hmac is None or \
+            path_hmac(key, relative) != row_path_hmac:
+        return None
+    return relative
+
+
 def _hex64(value) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(
         c in "0123456789abcdef" for c in value)

@@ -114,8 +114,10 @@ def demo() -> list[str]:
         step("(1) a plain message: read, a proposed edit, its box, approved, the answer")
         text, provider = converse([ASK], {_turn(1): plan_reply(read), _turn(2): plan_reply(edit),
                                           _turn(3): FINAL}, [CODE])
-        check("Type what you want and press Enter; every file change asks you first, and "
-              "/plan only plans." in text, "the start line does not say a message is the agent")
+        check("Type what you want and press Enter; every file change asks you first. /plan "
+              "only plans: what it reads goes to the provider as for a message (/workspace send "
+              "off stops it), and it writes nothing." in text,
+              "the start line does not say a message is the agent and what /plan sends")
         check(len(provider.prompts) == 3 and "workspace.edit(" in provider.prompts[0],
               "the message did not go as the agent with the writes offered")
         check("def greet" in provider.prompts[1], "the read did not go back to the model")

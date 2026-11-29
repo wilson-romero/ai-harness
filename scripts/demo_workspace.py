@@ -311,7 +311,9 @@ def demo_b2(base: Path, built) -> None:
     check(f"({launched}); type what you want: the model may read files here and what it reads "
           "goes to mock without asking; changes always ask: a message can propose to create "
           "or edit files, each one shown as its exact diff in its own box, and nothing is "
-          "written unless you approve it; /plan only plans; /workspace send off stops sending; "
+          "written unless you approve it; /plan only plans: what it reads goes to the provider as "
+          "for a message (/workspace send off stops it), and it writes nothing; /workspace send "
+          "off stops sending; "
           "/workspace off removes it" in text
           and len(provider.prompts) == 2, "the launch line did not say it, or nothing went")
 

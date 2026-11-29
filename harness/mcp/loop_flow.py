@@ -4,8 +4,10 @@ Since agent-by-default (owner decision of 2026-11-29) this is what a plain messa
 the agent applies, `/agent` is its alias, and `/plan` runs it as plan mode (reads only). A
 turn's plan of writes of the work folder goes to the writer the caller gave (one box per
 file, `write_flow.run_write_plan`); what became of each change goes back in the next turn
-(`loop.write_state`), and the bounds of D5 hold: at most `MAX_LOOP_WRITES` boxes per loop, a
-change the person rejected is never asked again in the same loop, and a box not answered
+(`loop.write_state`), and the bounds of D5 hold: at most `MAX_LOOP_WRITES` changes per loop;
+a change the person rejected is never asked again in the same loop, known by its effect (the
+file and the bytes it would leave, `write_flow.WriteGuard`), and proposing it again stops the
+loop; the rejection after `MAX_LOOP_REJECTIONS` stops the loop too; and a box not answered
 (expired, undecided, Ctrl+C) stops the loop.
 
 The loop, turn by turn (a turn is exactly one question to the provider):
@@ -69,6 +71,7 @@ from harness.mcp import plan_flow
 from harness.mcp.audit import args_key
 from harness.mcp.loop import (
     CORRECTIONS,
+    MAX_LOOP_REJECTIONS,
     MAX_LOOP_WRITES,
     LoopSettings,
     TurnNotClean,
@@ -88,6 +91,7 @@ from harness.storage import repositories as repo
 from harness.storage.database import transaction
 from harness.storage.locks import NamedLock
 from harness.text.safe_text import safe_line
+from harness.workspace.write_flow import ALREADY_REJECTED, WriteGuard
 
 AGENT_COMMAND = "/agent"
 # A plan that ended so is the harness stopping itself, not something the model can act on:
@@ -304,7 +308,8 @@ class _Loop:
         self.turn: _Turn | None = None
         # Each step of a plan says it starts (from the executor's thread, through the
         # conversation's loop): the panel shows `running step k of n`.
-        self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP)
+        self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP,
+                                           write_guard=WriteGuard())
         self.provider_name, self.state, self.record = provider_name, state, record
         # A synthetic provider's content never leaves the machine: it gets the line only. Any
         # other is asked once, in the box, before the first turn that carries results (A3-14).
@@ -316,6 +321,7 @@ class _Loop:
         # counts against MAX_LOOP_WRITES, and a change the person rejected is not asked again.
         self.writes = setting.run_writes is not None
         self.writes_asked = 0
+        self.rejections = 0
         self.rejected: set[tuple[str, bytes]] = set()
         self.config = setting.load_config()
         self.catalogue = build_catalogue(self.config, writes=self.writes)
@@ -546,8 +552,19 @@ class _Loop:
             if result is None or result.status == "not_run":
                 continue
             self.writes_asked += 1  # every change tried counts, asked or refused before
+            if result.status == "denied" and result.error_code == ALREADY_REJECTED:
+                self.view.say(f"{self.tag}: the model proposed again a change you rejected in "
+                              "this loop (the same file with the same result); it is not asked "
+                              "again, nothing was written, and the loop stops")
+                raise _Stop("stopped", "not_approved")
             if result.status == "denied" and result.error_code == "rejected":
                 self.rejected.add((step.tool, step.canonical_arguments))
+                self.rejections += 1
+                if self.rejections > MAX_LOOP_REJECTIONS:
+                    self.view.say(f"{self.tag}: you rejected {self.rejections} changes in this "
+                                  f"loop; after {MAX_LOOP_REJECTIONS} the next rejection ends "
+                                  "it: nothing more is asked or sent, and the loop stops")
+                    raise _Stop("stopped", "not_approved")
             elif result.status == "denied":
                 self.view.say(f"{self.tag}: the change was not answered ({result.error_code}); "
                               "nothing was written, and the loop stops")

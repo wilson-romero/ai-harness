@@ -348,3 +348,137 @@ def test_the_start_help_and_completion_say_type_what_you_want_and_plan_only_plan
         BY_NAME["plan"].summary
     assert "alias" in BY_NAME["agent"].summary
     assert "Type what you want" in help_text()
+    # Independent review of #60, MEDIA-1: plan mode writes nothing, but what it reads goes out.
+    assert "what it reads goes to the provider" in STYLED_HINT[0]
+    assert "/workspace send off stops it" in STYLED_HINT[0]
+    assert "what it reads goes to the provider" in BY_NAME["plan"].summary
+
+
+# -- the review of #60 (independent review, 2026-11-29) ----------------------------------------
+
+EDIT_WITH_CONTEXT = {"id": "c", "server": "workspace", "tool": "edit",
+                     "args": {"path": "src/app.py",
+                              "old_lines": ["def greet(name: str) -> str:",
+                                            '    return f"hello, {name}"'],
+                              "new_lines": ["def greet(name: str) -> str:",
+                                            '    return f"hola, {name}"']}}
+
+
+def _edit_to(word: str, sid: str) -> dict:
+    return {"id": sid, "server": "workspace", "tool": "edit",
+            "args": {"path": "src/app.py", "old_lines": ['    return f"hello, {name}"'],
+                     "new_lines": [f'    return f"{word}, {{name}}"']}}
+
+
+def test_the_same_change_worded_otherwise_is_not_asked_again(conn, data_dir, folder):
+    """ALTA-1: a rejected change is known by its effect (the file and the bytes it would
+    leave), not by its words: one more line of context is the same change."""
+    turns = {turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP),
+             turn(3): plan_reply(EDIT_WITH_CONTEXT), turn(4): FINAL}
+    terminal, provider, _ = _run(conn, data_dir, folder, turns, [ASK], ["n", "reject", CODE])
+    assert terminal.text.count("Edit approval requested") == 1 and _app(folder) == APP_BEFORE
+    assert "the model proposed again a change you rejected in this loop (the same file with " \
+           "the same result)" in terminal.text
+    assert len(provider.prompts) == 3
+    assert _loops(conn) == [("stopped", "not_approved", 3)]
+    assert rows(conn, "SELECT approval, state FROM workspace_writes ORDER BY rowid") == [
+        ("rejected", "not_approved"), ("not_asked", "not_approved")]
+
+
+def test_the_third_rejection_in_a_loop_stops_it(conn, data_dir, folder):
+    """ALTA-1: two rejected boxes go back to the model; the third ends the loop."""
+    turns = {turn(1): plan_reply(READ_APP), turn(2): plan_reply(_edit_to("hola", "a1")),
+             turn(3): plan_reply(_edit_to("buenas", "a2")),
+             turn(4): plan_reply(_edit_to("hey", "a3")), turn(5): FINAL}
+    terminal, provider, _ = _run(conn, data_dir, folder, turns, [ASK],
+                                 ["n", "reject"] * 3 + [CODE])
+    assert terminal.text.count("Edit approval requested") == 3 and _app(folder) == APP_BEFORE
+    assert "you rejected 3 changes in this loop; after 2 the next rejection ends it" \
+        in terminal.text
+    assert len(provider.prompts) == 4  # the first two rejections went back, the third not
+    assert _loops(conn) == [("stopped", "not_approved", 4)]
+
+
+def test_undo_passes_over_a_created_file_and_undoes_the_edit_before_it(conn, data_dir, folder):
+    """MEDIA-2: a message edits src/app.py and creates docs/todo.md; /undo never deletes, so
+    it names the creation and undoes the edit; a second /undo has nothing to undo."""
+    turns = {turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP, WRITE_TODO),
+             turn(3): FINAL}
+    terminal, _, _ = _run(conn, data_dir, folder, turns, [ASK, "/undo", "/undo"],
+                          [CODE, CODE, CODE])
+    assert _app(folder) == APP_BEFORE and (folder.root / "docs" / "todo.md").exists()
+    assert terminal.text.count("created by the agent, not removed: docs/todo.md; delete it by "
+                               "hand if unwanted") == 2
+    assert terminal.text.count("Undo approval requested") == 1
+    assert rows(conn, "SELECT code, state FROM workspace_undos ORDER BY rowid") == [
+        ("ok", "applied"), ("nothing_to_undo", "refused")]
+
+
+def test_undo_with_only_created_files_refuses_and_names_them(conn, data_dir, folder):
+    turns = {turn(1): plan_reply(WRITE_TODO), turn(2): FINAL}
+    terminal, _, _ = _run(conn, data_dir, folder, turns, [ASK, "/undo"], [CODE, CODE])
+    assert (folder.root / "docs" / "todo.md").exists()
+    assert "created by the agent, not removed: docs/todo.md" in terminal.text
+    assert "refused: undo: created_file" in terminal.text
+    assert "Undo approval requested" not in terminal.text
+
+
+@pytest.mark.parametrize("fault", ["read_back", "refused"])
+def test_no_absolute_path_reaches_the_provider_on_an_error(conn, data_dir, folder, monkeypatch,
+                                                          tmp_path, fault):
+    """BAJA-1: an error after the box (its text names the folder, and so the account) goes
+    back to the model by its kind only."""
+    import harness.workspace.write as write
+    from harness.workspace import write_flow
+    from harness.workspace.codes import WorkspaceRefused
+
+    target = folder.root / "src" / "app.py"
+    if fault == "read_back":
+        real = write.read_back
+
+        def broken(root, relative):
+            if target.read_bytes() == APP_AFTER:  # after publishing
+                raise PermissionError(13, "Permission denied", str(target))
+            return real(root, relative)
+
+        monkeypatch.setattr(write, "read_back", broken)
+    else:
+        def broken(*_a, **_k):
+            raise WorkspaceRefused("target_busy", f"{target} is busy in {tmp_path}")
+
+        monkeypatch.setattr(write_flow, "apply_change", broken)
+    terminal, provider, _ = _run(conn, data_dir, folder, EDIT_TURNS, [ASK], [CODE])
+    assert len(provider.prompts) == 3
+    for prompt in provider.prompts:
+        assert str(tmp_path) not in prompt and str(tmp_path.resolve()) not in prompt
+        assert str(folder.root) not in prompt
+    said = "incierto" if fault == "read_back" else "target_busy"
+    assert said in provider.prompts[2]
+
+
+def test_plan_mode_is_given_no_writer_and_a_message_is(conn, data_dir, folder, monkeypatch):
+    """BAJA-2: the wiring; plan mode's view holds even without it, so this is what kills the
+    mutant that would give plan mode a writer."""
+    import harness.shell.conversation as conversation
+
+    seen = []
+    real = conversation.run_loop
+
+    async def spy(*args, setting, **options):
+        seen.append(setting)
+        return await real(*args, setting=setting, **options)
+
+    monkeypatch.setattr(conversation, "run_loop", spy)
+    _run(conn, data_dir, folder, {turn(1): FINAL}, [f"/plan {ASK}", ASK, f"/agent {ASK}"])
+    assert [(s.plan_mode, s.run_writes is None) for s in seen] == [
+        (True, True), (False, False), (False, False)]
+
+
+def test_a_variable_set_but_blank_turns_the_agent_off_and_says_so(conn, data_dir, folder):
+    """BAJA-3: only an unset HARNESS_LOOP_PROVIDERS means every provider."""
+    terminal, provider, _ = _run(conn, data_dir, folder, EDIT_TURNS, [ASK], [CODE],
+                                 environ={"HARNESS_LOOP_PROVIDERS": "  "})
+    assert "HARNESS_LOOP_PROVIDERS is set but blank, which means no provider; unset it to let " \
+           "the agent run for every provider" in terminal.text
+    assert len(provider.prompts) == 1 and "Instrucciones del harness" not in provider.prompts[0]
+    assert _loops(conn) == [] and _app(folder) == APP_BEFORE

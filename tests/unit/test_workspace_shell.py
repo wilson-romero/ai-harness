@@ -268,7 +268,8 @@ def test_nothing_of_a_file_is_stored(conn, data_dir, folder):
 # agent-by-default D4: the line says plainly that every change asks.
 WRITES = ("changes always ask: a message can propose to create or edit files, each one shown as "
           "its exact diff in its own box, and nothing is written unless you approve it; /plan "
-          "only plans")
+          "only plans: what it reads goes to the provider as for a message (/workspace send off "
+          "stops it), and it writes nothing")
 REAL_PROVIDER_REACH = ("type what you want: the model may read files here and what it reads "
                        f"goes to mock without asking; {WRITES}; /workspace send off stops "
                        "sending; /workspace off removes it")

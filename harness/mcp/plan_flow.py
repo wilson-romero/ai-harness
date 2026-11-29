@@ -150,6 +150,10 @@ class PlanSetting:
     # agent-by-default D2: `/plan` as plan mode: the loop's first turn says it investigates
     # and writes nothing. It only words the question; `run_writes` None is what writes nothing.
     plan_mode: bool = False
+    # agent-by-default D5 (independent review of #60, ALTA-1): the loop's memory of the
+    # changes the person rejected, by their effect (`write_flow.WriteGuard`); None outside a
+    # loop. The writer consults it after preparing a change and before opening its box.
+    write_guard: object | None = None
 
 
 AUTO_READ_ENV = "HARNESS_AUTO_READ"
