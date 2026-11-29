@@ -72,10 +72,11 @@ class SyntheticCopilot:
     # never aria-busy), as the real page did on some sends of 2026-11-28; and one whose done
     # control appears halfway, while the text still streams.
     quiet_for: tuple[str, ...] = ()
+    quiet_in: tuple[str, ...] = ()  # every reply sent in these modes, quiet as well
     early_done_for: tuple[str, ...] = ()
 
-    def reply_shape(self, prompt: str) -> dict[str, bool]:
-        return {"quiet": any(m in prompt for m in self.quiet_for),
+    def reply_shape(self, prompt: str, mode: str | None = None) -> dict[str, bool]:
+        return {"quiet": any(m in prompt for m in self.quiet_for) or mode in self.quiet_in,
                 "early_done": any(m in prompt for m in self.early_done_for)}
 
     def __post_init__(self) -> None:
@@ -277,7 +278,7 @@ def _handler(app: SyntheticCopilot) -> type[BaseHTTPRequestHandler]:
                 conversation, reply = app.receive(data.get("conversation"), data["prompt"],
                                                   data.get("mode"), data.get("list_open"))
                 self._json({"conversation": conversation, "reply": reply,
-                            "html": rich_reply(data["prompt"])} | app.reply_shape(data["prompt"]))
+                            "html": rich_reply(data["prompt"])} | app.reply_shape(data["prompt"], data.get("mode")))
             elif path == "/api/mode":
                 with app._lock:
                     app.mode_events.append(str(json.loads(body).get("mode")))

@@ -1803,26 +1803,63 @@ def end_detail(samples: list[Sample], locators: Locators, *, prompt: int, mode: 
     }
 
 
-def fast_valid(met: int, early: int, unjudged: int, sends: int, planned: int) -> bool:
-    """A fast-end rule is valid when present (real-page runs of 2026-11-28): every planned
-    send was made, the rule was never early, it never fired where the end could not be
-    judged, and it was met on at least half the planned sends. Where its signal does not
-    show, the provider ends by the stability window, as without the rule."""
-    return sends == planned and early == 0 and unjudged == 0 and 2 * met >= planned > 0
+CHECK_PROMPTS = (5, 6)  # 1-based numbers in SPEED_PROMPTS: the long prompt and the search one
+NOT_FIRED = {"met": False, "early": False, "fired": False, "delay_ms": None}
+
+
+def judge_fast(rows: list[tuple[str, int | None, dict]], planned: int) -> tuple[list[str], list[str]]:
+    """The modes a fast-end rule is valid in when present, and why it is not, in fixed words
+    (D11 and the review of 99d55e7). `rows` are (mode, prompt, result) of every end send.
+
+    On the whole run: every planned send made, never early, never fired where the end could
+    not be judged (no marker in the read turn); otherwise no mode. Then in each mode: met on
+    at least half of that mode's sends, and met (judged, not early) on each of the prompts
+    5 and 6 the mode sent, at least one of them. Where the signal does not show, the
+    provider ends by the stability window, as without the rule."""
+    reasons = []
+    if len(rows) != planned or planned <= 0:
+        reasons.append("not every planned send was made")
+    early = sum(r["early"] for _, _, r in rows)
+    unjudged = sum(bool(r.get("fired", r["met"])) and not r["met"] for _, _, r in rows)
+    if early:
+        reasons.append("early")
+    if unjudged:
+        reasons.append(f"fired {unjudged} time(s) where the end could not be judged")
+    whole_run = list(reasons)  # a reason of the whole run refuses the rule in every mode
+    modes = []
+    for mode in sorted({m for m, _, _ in rows}):
+        mine = [(prompt, r) for m, prompt, r in rows if m == mode]
+        met = sum(r["met"] for _, r in mine)
+        why = []
+        if met == 0 or 2 * met < len(mine):
+            why.append("met on fewer than half")
+        checked = [n for n in CHECK_PROMPTS if any(prompt == n for prompt, _ in mine)]
+        if not checked:
+            why.append("neither prompt 5 nor 6 sent")
+        for n in checked:
+            if not any(prompt == n and r["met"] and not r["early"] for prompt, r in mine):
+                why.append(f"prompt {n} never met")
+        if why:
+            reasons += [f"{mode}: {w}" for w in why]
+        else:
+            modes.append(mode)
+    return ([] if whole_run else modes), reasons
 
 
 def summarise_fast(sends: list[dict], planned: int) -> dict:
     names = sorted({name for send in sends for name in send["rules"]})
     summary = {}
     for name in names:
-        results = [send["rules"].get(name, {"met": False, "early": False, "delay_ms": None})
-                   for send in sends]
+        rows = [(send.get("mode", "auto"), (send.get("detail") or {}).get("prompt"),
+                 send["rules"].get(name, NOT_FIRED)) for send in sends]
+        results = [r for _, _, r in rows]
         delays = [r["delay_ms"] for r in results if r["met"] and not r["early"]]
         met, early = sum(r["met"] for r in results), sum(r["early"] for r in results)
         unjudged = sum(bool(r.get("fired", r["met"])) and not r["met"] for r in results)
+        modes, reasons = judge_fast(rows, planned)
         summary[name] = {"met": met, "early": early, "unjudged": unjudged, "sends": len(results),
-                         "planned": planned,
-                         "valid": fast_valid(met, early, unjudged, len(results), planned),
+                         "planned": planned, "valid": bool(modes), "modes": modes,
+                         "reasons": reasons,
                          "mean_delay_ms": round(statistics.fmean(delays)) if delays else None}
     return summary
 
@@ -1839,22 +1876,18 @@ def choose_fast(summary: dict, preferred: str | None = None) -> dict | None:
     return {"signal": signal, "confirm_ms": int(confirm)}
 
 
-def fast_verdict(s: dict) -> str:
-    """One rule of the summary, in fixed words."""
+def fast_verdict(s: dict, *, only: bool = False) -> str:
+    """One rule of the summary, in fixed words: the reasons are those of `judge_fast`. An
+    `--only` run judges nothing, and says so."""
     counts = (f"met {s['met']}/{s['sends']}, early {s['early']}, mean delay "
               f"{s['mean_delay_ms']} ms")
+    if only:
+        return f"{counts} (--only: not judged)"
+    reasons = s.get("reasons") or []
     if s["valid"]:
-        return f"valid when present ({counts})"
-    why = []
-    if s["early"]:
-        why.append("early")
-    if s.get("unjudged"):
-        why.append(f"fired {s['unjudged']} time(s) where the end could not be judged")
-    if 2 * s["met"] < s["sends"]:
-        why.append("met on fewer than half")
-    if s["sends"] < s.get("planned", s["sends"]):
-        why.append("not every planned send was made")
-    return f"not valid ({counts}" + (f"; {', '.join(why)}" if why else "") + ")"
+        return (f"valid when present ({counts}) in {', '.join(s['modes'])}"
+                + (f"; not in {'; '.join(reasons)}" if reasons else ""))
+    return f"not valid ({counts}" + (f"; {', '.join(reasons)}" if reasons else "") + ")"
 
 
 class _ArmEvents:
@@ -2039,7 +2072,8 @@ async def step_speed(probe: Probe, result: dict) -> None:
     chosen = choose_fast(summary, measurement.end_signal.name if measurement.end_signal else None)
     fast = None
     if chosen is not None:
-        chosen["modes"] = sorted({send["mode"] for send in result["end_sends"]})
+        # Only the modes where the rule passed (review of 99d55e7): never one it was not met in.
+        chosen["modes"] = summary[f"{chosen['signal']}+{chosen['confirm_ms']}"]["modes"]
         fast = FastEnd(**chosen, sends=len(result["end_sends"]), measured_at=now_iso())
     result["fast_end_candidate"] = chosen
     on = TurnSpeed(reuse_tab=True, fast_end=fast)
@@ -2217,7 +2251,7 @@ def speed_lines(result: dict) -> list[str]:
                  f"{LATE_READ_S:.0f} s later): "
                  f"{sum(bool(s.get('late_changed')) for s in result.get('end_sends') or [])}")
     for name, s in (result.get("fast_rules") or {}).items():
-        lines.append(f"  fast end {name} ms: {fast_verdict(s)}")
+        lines.append(f"  fast end {name} ms: {fast_verdict(s, only=bool(only))}")
     chosen = result.get("fast_end_candidate")
     if only:
         lines.append("fast end chosen: none (--only never proposes one)")

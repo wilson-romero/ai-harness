@@ -198,21 +198,21 @@ Cada envío de las reglas de `speed` SHALL decir cómo terminó y, si no se asen
 - **THEN** la página recibe exactamente los prompts fijos 5 y 6, el anuncio dice 2 envíos y `ui.json` queda igual
 
 ### Requirement: Fin por señal cuando aparece
-Con una regla de fin rápido medida y encendida, una respuesta en que la señal no aparece SHALL terminar por la ventana de estabilidad, como sin la regla, y una en que aparece SHALL terminar por la señal, pregunta a pregunta. Una señal que aparece con texto aún por llegar SHALL no devolver nunca un texto más corto.
+Con una regla de fin rápido medida y encendida, una respuesta sin la señal SHALL terminar por la ventana de estabilidad y una con ella por la señal, pregunta a pregunta. Si el texto crece o la señal vuelve a ocupada dentro de la ventana corta tras el fin por señal, SHALL no devolver el texto más corto y SHALL contarlo como fin temprano. Una pausa más larga con la señal ya libre no la ve el proveedor: límite conocido, que cubre la sonda.
 
 #### Scenario: La señal aparece en unas respuestas y no en otras
 - **WHEN** en una conversación la segunda de tres respuestas no muestra ninguna señal estructural
 - **THEN** la primera y la tercera terminan por la señal, la segunda por la ventana de estabilidad, las tres enteras y cada una enviada una vez
 
 #### Scenario: Una señal que aparece con texto aún por llegar
-- **WHEN** el control de «hecho» aparece a mitad de la respuesta y el texto sigue tras una pausa de 0,8 s
+- **WHEN** el control de «hecho» aparece a mitad de la respuesta y el texto sigue tras una pausa de 0,8 s, dentro de la ventana corta de 500 ms desde que se dispara el fin
 - **THEN** la respuesta se devuelve entera y los tiempos cuentan un fin temprano
 
 ### Requirement: Regla válida cuando aparece
-El paso `speed` SHALL escribir una regla de fin rápido solo en una medida completa y solo si nunca se adelantó, nunca se disparó en un envío sin marcador en el turno leído y se cumplió en al menos la mitad de los envíos previstos, aunque no en todos. El resumen SHALL decir «valid when present (met k/n, early 0» de una regla así.
+El paso `speed` SHALL escribir una regla de fin rápido solo en una medida completa, solo si nunca se adelantó ni se disparó en un envío sin marcador en el turno leído, y solo para los modos en que se cumplió en al menos la mitad de los envíos de ese modo y en los prompts 5 y 6 que ese modo envió, aunque no en todos los envíos. El resumen SHALL decir «valid when present (met k/n, early 0» de una regla así, y con `--only` nada que se lea como regla aceptada.
 
 #### Scenario: Una regla que vale cuando aparece
-- **WHEN** en `speed --rounds 1` los prompts 5 y 6 no muestran ninguna señal estructural y el control de «hecho» del prompt 1 aparece a mitad de la respuesta durante una pausa
+- **WHEN** en `speed --rounds 1` los prompts 3 y 4 no muestran ninguna señal estructural y el control de «hecho» del prompt 1 aparece a mitad de la respuesta durante una pausa
 - **THEN** la regla del botón de parar dice «valid when present (met 4/6, early 0» y se escribe en `ui.json`, la del control de «hecho» no es válida, y las preguntas de la variante encendida terminan por la señal y llegan enteras
 
 #### Scenario: Una regla que aparece en menos de la mitad
@@ -222,3 +222,19 @@ El paso `speed` SHALL escribir una regla de fin rápido solo en una medida compl
 #### Scenario: Una regla que se disparó donde no se puede juzgar
 - **WHEN** una regla se cumplió en 5 de 6 envíos y en el sexto se disparó sin el marcador en el turno leído
 - **THEN** no es válida
+
+#### Scenario: Una regla cumplida solo en los prompts cortos
+- **WHEN** una regla nunca temprana se cumplió en 4 de 6 envíos y no en los prompts 5 y 6
+- **THEN** no es válida y el resumen dice «prompt 5 never met» y «prompt 6 never met»
+
+#### Scenario: Un modo en que la regla no se cumplió
+- **WHEN** con `deep` medido, los prompts 1 y 5 no muestran ninguna señal en `auto` ni en `deep`
+- **THEN** ninguna regla se escribe, y el resumen dice «auto: prompt 5 never met» y «deep: met on fewer than half»
+
+#### Scenario: Solo los modos en que pasó
+- **WHEN** con `deep` medido, ninguna respuesta en `deep` muestra señal y todas las de `auto` sí
+- **THEN** la regla se escribe solo para `auto`
+
+#### Scenario: Con `--only` no hay regla aceptada
+- **WHEN** el coordinador ejecuta `speed --only 5,6` y la regla se cumple en los dos envíos
+- **THEN** el resumen dice «met 2/2, early 0, … (--only: not judged)» y no dice «valid»

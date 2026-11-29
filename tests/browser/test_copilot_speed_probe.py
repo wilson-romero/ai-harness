@@ -188,14 +188,14 @@ def test_the_smallest_run_is_stated_in_the_help(speed, capsys):
 
 
 def test_speed_takes_a_rule_valid_when_present_and_refuses_an_early_one(speed, copilot_app):
-    """Prompts 5 and 6 show no end signal at all, as sends 5 and 6 of the owner's first run;
-    the done control of prompt 1 appears in a 1.5 s pause halfway, while the reply still has
-    text to come. The stop control is met on 4 of 6 sends and never early: it is written,
-    valid when present. The done control is early once: refused. The window is the real
-    page's 4 s: the fixture's 1 s would end the old rule itself inside the pause."""
+    """Prompts 3 and 4 show no end signal at all (the arms ask prompts 1 and 2); the done control of prompt 1 appears in a
+    1.5 s pause halfway, while the reply still has text to come. The stop control is met on 4
+    of 6 sends, prompts 5 and 6 among them, and never early: it is written, valid when
+    present. The done control is early once: refused. The window is the real page's 4 s: the
+    fixture's 1 s would end the old rule itself inside the pause."""
     probe, data, run = speed
     write_ui(data, stability_window_ms=4000)
-    copilot_app.quiet_for = ("ZQX-END-5", "ZQX-END-6")
+    copilot_app.quiet_for = ("ZQX-END-3", "ZQX-END-4")
     copilot_app.early_done_for = ("ZQX-END-1",)
     code, out, result = run(copilot_app.url(pause_ms="1500"), extra=("--rounds", "1", "--skip-headless"))
     assert code == 0, out
@@ -213,3 +213,41 @@ def test_speed_takes_a_rule_valid_when_present_and_refuses_an_early_one(speed, c
     assert [r["end"] for r in result["arms"]["on"]] == ["signal", "signal"]
     assert result["early_endings"] == 0
     assert copilot_app.prompt_count == result["sends_used"] == 6 + 2 * QUESTIONS
+
+
+# -- review of 99d55e7: the modes written, and prompts 5 and 6 ---------------------------------
+
+
+def test_speed_never_writes_a_rule_for_a_mode_it_was_not_met_in(speed, copilot_app):
+    """The review's case: prompts 1 and 5 show no end signal, in auto and in deep (deep sends
+    prompts 1 and 5). Auto is met 4/6 but never on prompt 5; deep 0/2. In 99d55e7 the rule was
+    written for auto and deep; now it is written for neither."""
+    probe, data, run = speed
+    menu = json.loads(MENU.read_text(encoding="utf-8"))
+    write_ui(data, stability_window_ms=4000, response_mode=menu)
+    copilot_app.quiet_for = ("ZQX-END-1", "ZQX-END-5")
+    code, out, result = run(copilot_app.url(modes="menu"), extra=("--rounds", "1", "--skip-headless"))
+    assert code == 0, out
+    rules = result["fast_rules"]
+    assert rules["stop_hidden+500"]["met"] == 4 and rules["stop_hidden+500"]["sends"] == 8, rules
+    deep = [s["rules"]["stop_hidden+500"]["met"] for s in result["end_sends"] if s["mode"] == "deep"]
+    assert deep == [False, False]
+    assert all(not s["valid"] and s["modes"] == [] for s in rules.values()), rules
+    assert result["fast_end_candidate"] is None and load_measurement(data).fast_end is None
+    assert "auto: prompt 5 never met" in out and "deep: met on fewer than half" in out
+    assert "fast end chosen: none" in out
+
+
+def test_speed_writes_a_rule_only_for_the_modes_it_passed_in(speed, copilot_app):
+    """Every reply in deep shows no end signal; in auto all do. The rule is written for auto
+    only, and a question in deep ends by the stability window (its spec scenario)."""
+    probe, data, run = speed
+    menu = json.loads(MENU.read_text(encoding="utf-8"))
+    write_ui(data, stability_window_ms=4000, response_mode=menu)
+    copilot_app.quiet_in = ("deep",)
+    code, out, result = run(copilot_app.url(modes="menu"), extra=("--rounds", "1", "--skip-headless"))
+    assert code == 0, out
+    fast = load_measurement(data).fast_end
+    assert fast is not None and fast.modes == ["auto"], result["fast_rules"]
+    assert "deep: met on fewer than half" in out
+    assert all(r["whole"] for arm in result["arms"].values() for r in arm)
