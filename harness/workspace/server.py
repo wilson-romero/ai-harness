@@ -1,6 +1,7 @@
 """The work folder as an internal server of the plan catalogue (workspace-tools D6, D7, B2).
 
-`read` and `list` become tools of a server named `workspace` that the harness itself is: a
+`read`, `list`, `glob` and `grep` (workspace-search) become tools of a server named
+`workspace` that the harness itself is: a
 literal table in code, under the same policy (`decide_before_start`), the same entry hash
 (`policy.entry_sha256`, which here binds a keyed hash of the folder) and the same `tool_calls`
 audit as an MCP server, and never started as a process. It exists only while the person has
@@ -34,6 +35,14 @@ from harness.workspace.audit import SERVER, record_call
 from harness.workspace.codes import OK, WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.render import prefixed
+from harness.workspace.search import (
+    PATTERN_MAX_CHARS,
+    SEARCH_MAX_OUTPUT_BYTES,
+    glob_files,
+    grep_files,
+    head,
+    notes,
+)
 from harness.workspace.tools import (
     LIST_MAX_DEPTH,
     READ_DEFAULT_LINES,
@@ -58,6 +67,11 @@ RESULT_MAX_BYTES = READ_MAX_OUTPUT_BYTES + 1024  # the rows plus the harness's t
 FOLDER_DOMAIN = b"ai-harness/workspace-folder/v1\n"
 
 _PATH = {"type": "string", "max_length": PATH_MAX_CHARS, "pattern": PATH_PATTERN}
+# The patterns of `glob` and `grep` (workspace-search D2): 64 characters, so that they count as
+# bounded; a glob in its own characters, a regex in printable ASCII.
+GLOB_PATTERN = r"[A-Za-z0-9_.*?/-]+"
+REGEX_PATTERN = r"[ -~]+"
+_GLOB = {"type": "string", "max_length": PATTERN_MAX_CHARS, "pattern": GLOB_PATTERN}
 # What one line of new content may be in a plan (workspace-write D2): the plan's own 16 KiB
 # bound is the real limit; these only keep one argument from taking all of it in one string.
 LINES_MAX_ITEMS = 400
@@ -86,6 +100,30 @@ TOOLS: dict[str, ToolEntry] = {
             "path": {**_PATH, "required": True},
             "offset": {"type": "integer", "minimum": 1, "maximum": MAX_OFFSET},
             "limit": {"type": "integer", "minimum": 1, "maximum": READ_MAX_LINES},
+        },
+    }),
+    # workspace-search (D2): reads like the two above, every argument bounded so that they run
+    # by rule inside `/agent` too; the descriptions are short (each one is sent every turn).
+    "glob": ToolEntry.model_validate({
+        "operation": "read",
+        "auto_read": True,
+        "max_result_bytes": RESULT_MAX_BYTES,
+        "description": "files whose path matches (* ? **; without / at any depth)",
+        "arguments": {
+            "pattern": {**_GLOB, "required": True},
+            "path": {**_PATH, "required": False},
+        },
+    }),
+    "grep": ToolEntry.model_validate({
+        "operation": "read",
+        "auto_read": True,
+        "max_result_bytes": RESULT_MAX_BYTES,
+        "description": "lines matching a Python regex in text files; glob filters them",
+        "arguments": {
+            "pattern": {"type": "string", "max_length": PATTERN_MAX_CHARS,
+                        "pattern": REGEX_PATTERN, "required": True},
+            "path": {**_PATH, "required": False},
+            "glob": {**_GLOB, "required": False},
         },
     }),
     # workspace-write: never auto_read, never run by the gateway (the policy denies every
@@ -146,9 +184,11 @@ def run_tool(root: Root, tool: str, arguments: dict[str, Any]) -> Answer:
     """One call of the table, as text for a plan's result block. Raises nothing it expects:
     a refusal is an `Answer` with its code and the harness's reason."""
     relative = arguments.get("path")
-    if tool not in ("read", "list"):  # never: the policy denies every write before this
+    if tool not in ("read", "list", "glob", "grep"):  # never: the policy denies every write
         return Answer("not_found", f"refused: {tool} is not a read of the work folder")
     try:
+        if tool in ("glob", "grep"):
+            return _search(root, tool, arguments)
         if tool == "read":
             result = read_file(root, relative, arguments.get("offset", 1),
                                arguments.get("limit", READ_DEFAULT_LINES))
@@ -187,6 +227,27 @@ def run_tool(root: Root, tool: str, arguments: dict[str, Any]) -> Answer:
     except WorkspaceRefused as refused:
         detail = f": {refused.detail}" if refused.detail else ""
         return Answer(refused.code, f"refused: {refused.code}{detail}", 0, relative)
+
+
+def _search(root: Root, tool: str, arguments: dict[str, Any]) -> Answer:
+    """`glob` or `grep` as text: the harness's line, the rows after `| ` up to the output
+    bound, and its notes (workspace-search D5). Raises the refusals for `run_tool`."""
+    relative = arguments.get("path")
+    if tool == "glob":
+        found = glob_files(root, arguments["pattern"], relative)
+    else:
+        found = grep_files(root, arguments["pattern"], relative, arguments.get("glob"))
+    first = head(found, tool)
+    rows, used = [], len(first.encode("utf-8")) + 1
+    for row in found.rows:
+        line = prefixed(row)
+        size = len(line.encode("utf-8")) + 1
+        if used + size > SEARCH_MAX_OUTPUT_BYTES:
+            break
+        rows.append(line)
+        used += size
+    return Answer(OK, "\n".join([first, *rows, *notes(found, tool, len(rows))]),
+                  found.redactions, relative)
 
 
 class WorkspaceServer(InternalServer):

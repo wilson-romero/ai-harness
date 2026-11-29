@@ -119,8 +119,9 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 |---|---|
 | 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo |
 | 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3. **Forma final en rama, sin fusionar (2026-11-29):** change `agent-by-default` en `feature/agent-by-default` (decisión del dueño: «escribo sin `/plan` ni `/agent`»): un mensaje normal es el agente, que lee y propone cambios, cada uno con su caja; `/agent` es su alias y `/plan` el modo plan, que no escribe |
-| 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015) |
+| 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015). **Buscar, en rama, sin fusionar (2026-11-28):** change `workspace-search` (tramo B5) en `feature/workspace-search`: `workspace.glob` y `workspace.grep` en `/plan` y `/agent`, por regla, con el patrón en un proceso que se mata si tarda (migración 016) |
 | 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
+| 2.4b | Instalar servidores MCP stdio con `/mcp add` y dos cajas, índice de solo nombres y `mcp.describe` (`mcp-install`, corte A; solo planificación en `feature/mcp-install`, 2026-11-29) |
 | 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) |
 
 ### Hito 3 · Que aprenda y se adapte
@@ -153,7 +154,8 @@ No bloquea ningún hito.
   - estado por pasos para reanudar un lazo tras un corte;
   - códigos de error cerrados por proveedor;
   - el servidor MCP propio (`harness-mcp-server`);
-  - la medición formal de la Puerta MVP sin EA con tres requerimientos (`mvp-without-ea` 4.1–4.4).
+  - la medición formal de la Puerta MVP sin EA con tres requerimientos (`mvp-without-ea` 4.1–4.4);
+  - **resumir el contexto**: cuando una conversación de Copilot se alarga, abrir otra con un resumen de lo hecho, porque el harness no sabe cuántos tokens lleva. Sin empezar; la comparación con OpenCode, Codex y Claude Code y el resto de huecos, por prioridad, están en el estudio [`2026-11-29-como-funciona-un-arnes.md`](../estudios/2026-11-29-como-funciona-un-arnes.md), sección 4.
 - **Forma de trabajar.** Merges por tandas, cada uno con una revisión independiente y la aprobación del dueño. La puerta de tests tiene dos niveles (ver «Cómo se verifica»).
 
 ## Riesgos que el plan no quita

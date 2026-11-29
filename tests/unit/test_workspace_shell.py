@@ -167,7 +167,8 @@ def test_the_catalogue_names_the_two_tools_without_the_path(conn, data_dir, fold
     from harness.workspace.server import Folder
     view = workspace.with_workspace(NO_LIST, Folder(Root(folder.root, 0, 0)), b"k" * 32)
     size = len(build_catalogue(view).text)
-    assert size < MAX_CATALOGUE_CHARS and size == 572  # measured: two lines
+    # measured: 572 for the two lines; 1111 with workspace-search's glob and grep
+    assert size < MAX_CATALOGUE_CHARS and size == 1111
 
 
 def test_a_local_list_cannot_declare_a_server_named_workspace(tmp_path):
