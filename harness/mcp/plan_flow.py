@@ -183,6 +183,9 @@ class PlanSetting:
     # never reduces what a consent covers. Display and wording only.
     sends_whole: bool = True
     outside: bool = False
+    # code-run D11: the loop's runs (`run_step.RunGuard`: its budget of `MAX_RUNS_PER_LOOP` and
+    # the commands the person rejected); None outside a loop.
+    run_guard: object | None = None
 
 
 def results_shown_whole(setting: PlanSetting, servers) -> bool:

@@ -75,6 +75,39 @@ class WriteGuard:
 
 
 ALREADY_REJECTED = "already_rejected"
+MAX_RUNS_PER_LOOP = 5
+
+
+@dataclass
+class RunGuard:
+    """code-run D11, the run's own `WriteGuard`: one loop's commands, how many it may still
+    start (`MAX_RUNS_PER_LOOP`, `run_limit` past it), and the ones the person rejected, known
+    by what would run (the real program, the exact words and the working directory), not by
+    the words of the step. Here, not in `run_step`, so that the loop holds one without loading
+    the MCP SDK."""
+
+    limit: int = MAX_RUNS_PER_LOOP
+    used: int = 0
+    rejected: set[tuple[str, tuple[str, ...], str]] = field(default_factory=set)
+
+    def take(self) -> bool:
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+    @staticmethod
+    def _key(command) -> tuple[str, tuple[str, ...], str]:
+        # Independent review of #63, BAJA-4: the program as it resolves (`python`, `python3`
+        # and `./venv/bin/python` may be one file), the words after it, the folder it runs in.
+        return (str(command.program.real), tuple(command.argv[1:]),
+                str(command.cwd.resolve()))
+
+    def blocks(self, command) -> bool:
+        return self._key(command) in self.rejected
+
+    def reject(self, command) -> None:
+        self.rejected.add(self._key(command))
 
 
 @dataclass(frozen=True)
@@ -394,7 +427,7 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
         error = "rejected"  # the person's own rejection, of this same change, earlier
     if cut:
         status, error = "interrupted", "interrupted"
-    _plan_finished(conn, plan_id, setting.clock(), status, stopped_at, error)
+    finish_plan(conn, plan_id, setting.clock(), status, stopped_at, error, say=view.say)
     written = sum(r.status == "completed" for r in results)
     sent = ("nothing was sent to the provider" if setting.loop_to is None or cut else
             f"what became of each change goes back to {setting.loop_to} in the next turn")
@@ -411,6 +444,20 @@ def _plan_started(conn, plan_id: str, now: datetime) -> None:
         conn.execute("UPDATE plan_runs SET approval = 'granted', identity = 'per-file', "
                      "decided_at = ?, status = 'running', started_at = ? WHERE plan_id = ? "
                      "AND approval = 'pending'", (now.isoformat(), now.isoformat(), plan_id))
+
+
+def finish_plan(conn, plan_id: str, now: datetime, status: str, stopped_at: int | None,
+                error: str | None, *, say: Callable[[str], None]) -> bool:
+    """Close the plan's row after its steps (independent review of #63, BAJA-6). Each step
+    already closed its own rows; a database failure here never ends the conversation: it is
+    said, and the plan's row is left as it was (`running`)."""
+    try:
+        _plan_finished(conn, plan_id, now, status, stopped_at, error)
+    except Exception as exc:  # noqa: BLE001 - the steps' own rows are right: say it, go on
+        say(f"uncertain: the plan's own row could not be closed ({type(exc).__name__}); what "
+            "each step did is in its own rows")
+        return False
+    return True
 
 
 def _plan_finished(conn, plan_id: str, now: datetime, status: str, stopped_at: int | None,

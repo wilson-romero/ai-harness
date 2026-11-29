@@ -1,4 +1,4 @@
-# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3, B4 y B5)
+# Runbook: herramientas de la carpeta de trabajo (tramos B1, B2, B3, B4, B5 y code-run)
 
 El harness lee ficheros de una **carpeta de trabajo** que tú eliges: desde la CLI (B1, `main.py workspace … --root`) y desde la conversación (B2, `/workspace`), donde el agente la lee con `workspace.read` y `workspace.list`. Desde B3, el agente y `main.py workspace write|edit` crean y editan ficheros con una caja por fichero («Probar escribir y editar»). Desde agent-by-default, **basta con escribir**: un mensaje normal es el agente y `/plan` es el modo plan («El agente por defecto», abajo). Diseño: `openspec/changes/workspace-tools/design.md` y `openspec/changes/workspace-write/design.md`.
 
@@ -126,7 +126,7 @@ Rechazada (el repo del harness, tu carpeta personal, una carpeta del sistema, un
 ```
 
 - La carpeta vive solo mientras dura el `chat`: no se guarda en la base de datos. `/new` y `/resume` vuelven a la carpeta de arranque (comprobada otra vez), salvo tras `/workspace off`; la elegida con `/workspace <ruta>` no pasa a otra sesión. La carpeta de arranque se toma una vez al arrancar: un `cd` después no la cambia. No se puede cambiar con un mensaje, un `/plan` o un `/agent` en marcha (`workspace_busy`).
-- **Como OpenCode, sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12).** Una carpeta aceptada, la de arranque o la de `/workspace <ruta>`, ya deja que el modelo la lea y que el agente (un mensaje normal, `/agent`, `/plan`) **envíe lo que lee al proveedor sin preguntar**: ni caja de consentimiento ni la caja de envío del bucle para esas lecturas. La línea del arranque lo dice. `/workspace send off` lo apaga para esa carpeta y ese proveedor hasta que cierres `chat`; `/workspace send on` lo vuelve a encender. Lo que no cambia: lo que nunca se lee (`.env`, ficheros de claves, `.git`, ficheros con una credencial conocida, lo de fuera de la carpeta) nunca se envía; cada vuelta se muestra antes de salir; un turno con resultados de una herramienta MCP sigue pidiendo su caja; cada escritura o edición pide su caja con el diff.
+- **Como OpenCode, sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12).** Una carpeta aceptada, la de arranque o la de `/workspace <ruta>`, ya deja que el modelo la lea y que el agente (un mensaje normal, `/agent`, `/plan`) **envíe lo que lee al proveedor sin preguntar**: ni caja de consentimiento ni la caja de envío del bucle para esas lecturas. La línea del arranque lo dice. `/workspace send off` lo apaga para esa carpeta y ese proveedor hasta que cierres `chat`; `/workspace send on` lo vuelve a encender. Lo que no cambia: el harness no lee ni envía lo que nunca se lee (`.env`, ficheros de claves, `.git`, ficheros con una credencial conocida, lo de fuera de la carpeta). **Ojo con las órdenes (code-run):** esto vale para lo que lee el harness. Una orden aprobada corre con tu cuenta y puede leer esos ficheros, y su salida vuelve al proveedor dentro del agente. Dos defensas, de mejor esfuerzo y no garantía: el agente no puede proponer una orden cuyas palabras o carpeta nombren uno (`denied_name_in_argv`), y una salida que parece llevar credenciales no se envía (solo su código de salida, su duración y «output withheld»). Cada vuelta se muestra antes de salir; un turno con resultados de una herramienta MCP sigue pidiendo su caja; cada escritura o edición pide su caja con el diff.
 - Se ve en el panel lateral (`Workspace`, y debajo `send: on for <proveedor>, without asking` u `off for <proveedor> for this run`) y en `/status` (`workspace: …, send: …`).
 - Con carpeta, el catálogo del agente y de `/plan` gana dos líneas fijas: `workspace.list(depth, path)` y `workspace.read(limit, offset, path)` (el del agente, además, `workspace.write` y `workspace.edit`). La ruta va relativa a la carpeta, con `/`, como mucho 64 caracteres de `A-Z a-z 0-9 . _ -`. Las dos son lecturas por regla: corren sin caja (salvo `/plan --box` o `HARNESS_AUTO_READ=off`).
 - **Enviar o no.** Con el Mock no hace falta (`send: not needed`). Con un proveedor que no es sintético, el agente envía lo leído salvo tras `/workspace send off`; entonces para con `not sent: sending is off for this folder (/workspace send on turns it back on)` ante cualquier paso de la carpeta, también un rechazo (que diría, por ejemplo, cuántas líneas tiene un fichero). El apagado sigue a la carpeta y a su ruta: otra carpeta puesta en la misma ruta sigue apagada. Sin definir, `HARNESS_LOOP_PROVIDERS` permite a todos los proveedores; con `none` (u otra lista que no lo nombre) el agente no corre, los mensajes van como conversación sin herramientas, `/agent` se rechaza y la línea lo dice. Las filas de `workspace_consents` de versiones anteriores ya no se leen ni se escriben: no dan ni quitan nada.
@@ -264,7 +264,7 @@ Decisión del dueño del 2026-11-29: como Claude Code, Codex y OpenCode, **escri
 
 | Situación | Mensaje normal | `/plan PREGUNTA` | `/agent PREGUNTA` |
 |---|---|---|---|
-| Con carpeta (o lectura MCP) y el proveedor permitido (sin variable: todos) | el agente: lee por regla, propone cambios, cada uno con su caja, y responde | modo plan: lee y responde con lo que haría; no se escribe nada | igual que el mensaje; `--box` pide caja también para las lecturas |
+| Con carpeta (o lectura MCP) y el proveedor permitido (sin variable: todos) | el agente: lee por regla, propone cambios y órdenes (code-run), cada uno con su caja, y responde | modo plan: lee y responde con lo que haría; no se escribe ni se ejecuta nada | igual que el mensaje; `--box` pide caja también para las lecturas |
 | Sin ninguna herramienta (sin carpeta ni lista MCP, o tras `/workspace off`) | la conversación de siempre: una pregunta | se rechaza: no hay herramienta; no se envía nada | se rechaza; no se envía nada |
 | `HARNESS_LOOP_PROVIDERS=none`, en blanco, o una lista sin el proveedor | la conversación de siempre; la cabecera lo dice | la pregunta única de code-mode: lee y lo muestra solo aquí, sin escribir | se rechaza; no se envía nada |
 | La lista MCP no se puede leer | la conversación de siempre, con un aviso | se rechaza con el motivo | se rechaza con el motivo |
@@ -294,10 +294,57 @@ Qué mirar:
 - `/plan`: la primera vuelta dice `modo plan`, el catálogo no tiene escrituras y un plan de escritura se rechaza con `tool_not_allowed`;
 - `/undo` deshace la última **edición** del agente, venga de un mensaje o de `/agent`; si después creó ficheros, los nombra (`created by the agent, not removed: <ruta>; delete it by hand if unwanted`) y no los borra (decisión tomada por defecto el 2026-11-29, pendiente de confirmar);
 - `/plan` no escribe, pero lo que lee va al proveedor como en un mensaje (`/workspace send off` lo para);
-- lo que no cambia: lo que nunca se lee nunca sale; `/workspace send off` para el envío (y el bucle ante un desenlace de escritura); `/workspace off` quita las herramientas de la carpeta; un turno con resultados MCP pide su caja con un proveedor no sintético.
+- lo que no cambia: el harness no lee ni envía lo que nunca se lee, pero una orden aprobada puede leerlo y su salida vuelve al proveedor; el agente no puede proponer una orden que lo nombre (`denied_name_in_argv`) y una salida que parece llevar credenciales se retiene, las dos de mejor esfuerzo (sección «Ejecutar una orden»); `/workspace send off` para el envío (y el bucle ante un desenlace de escritura); `/workspace off` quita las herramientas de la carpeta; un turno con resultados MCP pide su caja con un proveedor no sintético.
 - la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT status, stop_reason, turns FROM loop_runs"` y `"SELECT kind, approval, state FROM workspace_writes"`; ninguna columna guarda la ruta ni el texto.
 
 La demo completa, con el camino rechazado y el modo plan, es `uv run python scripts/demo_agent_default.py` y termina en `demo: PASS`.
+
+## Ejecutar una orden (code-run)
+
+`/run`, en la conversación, ejecuta **un programa** en la carpeta de trabajo después de su caja (change `code-run`). Se teclea entero (`/ru` no lo ejecuta). **Corre con tu cuenta y sin sandbox.**
+
+```sh
+#   /workspace <la ruta que imprime>
+#   /run python -m pytest -q                 (la caja muestra cada palabra; escribe su código)
+#   /run --cwd src --timeout 30 python -m pytest tests/test_app.py
+#   /run python -m pytest | tail             (shell_syntax: no hay shell)
+```
+
+Qué mirar:
+- la caja dice `Run approval requested`, la ruta absoluta del programa (`program:`), la carpeta (`cwd:`), los **nombres** del entorno (`env:`), los límites, `source:   /run, typed by you`, `output:   its output is shown here only, sent nowhere` y el aviso `NO sandbox` en la primera línea;
+- la caja entera (cabecera, orden y detalles) es **una sola región** que se desplaza entre el título y los botones: Approve, y el código tecleado, solo valen cuando **cada fila** de ella ha estado en la pantalla (Page Down; `End` solo no basta: dice cuántas filas faltan). En una ventana demasiado pequeña la caja lo dice y Approve no se habilita;
+- debajo, `command:` y una fila `argv[n]` por palabra, cada una como cadena JSON (`argv[1]  "t.py"`): un espacio, unas comillas o un invisible dentro de una palabra se ven, y una palabra no puede parecer otra fila;
+- si una palabra nombra un fichero que el harness nunca lee (`.env`, `id_rsa`, `.git/config`…), una línea `names:` lo dice: tecleada por ti, corre;
+- debajo, las primeras filas son `program:` (la ruta absoluta y el fichero real) y `cwd:` (la carpeta entera); la cabecera no lleva rutas, así que una ruta larga no la alarga;
+- si una palabra nombra un fichero de la carpeta (`t.py`), una línea `files:` avisa de que se lee al correr: su contenido no forma parte de la aprobación;
+- tras aprobar, `run: approved; running …` y después `ran: …: exit N in X s; its process group was ended; a program that left the group is not tracked`, y la salida de cada flujo (`stdout: N bytes, L lines`) con el prefijo `| `;
+- con un plazo vencido, `stopped at its timeout of N s`; con Ctrl+C, `interrupted (Ctrl+C)`; en los dos casos se termina su grupo de procesos (no lo que salió de él);
+- los rechazos sin caja: `shell_syntax` (salvo el `;` de `find -exec`), `program_refused` (`bash`, `sudo`…: una comodidad, no un control), `command_not_found`, `cwd_outside` (`--cwd ..`), `argv_invalid_character` (un espacio que no es U+0020), `no_workspace`, `workspace_busy`;
+- la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT source, state, code, program, exit_code, stop_reason FROM workspace_runs"`; ninguna columna guarda una palabra, una ruta ni la salida.
+
+`HOME` pasa: la orden puede leer `~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig` y el llavero de macOS. Lo que necesitan las herramientas habituales con la lista blanca del entorno: `uv` y `npm` usan `HOME` y `PATH`; `pytest`, solo `PATH`. Un `.venv` activado no se hereda (`VIRTUAL_ENV` no pasa): usa `uv run pytest` o `.venv/bin/python -m pytest`. Un `uv sync` o `npm install` detrás de un proxy falla: los proxies no pasan.
+
+El agente también propone órdenes (un mensaje normal o `/agent`; nunca `/plan`):
+
+```sh
+#   /workspace <la ruta>
+#   arregla la suma y corre las pruebas      (lee, propone el cambio con su caja, propone la orden con su caja)
+```
+
+Qué mirar:
+- la primera vuelta dice `… and 1 run tool (each command asks you in its own box)`;
+- la caja de la orden es la de `/run`, con `source:   the model's plan <id>, step 1 (a proposal: you decide)` y `output:   its output is sent to <proveedor> as data in the next turn of this loop; a command can read any file your account can, including ones the harness itself never reads`;
+- una orden del modelo que nombra un fichero que el harness nunca lee (en una palabra, tras `=`, `:` o `@`, o como carpeta): `refused: denied_name_in_argv`, **sin caja**, y el modelo lo recibe como dato. Es de mejor esfuerzo: `python -c "open('.e'+'nv')"` no lo nombra;
+- una salida que parece llevar credenciales (una forma conocida, `password=`, `Authorization:`, un bloque base64 largo): el modelo recibe solo `run: exit N in X s` y `output withheld: it looked like it contains credentials (N lines)`; tú la ves entera aquí. De mejor esfuerzo: una clave sin marcas o partida entre stdout y stderr no se reconoce;
+- una palabra que nombra un fichero que el agente escribió en esta sesión: línea `written:`;
+- aprobada, la vuelta siguiente lleva `--- paso 1 de 1 (r): workspace.run …: run: exit N in X s; …` y la salida tras `| `, con las rutas absolutas como `<path>`;
+- rechazada (`n` y `reject`), el modelo recibe `not run: the person rejected it in its box`; si vuelve a proponer la misma orden: `the model proposed again a command you rejected in this loop …, and the loop stops`, sin caja;
+- un plan con una lectura y una orden, o con dos órdenes: `plan refused: mixed_plan`;
+- la sexta orden de un mensaje: `refused: run_limit: this loop already ran 5 commands`, sin caja;
+- `/plan` con una orden: `tool_not_allowed`, sin caja;
+- la auditoría enlaza la orden con su plan: `SELECT r.source, r.approval, c.plan_id IS NOT NULL, c.plan_step FROM workspace_runs r JOIN tool_calls c USING (call_id)`.
+
+La demo completa, con los casos negativos, el plazo y el agente, es `uv run python scripts/demo_code_run.py` y termina en `demo: PASS`.
 
 ## Windows
 
@@ -312,6 +359,8 @@ uv run pytest tests/unit/test_workspace_undo.py tests/unit/test_workspace_undo_s
 uv run python scripts/demo_workspace_undo.py
 uv run pytest tests/unit/test_agent_default.py -rs
 uv run python scripts/demo_agent_default.py
+uv run pytest tests/unit/test_workspace_run.py tests/unit/test_workspace_run_flow.py tests/unit/test_workspace_run_shell.py tests/unit/test_workspace_run_step.py tests/unit/test_workspace_run_review.py tests/security/test_workspace_run_structure.py -rs
+uv run python scripts/demo_code_run.py
 ```
 
 Qué hay que mirar allí:
@@ -321,6 +370,7 @@ Qué hay que mirar allí:
 - un nombre corto 8.3: `dir /x` lo muestra, y tiene que dar `not_found`;
 - una raíz de más de 240 caracteres.
 
+- (code-run) `/run --timeout 2 python tree.py` de la demo: el hijo deja de escribir `beat.txt` (Job Object); `/run cmd /c dir` y `/run x.bat` dan `program_refused`; un `python.exe` en la carpeta **no** gana al del PATH, ni con `PATHEXT` cambiado después de arrancar; un `git` reescrito en el sitio con su tamaño y su `mtime` (allí `st_ctime` es la creación) — anotar si corre;
 - (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
 - (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
 - (B4) `/undo` de un fichero abierto en otro programa: tiene que dar `target_busy` y dejarlo como estaba.

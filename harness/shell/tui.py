@@ -1302,18 +1302,54 @@ def preview_of(value: str, data: CompletionData) -> str:
 
 APPROVE_LABEL = "Approve"
 REJECT_LABEL = "Reject"
-SHOWN_ALL = "The whole proposal has been shown."
-NOT_ALL = "{left} more line(s) below: Approve is enabled once the end has been shown."
+SHOWN_ALL = "Every line of the box has been shown."
+NOT_ALL = ("{left} line(s) of the box not shown yet: Approve is enabled once every line has "
+           "been on the screen.")
 CONFIRM_REJECT = "Reject this proposal? The run is cancelled and nothing is written."
 CONFIRM_YES = "Yes, reject"
 CONFIRM_BACK = "Back"
-NO_ROOM = ("The window is too small to show the proposal: enlarge it, or use "
+NO_ROOM = ("The window is too small to show the box: enlarge it, or use "
            "`chat --plain`. Approve stays disabled.")
+# The fewest rows the box's one scrolling region may have: fewer, and the box fails closed with
+# NO_ROOM (independent review of #63, BLOQUEA-1).
+MIN_AREA_ROWS = 3
+
+
+class SeenRows(Static):
+    """A part of the box (its header, the proposal, its details) that keeps which of its rows
+    have been drawn on the screen (independent review of #63, BLOQUEA-1). The compositor asks a
+    widget only for its rows inside the visible region, so the rows asked here are the rows
+    drawn; they count only while the whole scrolling region lies inside the box and above its
+    buttons. A change of width rewraps the rows: what was seen is forgotten then."""
+
+    def __init__(self, content: Content, **kwargs: Any) -> None:
+        super().__init__(content, markup=False, **kwargs)
+        self.seen_rows: set[int] = set()
+        self._seen_width: int | None = None
+
+    def render_lines(self, crop: Any) -> list[Any]:
+        lines = super().render_lines(crop)
+        box = next((node for node in self.ancestors if isinstance(node, ApprovalScreen)), None)
+        if box is not None and crop.width > 0 and crop.height > 0 and box.drawn_in_full():
+            if self._seen_width != self.size.width:
+                self.seen_rows, self._seen_width = set(), self.size.width
+            self.seen_rows.update(range(crop.y, crop.y + crop.height))
+        return lines
+
+    def left(self) -> int:
+        """Rows of this part not drawn yet, at its current width."""
+        if not self.display:
+            return 0
+        if self._seen_width != self.size.width:
+            return self.size.height
+        return sum(1 for row in range(self.size.height) if row not in self.seen_rows)
 
 
 class ProposalArea(VerticalScroll):
-    """The proposal, inside the approval box: where the focus starts (approval-buttons D2).
-    It scrolls and does nothing else: Enter, Space or a click on it never decide."""
+    """The one scrolling region of the approval box: the header, the proposal in its foreign
+    frame and the details, in this order (independent review of #63, BLOQUEA-1). Only the
+    title and the buttons stay fixed. The focus starts here (approval-buttons D2). It scrolls
+    and does nothing else: Enter, Space or a click on it never decide."""
 
     can_focus = True
 
@@ -1357,7 +1393,10 @@ class ApprovalScreen(ModalScreen[None]):
     read before the arming never acts, however late the event loop handles it, and disarms the
     box: the silence the arming counted on was not one (approval-buttons D9). The question of
     Reject arms the same way. Approve stays
-    disabled until the end of the proposal has been on the screen. Reject asks for a
+    disabled until every row of the box (its header, the proposal and its details, one
+    scrolling region) has been drawn on the screen at least once (independent review of #63,
+    BLOQUEA-1); a window that leaves that region fewer than MIN_AREA_ROWS rows fails closed
+    with NO_ROOM. Reject asks for a
     confirmation inside the box. Escape does nothing; ctrl+c and ctrl+q leave the approval
     pending."""
 
@@ -1435,7 +1474,9 @@ class ApprovalScreen(ModalScreen[None]):
 
     @property
     def _key(self) -> tuple[str, ...]:
-        return tuple(self._content)
+        # Every line the person must have seen, by part: a box with the same content but
+        # another header (another program, another warning) is not one already read.
+        return (*self._header, "\x00", *self._content, "\x00", *self._details)
 
     @property
     def seen_end(self) -> bool:
@@ -1444,18 +1485,21 @@ class ApprovalScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="approval-box") as box:
             box.border_title = plain(APPROVAL_TITLE)
-            yield Static(rows_content(harness_rows(self._header, None)), markup=False,
-                         id="approval-header")
-            with ProposalArea(id="approval-content") as area:
-                area.border_title = plain("proposed content (from outside the harness)")
-                yield Static(rows_content(rows_of_plain_text("\n".join(self._content)),
-                                          strip_gutter=True), markup=False)
-            # loop-prompt-economy D5: the technical fields after the change, harness chrome
-            # outside the foreign area; not part of what Approve needs to have been shown.
-            details = Static(rows_content(harness_rows(self._details, None)), markup=False,
-                             id="approval-details")
-            details.display = bool(self._details)
-            yield details
+            # One scrolling region (independent review of #63, BLOQUEA-1): the header, the
+            # proposal in its foreign frame, the details; Approve needs every row of the three.
+            with ProposalArea(id="approval-scroll"):
+                yield SeenRows(rows_content(harness_rows(self._header, None)),
+                               id="approval-header")
+                with Vertical(id="approval-content") as frame:
+                    frame.border_title = plain("proposed content (from outside the harness)")
+                    yield SeenRows(rows_content(rows_of_plain_text("\n".join(self._content)),
+                                                strip_gutter=True), id="approval-proposal")
+                # loop-prompt-economy D5: the technical fields after the change, harness chrome
+                # outside the foreign area.
+                details = SeenRows(rows_content(harness_rows(self._details, None)),
+                                   id="approval-details")
+                details.display = bool(self._details)
+                yield details
             yield Static(plain(""), markup=False, id="approval-more")
             yield Static(plain(self._question, "bold"), markup=False, id="approval-question")
             with Horizontal(id="approval-buttons"):
@@ -1542,9 +1586,23 @@ class ApprovalScreen(ModalScreen[None]):
         area = self.query_one(ProposalArea)
         getattr(area, f"scroll_{how}")(animate=False)
 
+    def drawn_in_full(self) -> bool:
+        """Whether what the scrolling region draws is on the screen: it is laid out, has at
+        least MIN_AREA_ROWS rows, and lies inside the box and above its buttons."""
+        try:
+            area = self.query_one(ProposalArea)
+        except Exception:  # noqa: BLE001 - not composed yet
+            return False
+        return (area.scrollable_content_region.height >= MIN_AREA_ROWS
+                and self._area_on_screen(area))
+
+    def rows_left(self) -> int:
+        """Rows of the box's three parts not drawn on the screen yet."""
+        return sum(part.left() for part in self.query(SeenRows))
+
     def _area_on_screen(self, area: Any) -> bool:
-        """Whether the whole proposal area, frame included, lies inside the box and above its
-        buttons: what scrolls inside it is then what the person sees."""
+        """Whether the whole scrolling region lies inside the box and above its buttons: what
+        scrolls inside it is then what the person sees."""
         box = self.query_one("#approval-box").content_region
         bottom = box.bottom
         for name in ("#approval-buttons", "#approval-confirm"):
@@ -1555,22 +1613,21 @@ class ApprovalScreen(ModalScreen[None]):
         return region.y >= box.y and region.bottom <= bottom
 
     def _watch_scroll(self) -> None:
-        """Mark the end as shown once it is on the screen (by keys, the wheel or the bar),
-        say how much is left, and enable Approve once armed and shown."""
+        """Mark the box as read once every row of it has been drawn (by keys, the wheel or the
+        bar: `SeenRows`), say how many are left, and enable Approve once armed and read."""
         area = self.query_one(ProposalArea)
         approve = self.query_one("#approve", Button)
-        if not area.size.height or not self._area_on_screen(area):
-            # Not laid out yet, or no rows left for it (a small window): nothing is shown.
-            # The proposal keeps a minimum height (review of #62, finding 4); in a window
-            # too small even for that, part of it would fall under the buttons or outside the
-            # box, and an end "reached" there was never on the screen.
+        if not area.size.height or not self.drawn_in_full():
+            # Not laid out yet, or too few rows for the region (a small window): nothing
+            # counts as shown, and the box says why once armed. Rows drawn under the buttons
+            # or outside the box were never on the screen.
             if area.is_mounted and self.armed:
                 self.query_one("#approval-more", Static).update(plain(NO_ROOM, "bold"))
             approve.disabled = True
             return
-        # What is drawn: Textual draws at the rounded position (`scroll_offset`), so a
-        # position 0.7 short of the end still hides the last row (review 2026-11-27).
-        left = area.max_scroll_y - area.scroll_offset.y
+        # What is drawn, row by row (`SeenRows`): jumping to the end does not show the rows
+        # in between (independent review of #63, BLOQUEA-1).
+        left = self.rows_left()
         if left <= 0:
             self.app.seen_proposals.add(self._key)  # type: ignore[attr-defined]
         seen = self.seen_end
@@ -1783,13 +1840,15 @@ class HarnessApp(App[int]):
                     padding: 0 $box-x;
                     border-title-color: $approval-frame; border-title-style: bold;
                     background: $box-fill; }
-    /* Review of #62, finding 4: whatever the header's length, the proposal keeps rows. The
-       header and the details take at most a share of the box and scroll inside it (their top
-       rows, the file and the warning, stay on the screen); the proposal always has 3 rows
-       inside its frame, so its end can be reached and Approve enabled. */
-    #approval-header { height: auto; max-height: 45%; overflow-y: auto; }
-    #approval-content { height: 1fr; min-height: 5; border: round $foreign-frame; }
-    #approval-details { height: auto; max-height: 20%; overflow-y: auto; }
+    /* Independent review of #63, BLOQUEA-1 (it replaces the shares of #62's finding 4 and of
+       #63's finding 11): one scrolling region holds the header, the proposal in its frame and
+       the details; only the title and the buttons stay fixed, so no row is ever cut where it
+       cannot be scrolled to. */
+    #approval-scroll { height: 1fr; }
+    #approval-header { height: auto; }
+    #approval-content { height: auto; border: round $foreign-frame; }
+    #approval-proposal { height: auto; }
+    #approval-details { height: auto; }
     #approval-more { height: auto; }
     #approval-question { height: auto; margin: 0 0 $row 0; }
     #approval-message { height: auto; }

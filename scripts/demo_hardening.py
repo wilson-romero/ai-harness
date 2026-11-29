@@ -31,7 +31,7 @@ def demo() -> list[str]:
         text=True, encoding="utf-8", errors="replace", timeout=300,
     )
     sys.stdout.write(result.stdout + result.stderr)
-    check(result.returncode == 0 and "sec-matrix: PASS (16 rows," in result.stdout,
+    check(result.returncode == 0 and "sec-matrix: PASS (17 rows," in result.stdout,
           "the matrix of the repository does not pass")
 
     step("(b) rows by state")
@@ -42,7 +42,7 @@ def demo() -> list[str]:
     for state in checker.STATES:
         names = ", ".join(row.sec for row in rows if row.fields.get("Estado") == state)
         print(f"{state}: {states.get(state, 0)}" + (f" ({names})" if names else ""))
-    check(sum(states.values()) == 16, "the matrix does not have 16 rows")
+    check(sum(states.values()) == 17, "the matrix does not have 17 rows")
 
     collected = checker.collect_ids(ROOT)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
@@ -77,7 +77,7 @@ def demo() -> list[str]:
         step("(f) the same matrix with CRLF line endings still passes")
         copy.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
         problems, rows_seen, _ = checker.run(copy, ROOT, collected)
-        check(not problems and rows_seen == 16, f"CRLF changed the result: {problems}")
+        check(not problems and rows_seen == 17, f"CRLF changed the result: {problems}")
         print("sec-matrix: PASS with CRLF")
     return []
 

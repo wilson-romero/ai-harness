@@ -130,6 +130,15 @@ TABLE: tuple[CommandSpec, ...] = (
                 "put back the last file the agent edited in this session (files it created "
                 "are named, never deleted); you approve its diff",
                 full_name_only=True),
+    # code-run: one command in the work folder, its exact words approved in a box first; no
+    # shell, no sandbox. Typed in full only, like /plan and /undo (D8).
+    CommandSpec("run", 1, None, "/run [--cwd DIR] [--timeout S] PROGRAM [ARG ...]",
+                "run one command in the work folder; you approve its exact words first",
+                positional=(TEXT,),
+                options=(Option("--cwd", PATH, "a folder inside the work folder to run in"),
+                         Option("--timeout", TEXT, "seconds before its process tree is ended "
+                                "(1 to 600, 120 by default)")),
+                full_name_only=True),
     # loop-prompt-economy D3: a text shown folded (what a loop turn sent, a plan's reply),
     # shown again whole; nothing is sent.
     CommandSpec("detail", 0, 1, "/detail [N]",
@@ -151,8 +160,8 @@ HELP_HEAD = ("Type what you want and press Enter: the model may read the work fo
              "provider; start it with // to ask\na question that begins with /):")
 HELP_TAIL = """\
 Short forms: the start of a command's name is enough when only one command starts so (/sk is
-/skill); the full command is shown (running: ...) before it runs. /plan, /agent and /undo
-have no short form.
+/skill); the full command is shown (running: ...) before it runs. /plan, /agent, /undo
+and /run have no short form.
 In the full screen, / opens a list of the commands and their arguments: tab or the arrows and
 enter complete, esc closes it; nothing is sent until enter is pressed with the list closed.
 Ctrl+C interrupts a question in progress; it is never resent. Ctrl+C at the approval prompt

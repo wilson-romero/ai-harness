@@ -56,7 +56,7 @@ async def test_the_plan_box_with_its_long_header_is_usable_at_80x24(tmp_path, mc
         area = box.query_one(ProposalArea)
         assert area.size.height >= 3 and box._area_on_screen(area)
         assert "Plan approval requested" in tui.screen()
-        await pilot.press("end")
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await tui.until(pilot, lambda: not _button(tui, "approve").disabled)
         await pilot.press("ctrl+c")
         await _finish(tui, pilot)
@@ -74,7 +74,7 @@ async def test_the_box_shows_the_plan_and_approve_runs_it_once(tmp_path, mcp):
         assert isinstance(tui.app.focused, ProposalArea)  # never a button on open
         assert mcp.starts() == 0  # nothing runs while the box is open
         assert "synthetic is started by the command in your local MCP list" in shown
-        await pilot.press("end")  # the plan's end must be shown before Approve is enabled
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await tui.until(pilot, lambda: not _button(tui, "approve").disabled)
         await pilot.press("tab")
         assert tui.app.focused is _button(tui, "approve")

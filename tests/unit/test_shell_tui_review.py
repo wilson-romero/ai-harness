@@ -169,4 +169,4 @@ async def test_ctrl_q_ends_a_running_question_at_once(tmp_path):
 
 def test_the_module_names_one_lock_for_the_waits():
     assert isinstance(TuiTerminal()._state_lock, type(threading.Lock()))
-    assert tui_module.SHOWN_ALL == "The whole proposal has been shown."
+    assert tui_module.SHOWN_ALL == "Every line of the box has been shown."

@@ -100,7 +100,7 @@ def pin(project: Path, **states: str) -> None:
     """Pin every row to `cubierto`, except the ones given (SEC_11="BLOCKED")."""
     import json
 
-    pinned = {f"SEC-{n:02d}": "cubierto" for n in range(1, 17)}
+    pinned = {f"SEC-{n:02d}": "cubierto" for n in range(1, 18)}
     pinned.update({key.replace("_", "-"): value for key, value in states.items()})
     (project / "docs" / "security" / "sec-states.json").write_text(
         json.dumps(pinned), encoding="utf-8", newline="\n")
@@ -125,7 +125,7 @@ def section(sec: str, state: str = "cubierto", tests: tuple[str, ...] = (TEST_A,
 
 
 def matrix(sections: dict[str, str] | None = None, order: list[str] | None = None) -> str:
-    rows = {f"SEC-{n:02d}": section(f"SEC-{n:02d}") for n in range(1, 17)}
+    rows = {f"SEC-{n:02d}": section(f"SEC-{n:02d}") for n in range(1, 18)}
     rows.update(sections or {})
     ids = order or list(rows)
     return "# Matriz\n\nIntro.\n\n" + "\n".join(rows[i] for i in ids if rows[i]) + \
@@ -165,7 +165,7 @@ def check(project: Path, text: str, capsys, newline: str = "\n") -> tuple[int, s
 def test_a_valid_matrix_passes(project, capsys):
     code, out = check(project, matrix(), capsys)
     assert code == 0, out
-    assert "sec-matrix: PASS (16 rows, 1 tests)" in out
+    assert "sec-matrix: PASS (17 rows, 1 tests)" in out
 
 
 def test_a_parametrised_test_is_cited_by_its_function(project, capsys):
@@ -183,14 +183,14 @@ def test_a_missing_row(project, capsys):
     assert code == 1 and "SEC-07: row missing" in out
 
 
-def test_a_sixteenth_row(project, capsys):
-    text = matrix().replace("## Deuda", section("SEC-17") + "\n## Deuda")
+def test_an_eighteenth_row(project, capsys):
+    text = matrix().replace("## Deuda", section("SEC-18") + "\n## Deuda")
     code, out = check(project, text, capsys)
-    assert code == 1 and "SEC-17: not a row of the matrix" in out
+    assert code == 1 and "SEC-18: not a row of the matrix" in out
 
 
 def test_rows_out_of_order(project, capsys):
-    order = [f"SEC-{n:02d}" for n in (1, 2, 4, 3, *range(5, 17))]
+    order = [f"SEC-{n:02d}" for n in (1, 2, 4, 3, *range(5, 18))]
     code, out = check(project, matrix(order=order), capsys)
     assert code == 1 and "rows out of order" in out
 
@@ -451,7 +451,7 @@ def test_a_missing_or_incomplete_pin(project, capsys):
     (project / "docs" / "security" / "sec-states.json").write_text('{"SEC-01": "cubierto"}',
                                                                   encoding="utf-8")
     code, out = check(project, matrix(), capsys)
-    assert code == 1 and "must map exactly SEC-01 to SEC-16" in out
+    assert code == 1 and "must map exactly SEC-01 to SEC-17" in out
 
 
 def test_the_same_test_cited_twice_in_a_row(project, capsys):

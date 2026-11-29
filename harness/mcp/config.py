@@ -239,6 +239,10 @@ class InternalServer:
     # policy still denies (the gateway never runs a write) and only the plan flow's own writer
     # (`PlanSetting.run_writes`) applies, one approved box per file.
     writes_by_diff: bool = False
+    # code-run D11: the `write` tools of this server that run a command instead of writing a
+    # file (the work folder's `run`): a plan holding one holds only that step, and only the
+    # agent's own runner (`PlanSetting.run_writes`) runs it after its box.
+    run_tools: frozenset[str] = frozenset()
 
     def bound(self) -> dict[str, Any]:
         """What the plan's entry hash binds of this server besides its tools (`policy.

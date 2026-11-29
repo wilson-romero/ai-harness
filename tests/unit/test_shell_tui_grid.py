@@ -157,14 +157,18 @@ async def test_the_proposal_keeps_its_rows(tmp_path, size):
         # Two columns between the border and the content, on both sides, at every size.
         assert header.x - frame.x == area.x - frame.x == 1 + spacing.BOX_PADDING_X
         assert frame.right - area.right == 1 + spacing.BOX_PADDING_X
+        # Independent review of #63, BLOQUEA-1: the header is the first part of the one
+        # scrolling region, so the region holds at least the rows the proposal had before.
+        assert header.y == area.y
+        content = box.query_one("#approval-content").region
+        inner = box.query_one("#approval-box")
         if size[1] < spacing.ROOMY_ROWS:
             assert rows >= ROWS_BEFORE[size]
-            assert area.y == header.bottom  # dense: no blank rows between the parts
+            assert content.y == header.bottom  # dense: no blank rows between the parts
         else:
             assert rows >= 12
-            assert area.y - header.bottom == spacing.ROW  # roomy: one blank row
-            inner = box.query_one("#approval-box")
-            assert header.y - inner.region.y == 1 + spacing.ROW  # border, then a blank row
+            assert content.y - header.bottom == spacing.ROW  # roomy: one blank row
+            assert area.y - inner.region.y == 1 + spacing.ROW  # border, then a blank row
         await _leave(tui, pilot)
 
 

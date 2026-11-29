@@ -283,7 +283,7 @@ def test_the_approval_buttons_at_a_real_terminal(data_dir, tmp_path):
         child.type("/skill demo-echo text=texto-sintetico\r")
         child.read_until("working: ctrl+c interrupts")  # the line is taken; the skill drafts
         child.type("\t\r \r\t\r")
-        child.read_until("The whole proposal has been shown")
+        child.read_until("Every line of the box has been shown")
         time.sleep(1.0)  # armed by now
         assert query(data_dir, "SELECT status FROM approvals") == [("pending",)]
         child.type("\t")

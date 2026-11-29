@@ -34,14 +34,14 @@ async def test_a_long_diff_arms_late_and_approves_only_once_its_end_is_shown(tmp
         await _enabled(tui, pilot, "reject")  # armed
         await pilot.pause(0.2)
         assert _button(tui, "approve").disabled  # the end of the diff is not on the screen
-        assert "more line(s) below" in _text(tui, "approval-more")
+        assert "line(s) of the box not shown yet" in _text(tui, "approval-more")
         await pilot.click("#approve")
         await pilot.pause(0.1)
         assert not _box(tui).pressed and not target.exists()
         await pilot.press("pagedown")
         await pilot.pause(0.1)
         assert _button(tui, "approve").disabled
-        await pilot.press("end")
+        await tui.read_box(pilot)  # every row of the box, page by page (review of #63)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
         await tui.until(pilot, lambda: target.exists())

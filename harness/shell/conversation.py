@@ -346,6 +346,10 @@ class Conversation:
         # B2-12: the folders (keyed hash) and providers whose sending `/workspace send off`
         # stopped for the rest of this run; sending is on for every other one.
         self._send_off: set[str] = set()
+        # code-run D2, D4: the environment a command gets is taken from the one this
+        # conversation had at start (the PATH it searches included), never from a later one;
+        # `run.command_env` keeps only its allow-list of it.
+        self._run_environ = dict(self._environ())
         # loop-prompt-economy D3: what was shown folded, by number: (summary, text, markdown).
         self._details: dict[int, tuple[str, str, bool]] = {}
         self._detail_count = 0
@@ -1331,7 +1335,8 @@ class Conversation:
         if folder is None:
             return load
         key = args_key(self._deps.data_dir)
-        return lambda: workspace.with_workspace(load(), folder, key, writes=writes)
+        # code-run D11: the agent's view also has `run`; plan mode's (`writes=False`) never.
+        return lambda: workspace.with_workspace(load(), folder, key, writes=writes, runs=writes)
 
     def _run_writes(self):
         """workspace-write D6, agent-by-default D3: the writer of the agent's plans of writes,
@@ -1345,11 +1350,38 @@ class Conversation:
         hashed = folder_hmac(key, folder.root)
 
         async def run(plan, request, request_id, config, conn, view, terminal, setting):
+            if plan.runs:  # code-run D11: a plan of one command, its own box like /run
+                return await self._run_command_step(plan, request, request_id, config, conn,
+                                                    view, terminal, setting, folder, key)
             return write_flow.run_write_plan(plan, request, request_id, config, conn, view,
                                              terminal, setting, folder_state=folder, key=key,
                                              folder=hashed)
 
         return run
+
+    async def _run_command_step(self, plan, request, request_id, config, conn, view, terminal,
+                                setting, folder, key):
+        """code-run D11: the agent's run step, through `run_step` (which loads the MCP SDK:
+        only when a run is proposed). The same box and rows as `/run`, the conversation's
+        environment at start, its folder rechecked, and where the output goes said truly."""
+        from harness.workspace import run_step
+
+        provider = self._deps.provider.name
+
+        def recheck(root: Root) -> Root:
+            return workspace.choose(str(root.path), data_dir=self._deps.data_dir,
+                                    environ=self._environ(), vault=self._vault())
+
+        def context(*, asker, link, plan_mode, budget):
+            return run_step.StepContext(
+                conn=conn, key=key, data_dir=self._deps.data_dir, session_id=self._session_id,
+                folder=folder, environ=self._run_environ, asker=asker,
+                provider=terminal_safe(provider),
+                sending=lambda: self._sending(folder.root, provider), plan_mode=plan_mode,
+                budget=budget, recheck=recheck, link=link)
+
+        return await run_step.run_plan(plan, request, request_id, config, conn, view, terminal,
+                                       setting, context=context)
 
     def _withhold(self, provider: str) -> Callable[[object], str | None]:
         """B2-12: results holding text of the work folder go to a provider outside the
@@ -1618,6 +1650,42 @@ class Conversation:
                                      folder=folder, recheck=recheck, asker=asker,
                                      busy=self._plan_busy)
         self._say(undo_flow.outcome_line(outcome))
+
+    # -- /run (code-run) -----------------------------------------------------------------------
+
+    async def _cmd_run(self, *words: str) -> None:
+        """`/run [--cwd DIR] [--timeout S] PROGRAM [ARG ...]`: one command in the work folder,
+        after its own box with the exact words, the program found, the working directory, the
+        environment names, the limits and the warning that there is no sandbox (code-run
+        D1-D9). Typed by the person only; its output is shown here and sent nowhere."""
+        from harness.workspace import run_flow  # loads the MCP SDK: only when used
+
+        argv, cwd, timeout_s = run_flow.parse_words(words)
+        folder = self._workspace
+
+        def recheck(root: Root) -> Root:
+            return workspace.choose(str(root.path), data_dir=self._deps.data_dir,
+                                    environ=self._environ(), vault=self._vault())
+
+        clock = self._deps.clock
+        asker = write_flow.Asker(
+            terminal=self._terminal, show=self._plan_approval, say=self._say,
+            ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
+            interrupted=withdraw_pending_interrupt,
+            explain=self._output_style() == output.EXPLAIN,
+            **({"clock": clock} if clock is not None else {}))
+        busy, self._plan_busy = self._plan_busy, True
+        try:
+            outcome = await run_flow.run_command(
+                self._deps.conn, run_flow.RunRequest(argv, cwd, timeout_s),
+                key=args_key(self._deps.data_dir), data_dir=self._deps.data_dir,
+                session_id=self._session_id, folder=folder, environ=self._run_environ,
+                asker=asker, busy=busy, recheck=recheck)
+        finally:
+            self._plan_busy = busy
+        self._say(run_flow.outcome_line(outcome))
+        if outcome.shown is not None:
+            self._foreign(outcome.shown.text)
 
     # -- /remember (memory-remember) -----------------------------------------------------------
 
