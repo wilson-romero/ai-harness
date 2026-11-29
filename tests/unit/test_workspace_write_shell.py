@@ -1,4 +1,6 @@
-"""`workspace.write` and `workspace.edit` as steps of `/plan` (workspace-write D1, D6, D8).
+"""`workspace.write` and `workspace.edit` as steps of the agent (workspace-write D1, D8;
+agent-by-default D3: a plain message, or `/agent`, proposes them; `/plan` is plan mode and
+never writes).
 
 The oracles: the bytes of the synthetic work folder (built in `tmp_path`), what the screen
 showed (the box and its diff), the prompts the scripted Mock received, and the rows of
@@ -15,6 +17,7 @@ import pytest
 from harness.mcp.config import LoadedConfig
 from harness.mcp.plan import Plan, Refusal, read_plan
 from harness.mcp.plan_prompt import build_catalogue
+from harness.shell.conversation import PLAN_SAID
 from harness.workspace import session as workspace
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder
@@ -94,7 +97,7 @@ def test_a_plan_mixing_reads_and_writes_is_refused(folder):
     assert isinstance(result, Refusal) and result.reason == "mixed_plan"
 
 
-def test_agents_view_has_no_write_tool(folder):
+def test_plan_modes_view_has_no_write_tool(folder):
     result = _read(_reply(WRITE_TODO), _view(folder, writes=False))
     assert isinstance(result, Refusal) and result.reason == "tool_not_allowed"
     catalogue = build_catalogue(_view(folder, writes=False), writes=True)
@@ -132,18 +135,20 @@ def test_a_local_list_cannot_declare_a_lines_argument(tmp_path):
         load_config({"HARNESS_MCP_CONFIG": str(path)})
 
 
-# -- /plan: one box per file -------------------------------------------------------------------
+# -- a plain message: one box per file ----------------------------------------------------------
+# Each message is a loop: its first turn holds the message (the scripted Mock answers it with a
+# plan); the next turn carries what became of it and gets the Mock's plain answer, no plan.
 
 
-def test_plan_reads_then_edits_with_the_exact_diff_and_one_box(conn, data_dir, folder):
+def test_a_message_reads_then_edits_with_the_exact_diff_and_one_box(conn, data_dir, folder):
     text, provider = _run(conn, data_dir, folder, {
         ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP)},
-        [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}"], approvals=[CODE])
+        [ASK_READ, ASK_EDIT], approvals=[CODE])
     assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
     assert "Edit approval requested" in text
     assert '-    return f"hello, {name}"' in text and '+    return f"hola, {name}"' in text
     assert "with your account, with no sandbox" in text
-    assert "workspace.write(" in provider.prompts[-1]  # /plan offers the writes
+    assert "workspace.write(" in provider.prompts[0]  # the agent offers the writes
     assert "written: step 1 of 1 (e): workspace.edit src/app.py" in text
     assert _writes(conn) == [("edit", "completed", "edit", "ok", "granted", "applied")]
     assert rows(conn, "SELECT status FROM plan_runs ORDER BY created_at")[-1] == ("completed",)
@@ -152,7 +157,7 @@ def test_plan_reads_then_edits_with_the_exact_diff_and_one_box(conn, data_dir, f
 
 def test_an_edit_of_a_file_not_read_in_this_session_is_refused(conn, data_dir, folder):
     text, _ = _run(conn, data_dir, folder, {ASK_EDIT: plan_reply(EDIT_APP)},
-                   [f"/plan {ASK_EDIT}"], approvals=[CODE])
+                   [ASK_EDIT], approvals=[CODE])
     assert "refused: step 1 of 1 (e): workspace.edit src/app.py: not_read" in text
     assert "Edit approval requested" not in text and _app(folder) == APP_BEFORE
     assert _writes(conn) == [("edit", "failed", "edit", "not_read", "not_asked", "refused")]
@@ -160,7 +165,7 @@ def test_an_edit_of_a_file_not_read_in_this_session_is_refused(conn, data_dir, f
 
 def test_a_rejected_box_writes_nothing(conn, data_dir, folder):
     text, _ = _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(WRITE_TODO)},
-                   [f"/plan {ASK_WRITE}"], approvals=["n", "reject"])
+                   [ASK_WRITE], approvals=["n", "reject"])
     assert not (folder.root / "docs" / "todo.md").exists()
     assert "not written: step 1 of 1 (w)" in text
     assert _writes(conn) == [("write", "denied", "create", "ok", "rejected", "not_approved")]
@@ -169,7 +174,7 @@ def test_a_rejected_box_writes_nothing(conn, data_dir, folder):
 def test_a_write_plan_asks_each_file_and_stops_at_the_first_not_written(conn, data_dir,
                                                                        folder):
     text, _ = _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(WRITE_TODO, WRITE_NOTE)},
-                   [f"/plan {ASK_WRITE}"], approvals=[CODE, "n", "reject"])
+                   [ASK_WRITE], approvals=[CODE, "n", "reject"])
     assert (folder.root / "docs" / "todo.md").read_bytes() == b"# Pendiente\n\n- probar\n"
     assert not (folder.root / "docs" / "note.md").exists()
     assert text.count("Write approval requested") == 2
@@ -186,7 +191,7 @@ def test_a_box_answered_after_it_expired_writes_nothing(conn, data_dir, folder):
             return super().ask(question)
 
     text, _ = _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(WRITE_TODO)},
-                   [f"/plan {ASK_WRITE}"], approvals=[CODE], terminal_class=Late,
+                   [ASK_WRITE], approvals=[CODE], terminal_class=Late,
                    clock=lambda: times[-1])
     assert not (folder.root / "docs" / "todo.md").exists()
     assert _writes(conn) == [("write", "denied", "create", "ok", "expired", "not_approved")]
@@ -199,14 +204,14 @@ def test_ctrl_c_at_the_box_writes_nothing(conn, data_dir, folder):
             return super().ask(question)
 
     text, _ = _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(WRITE_TODO)},
-                   [f"/plan {ASK_WRITE}"], approvals=[CODE], terminal_class=Interrupted)
+                   [ASK_WRITE], approvals=[CODE], terminal_class=Interrupted)
     assert not (folder.root / "docs" / "todo.md").exists()
     assert [row[4] for row in _writes(conn)] in ([], ["undecided"])
 
 
 def test_no_answer_at_the_box_writes_nothing(conn, data_dir, folder):
     _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(WRITE_TODO)},
-         [f"/plan {ASK_WRITE}"], approvals=[INTERRUPT])
+         [ASK_WRITE], approvals=[INTERRUPT])
     assert not (folder.root / "docs" / "todo.md").exists()
     assert _writes(conn) == [("write", "denied", "create", "ok", "undecided", "not_approved")]
 
@@ -214,7 +219,7 @@ def test_no_answer_at_the_box_writes_nothing(conn, data_dir, folder):
 def test_the_auto_read_rule_never_approves_a_write(conn, data_dir, folder):
     # Every argument of `write` but `lines` is bounded, and the rule is on: still one box.
     text, _ = _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(WRITE_TODO)},
-                   [f"/plan {ASK_WRITE}"], approvals=[None],
+                   [ASK_WRITE], approvals=[None],
                    environ={"HARNESS_AUTO_READ": "on"})
     assert "Write approval requested" in text
     assert not (folder.root / "docs" / "todo.md").exists()
@@ -227,37 +232,39 @@ def test_a_write_holding_a_credential_is_refused_before_any_box(conn, data_dir, 
     secret = {"id": "s", "server": "workspace", "tool": "write",
               "args": {"path": "docs/keys.md", "lines": [builder.fake_aws_key()]}}
     text, provider = _run(conn, data_dir, folder, {ASK_WRITE: plan_reply(secret)},
-                          [f"/plan {ASK_WRITE}"])
+                          [ASK_WRITE])
     assert not (folder.root / "docs" / "keys.md").exists()
     assert "Write approval requested" not in text and "credential_in_plan" in text
     assert builder.fake_aws_key() not in text
+    assert not any(builder.fake_aws_key() in prompt for prompt in provider.prompts[1:])
     assert _writes(conn) == []
 
 
-# -- /agent never writes -----------------------------------------------------------------------
+# -- the agent writes only through its boxes; /plan never writes (agent-by-default) -----------
 
 
-def test_agent_cannot_write_even_when_the_model_asks(conn, data_dir, folder):
+def test_agent_reads_then_edits_after_its_box_and_tells_the_model(conn, data_dir, folder):
+    """agent-by-default D3 (lifts workspace-write D6, «/agent does not write»): the read runs
+    by rule, the edit asks its box, and what became of it goes back in the next turn."""
     text, provider = _run(conn, data_dir, folder, {
         turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP),
         turn(3): "Respuesta final sintetica."},
-        [f"/agent {ASK_EDIT}"], approvals=[CODE, CODE, CODE], environ=ON)
-    assert _app(folder) == APP_BEFORE
-    assert "Edit approval requested" not in text
-    assert "workspace.write(" not in provider.prompts[0]
-    assert "tool_not_allowed" in text
-    assert _writes(conn) == []
+        [f"/agent {ASK_EDIT}"], approvals=[CODE], environ=ON)
+    assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
+    assert text.count("Edit approval requested") == 1
+    assert "workspace.write(" in provider.prompts[0]
+    assert len(provider.prompts) == 3
+    assert "escrito (" in provider.prompts[2]
+    assert "la persona aprobó su diff" in provider.prompts[2]
+    assert _writes(conn) == [("edit", "completed", "edit", "ok", "granted", "applied")]
 
 
-def test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer(conn, data_dir, folder):
-    # The second layer: were the loop's view to offer the writes, `approve_and_run` still
-    # refuses a plan of writes when `loop_to` is set, and never calls the writer.
+def test_a_plan_of_writes_without_a_writer_is_refused(conn, data_dir, folder):
+    # The second layer: were plan mode's view to offer the writes, `approve_and_run` still
+    # refuses a plan of writes when no writer was given, and writes nothing.
     from harness.mcp.plan_flow import PlanSetting, approve_and_run
 
-    called, said = [], []
-
-    async def writer(*args):
-        called.append(args)
+    said = []
 
     class View:
         def say(self, line):
@@ -265,12 +272,24 @@ def test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer(conn, data
 
     plan = _read(_reply(WRITE_TODO), _view(folder))
     setting = PlanSetting(data_dir=data_dir, environ={}, load_config=lambda: _view(folder),
-                          ttl_s=900, loop_to="mock", run_writes=writer)
+                          ttl_s=900, loop_to="mock", run_writes=None, plan_mode=True)
     outcome = asyncio.run(approve_and_run(plan, None, None, _view(folder), conn, View(),
                                           ScriptedTerminal([]), setting))
-    assert outcome.kind == "refused" and called == []
-    assert any("writes_only_in_plan" in line for line in said)
+    assert outcome.kind == "refused"
+    assert any("writes_not_offered" in line for line in said)
     assert not (folder.root / "docs" / "todo.md").exists()
+
+
+def test_plan_mode_cannot_write_even_when_the_model_asks(conn, data_dir, folder):
+    text, provider = _run(conn, data_dir, folder, {
+        turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP),
+        turn(3): "Respuesta final sintetica."},
+        [f"/plan {ASK_EDIT}"], approvals=[CODE, CODE, CODE], environ=ON)
+    assert _app(folder) == APP_BEFORE
+    assert "Edit approval requested" not in text
+    assert "workspace.write(" not in provider.prompts[0]
+    assert "tool_not_allowed" in text
+    assert _writes(conn) == []
 
 
 # -- the launch folder as the default work folder (workspace-tools B2-10) -----------------------
@@ -288,23 +307,22 @@ def _launched(conn, data_dir, launch, responses, lines, approvals=(), environ=No
     return terminal.text, provider
 
 
-def test_the_launch_folder_says_plan_may_propose_writes(conn, data_dir, folder):
+def test_the_launch_folder_says_changes_always_ask(conn, data_dir, folder):
     text, _ = _launched(conn, data_dir, folder.root, {}, [], environ=ON)
-    assert "(the folder chat started in); the model may read files here and /agent sends " \
-           "what it reads to mock without asking" in text
-    assert "/plan can propose workspace.write and workspace.edit, each file in its own box " \
-           "for your approval; /workspace off removes it" in text
+    assert "(the folder chat started in); type what you want: the model may read files here " \
+           "and what it reads goes to mock without asking" in text
+    assert "changes always ask: a message can propose to create or edit files, each one shown " \
+           "as its exact diff in its own box, and nothing is written unless you approve it; " \
+           f"{PLAN_SAID}; /workspace off removes it" in text
 
 
 def test_with_sending_on_by_default_a_write_still_asks_its_box(conn, data_dir, folder):
     """workspace-tools B2-12 (no consent step for reads and sends) changes nothing for
-    writes: with a provider outside the machine, an edit of `/plan` still shows its exact
-    diff in its box, a rejection writes nothing, and `/agent` never writes."""
+    writes: with a provider outside the machine, an edit of the agent still shows its exact
+    diff in its box and a rejection writes nothing."""
     text, _ = _launched(conn, data_dir, folder.root, {
-        ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP),
-        turn(1): plan_reply(EDIT_APP), turn(2): "Respuesta final sintetica."},
-        [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}", f"/agent {ASK_EDIT}"],
-        approvals=["n", "reject"], environ=ON, synthetic=False)
+        ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP)},
+        [ASK_READ, ASK_EDIT], approvals=["n", "reject"], environ=ON, synthetic=False)
     assert "/workspace send off stops sending" in text  # sending is on
     assert text.count("Edit approval requested") == 1
     assert '-    return f"hello, {name}"' in text and '+    return f"hola, {name}"' in text
@@ -316,9 +334,9 @@ def test_a_launch_folder_write_still_asks_one_exact_diff_box_per_file(conn, data
     text, provider = _launched(conn, data_dir, folder.root, {
         ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP),
         ASK_WRITE: plan_reply(WRITE_TODO, WRITE_NOTE)},
-        [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}", f"/plan {ASK_WRITE}"],
+        [ASK_READ, ASK_EDIT, ASK_WRITE],
         approvals=[CODE, CODE, "n", "reject"])
-    assert "workspace.write(" in provider.prompts[-1]
+    assert "workspace.write(" in provider.prompts[0]
     assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
     assert '-    return f"hello, {name}"' in text and '+    return f"hola, {name}"' in text
     assert text.count("Edit approval requested") == 1
@@ -333,7 +351,7 @@ def test_a_launch_folder_write_still_asks_one_exact_diff_box_per_file(conn, data
 def test_a_refused_launch_folder_offers_no_write(conn, data_dir):
     # The data directory fails `check_root` (data_dir): no folder, so no write tool and no box.
     text, provider = _launched(conn, data_dir, data_dir, {ASK_WRITE: plan_reply(WRITE_TODO)},
-                               [f"/plan {ASK_WRITE}"], approvals=[CODE])
+                               [ASK_WRITE], approvals=[CODE])
     assert "is refused: data_dir" in text
     assert not any("workspace.write(" in prompt for prompt in provider.prompts)
     assert "Write approval requested" not in text
@@ -341,11 +359,11 @@ def test_a_refused_launch_folder_offers_no_write(conn, data_dir):
     assert _writes(conn) == []
 
 
-def test_agent_cannot_write_in_the_launch_folder(conn, data_dir, folder):
+def test_plan_mode_cannot_write_in_the_launch_folder(conn, data_dir, folder):
     text, provider = _launched(conn, data_dir, folder.root, {
         turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP),
         turn(3): "Respuesta final sintetica."},
-        [f"/agent {ASK_EDIT}"], approvals=[CODE, CODE, CODE], environ=ON)
+        [f"/plan {ASK_EDIT}"], approvals=[CODE, CODE, CODE], environ=ON)
     assert _app(folder) == APP_BEFORE
     assert "Edit approval requested" not in text
     assert "workspace.write(" not in provider.prompts[0]

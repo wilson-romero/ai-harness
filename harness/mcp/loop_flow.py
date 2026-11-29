@@ -1,4 +1,14 @@
-"""`/agent`: a question, a plan, its results back to the model, and again (code-mode A3).
+"""The agent: a question, a plan, its results back to the model, and again (code-mode A3).
+
+Since agent-by-default (owner decision of 2026-11-29) this is what a plain message does when
+the agent applies, `/agent` is its alias, and `/plan` runs it as plan mode (reads only). A
+turn's plan of writes of the work folder goes to the writer the caller gave (one box per
+file, `write_flow.run_write_plan`); what became of each change goes back in the next turn
+(`loop.write_state`), and the bounds of D5 hold: at most `MAX_LOOP_WRITES` changes per loop;
+a change the person rejected is never asked again in the same loop, known by its effect (the
+file and the bytes it would leave, `write_flow.WriteGuard`), and proposing it again stops the
+loop; the rejection after `MAX_LOOP_REJECTIONS` stops the loop too; and a box not answered
+(expired, undecided, Ctrl+C) stops the loop.
 
 The loop, turn by turn (a turn is exactly one question to the provider):
 
@@ -21,8 +31,8 @@ The loop, turn by turn (a turn is exactly one question to the provider):
    each one is a row of `loop_turns` with its turn number and the request it made.
 7. Ctrl+C stops the question or the step in course and the loop: nothing more is sent.
 
-Nothing leaves the machine unless the person typed `/agent` and the provider is named in
-`HARNESS_LOOP_PROVIDERS` (checked by the caller, before anything is recorded). With a
+A loop runs only for a provider `HARNESS_LOOP_PROVIDERS` allows (every provider when it is
+unset, agent-by-default D1; checked by the caller, before anything is recorded). With a
 provider whose content is not synthetic, the first turn of a loop that carries results asks
 the person first (A3-14, owner decision of 2026-11-28): the approval box (buttons on the full
 screen, the typed code elsewhere) shows that turn's exact text, bound to its hash; approved,
@@ -61,6 +71,8 @@ from harness.mcp import plan_flow
 from harness.mcp.audit import args_key
 from harness.mcp.loop import (
     CORRECTIONS,
+    MAX_LOOP_REJECTIONS,
+    MAX_LOOP_WRITES,
     LoopSettings,
     TurnNotClean,
     TurnTooLarge,
@@ -87,6 +99,7 @@ from harness.storage import repositories as repo
 from harness.storage.database import transaction
 from harness.storage.locks import NamedLock
 from harness.text.safe_text import safe_line
+from harness.workspace.write_flow import ALREADY_REJECTED, WriteGuard
 
 AGENT_COMMAND = "/agent"
 # A plan that ended so is the harness stopping itself, not something the model can act on:
@@ -299,11 +312,14 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
                    terminal: Terminal, setting: PlanSetting, loop: LoopSettings,
                    provider_name: str, synthetic: bool,
                    state: Callable[[str], None] = lambda _: None,
-                   monotonic: Callable[[], float] = time.monotonic) -> LoopOutcome:
-    """The whole of one `/agent` (see the module docstring). `state` gets what the side
+                   monotonic: Callable[[], float] = time.monotonic,
+                   command: str = AGENT_COMMAND) -> LoopOutcome:
+    """The whole of one loop (see the module docstring). `state` gets what the side
     panel shows whenever it changes: the turn and its phase with the loop's elapsed seconds
-    (`turn 2 of 5: running step 1 of 2 (3 s)`), and "-" when the loop ends."""
+    (`turn 2 of 5: running step 1 of 2 (3 s)`), and "-" when the loop ends. `command` is what
+    the history keeps before the question: `/agent`, `/plan`, or "" for a plain message."""
     recover_loops(conn, setting.data_dir, setting.clock)
+    held = holds_results(conn, request.session_id)
     loop_id = str(uuid7())
     lock = NamedLock(setting.data_dir, f"loop-{loop_id}")
     if not lock.acquire():  # never: the id is new; fail closed rather than run unlocked
@@ -313,7 +329,7 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
                          loop.max_turns, setting.clock)
         try:
             await _Loop(request, service, conn, view, terminal, setting, loop, provider_name,
-                        synthetic, state, record, monotonic).run()
+                        synthetic, state, record, monotonic, command).run()
         except _Stop as stop:
             status, reason = stop.status, stop.reason
         except Exception:
@@ -328,7 +344,7 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
         state("-")
         view.say(f"loop {loop_id}: {status} ({reason}) after {turns} send(s) to "
                  f"{provider_name}")
-        if record.sent_results():
+        if record.sent_results() and not held:  # once per session (A3-13)
             view.say(f"note: {HOLDS_RESULTS}")
         return LoopOutcome(loop_id, status, reason, turns)
     finally:
@@ -345,7 +361,8 @@ class _Loop:
     def __init__(self, request: PlanRequest, service: SessionService, conn, view: PlanView,
                  terminal: Terminal, setting: PlanSetting, loop: LoopSettings,
                  provider_name: str, synthetic: bool, state: Callable[[str], None],
-                 record: _Record, monotonic: Callable[[], float] = time.monotonic) -> None:
+                 record: _Record, monotonic: Callable[[], float] = time.monotonic,
+                 command: str = AGENT_COMMAND) -> None:
         self.request, self.service, self.conn, self.view = request, service, conn, view
         self.terminal, self.loop = terminal, loop
         self.monotonic, self.started = monotonic, monotonic()
@@ -353,15 +370,23 @@ class _Loop:
         # Each step of a plan says it starts (from the executor's thread, through the
         # conversation's loop): the panel shows `running step k of n`.
         self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP,
-                                           outside=not synthetic)
+                                           outside=not synthetic,
+                                           write_guard=WriteGuard())
         self.provider_name, self.state, self.record = provider_name, state, record
         # A synthetic provider's content never leaves the machine: it gets the line only. Any
         # other is asked once, in the box, before the first turn that carries results (A3-14).
         self.synthetic, self.consented = synthetic, False
         self.warned = False
         self.corrections = 0
+        self.command = command
+        # agent-by-default D3, D5: the writes are offered only with a writer; each box asked
+        # counts against MAX_LOOP_WRITES, and a change the person rejected is not asked again.
+        self.writes = setting.run_writes is not None
+        self.writes_asked = 0
+        self.rejections = 0
+        self.rejected: set[tuple[str, bytes]] = set()
         self.config = setting.load_config()
-        self.catalogue = build_catalogue(self.config)
+        self.catalogue = build_catalogue(self.config, writes=self.writes)
         # loop-prompt-economy D2: the turn in flight that sent the rules whole (its number and
         # the catalogue it sent), and the last such turn whose reply completed.
         self.full_sent: tuple[int, str] | None = None
@@ -385,9 +410,15 @@ class _Loop:
     async def run(self) -> None:
         turn = _Turn(1, "question", new_nonce())
         assert turn.nonce is not None
-        instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns)
-        self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: the question, with the "
-                      f"catalogue of {len(self.catalogue.lines)} read tool(s); at most "
+        instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns,
+                                         plan_mode=self.setting.plan_mode)
+        reads = len(self.catalogue.lines) - self.catalogue.offered_writes
+        writes = (f" and {self.catalogue.offered_writes} write tool(s) of the work folder "
+                  "(each change asks you in its own box)" if self.catalogue.offered_writes
+                  else "")
+        mode = "plan mode, nothing is written; " if self.setting.plan_mode else ""
+        self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
+                      f"catalogue of {reads} read tool(s){writes}; at most "
                       f"{self.loop.max_turns} turns and one closing turn "
                       "(HARNESS_LOOP_MAX_TURNS). Ctrl+C stops the loop")
         self.view.detail(
@@ -511,11 +542,12 @@ class _Loop:
                 return await self.service.ask_plan(
                     request.session_id, request.provider, request.question, text,
                     request.context, attachment=request.attachment,
-                    stored_text=f"{AGENT_COMMAND} {request.question}",
+                    stored_text=f"{self.command} {request.question}".lstrip(),
                     link=self.record.link(turn, text))
             return await self.service.ask_loop_turn(
                 request.session_id, request.provider, text,
-                stored_text=f"{AGENT_COMMAND} {self.tag}: {counter} ({turn.kind})",
+                stored_text=f"{self.command or AGENT_COMMAND} {self.tag}: {counter} "
+                            f"({turn.kind})",
                 link=self.record.link(turn, text))
 
     async def _next(self, turn: _Turn, response: LLMResponse):
@@ -571,6 +603,8 @@ class _Loop:
                      "plan; another refusal stops the loop")
             return _Turn(turn.number + 1, "correction", new_nonce()), None, None, reading
         self._phase(turn, f"plan of {len(reading.steps)} step(s): approval")
+        if reading.writes:
+            self._check_writes(reading)  # a `_Stop` past the bound or on a repeat: no box
         outcome = await plan_flow.approve_and_run(
             reading, self.request, response.request_id, self.config, self.conn, view,
             self.terminal, self.setting)
@@ -588,6 +622,8 @@ class _Loop:
                      f"({report.error_code or report.status}); the loop stops and nothing "
                      "more is sent")
             raise _Stop("stopped", "plan_stopped")
+        if reading.writes:
+            self._written(reading, report)  # a `_Stop` when a box was not answered
         kind = "closing" if last else "results"
         nonce = None if last else new_nonce()
         return _Turn(turn.number + 1, kind, nonce, report.plan_id), report, reading, None
@@ -614,6 +650,47 @@ class _Loop:
             active=session.status is SessionStatus.ACTIVE, catalogue=self.catalogue.text,
             mode=str(session.response_mode))
 
+    def _check_writes(self, plan) -> None:
+        """agent-by-default D5, before any box of a plan of writes opens: the loop's bound of
+        boxes, and no second box for a change the person already rejected in this loop."""
+        if self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
+            self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more file "
+                          f"change(s) and a loop asks at most {MAX_LOOP_WRITES}; nothing was "
+                          "asked or written, and the loop stops")
+            raise _Stop("stopped", "plan_stopped")
+        if any((step.tool, step.canonical_arguments) in self.rejected for step in plan.steps):
+            self.view.say(f"{self.tag}: the model proposed again a change you rejected in this "
+                          "loop; it is not asked again, nothing was written, and the loop stops")
+            raise _Stop("stopped", "not_approved")
+
+    def _written(self, plan, report) -> None:
+        """After a plan of writes: count its changes, keep what the person rejected, and stop
+        the loop when a box was not answered (expired, undecided): only a person's answer
+        goes back to the model."""
+        by_position = {result.position: result for result in report.steps}
+        for position, step in enumerate(plan.steps, start=1):
+            result = by_position.get(position)
+            if result is None or result.status == "not_run":
+                continue
+            self.writes_asked += 1  # every change tried counts, asked or refused before
+            if result.status == "denied" and result.error_code == ALREADY_REJECTED:
+                self.view.say(f"{self.tag}: the model proposed again a change you rejected in "
+                              "this loop (the same file with the same result); it is not asked "
+                              "again, nothing was written, and the loop stops")
+                raise _Stop("stopped", "not_approved")
+            if result.status == "denied" and result.error_code == "rejected":
+                self.rejected.add((step.tool, step.canonical_arguments))
+                self.rejections += 1
+                if self.rejections > MAX_LOOP_REJECTIONS:
+                    self.view.say(f"{self.tag}: you rejected {self.rejections} changes in this "
+                                  f"loop; after {MAX_LOOP_REJECTIONS} the next rejection ends "
+                                  "it: nothing more is asked or sent, and the loop stops")
+                    raise _Stop("stopped", "not_approved")
+            elif result.status == "denied":
+                self.view.say(f"{self.tag}: the change was not answered ({result.error_code}); "
+                              "nothing was written, and the loop stops")
+                raise _Stop("stopped", "not_approved")
+
     def _compose(self, nxt) -> str:
         turn, report, plan, refusal = nxt
         self.rules_note = ""
@@ -621,7 +698,7 @@ class _Loop:
         try:
             if turn.kind != "closing":
                 self.config = self.setting.load_config()  # the catalogue as the list is now
-                self.catalogue = build_catalogue(self.config)
+                self.catalogue = build_catalogue(self.config, writes=self.writes)
             if turn.kind == "correction":
                 self.full_sent = (turn.number, self.catalogue.text)
                 self.rules_note = " with the rules and the catalogue whole (correction)"

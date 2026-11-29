@@ -111,8 +111,11 @@ def demo() -> list[str]:
         mcp = McpList(work / "mcp", tools=AUTO)
         on = {"HARNESS_LOOP_PROVIDERS": "mock"}
 
-        step("(a) consent off: /agent without HARNESS_LOOP_PROVIDERS sends nothing")
-        text, provider = converse(data, mcp, {turn(1): plan_reply(ALPHA)}, {})
+        # agent-by-default D1: with no variable the agent runs for every provider; `none`
+        # turns it off, and then `/agent` is refused.
+        step("(a) the agent off: /agent with HARNESS_LOOP_PROVIDERS=none sends nothing")
+        text, provider = converse(data, mcp, {turn(1): plan_reply(ALPHA)},
+                                  {"HARNESS_LOOP_PROVIDERS": "none"})
         check("HARNESS_LOOP_PROVIDERS does not name mock; nothing was sent" in text,
               "/agent should be refused without consent")
         check(provider.calls == 0 and mcp.starts() == 0, "nothing should be sent or started")

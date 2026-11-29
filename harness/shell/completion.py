@@ -288,7 +288,7 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
         # workspace-tools B2: `/workspace PATH|off|send on|off`. The first word is a folder
         # (listed as any path) or one of the words; after `send`, on or off.
         if args and args[0] == "send" and len(args) == 1:
-            items = [Item(word, "send what /agent reads (this run)", WORKSPACE_ITEM)
+            items = [Item(word, "send what the agent reads (this run)", WORKSPACE_ITEM)
                      for word in SEND_WORDS]
             return Suggestions(start, word, tuple(rank(word, items)))
         if args:

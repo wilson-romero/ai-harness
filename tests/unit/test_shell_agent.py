@@ -39,6 +39,9 @@ AGENT_LINE = f"/agent {QUESTION}"
 AUTO = {**DEFAULT_TOOLS, "get_project_metadata": {**DEFAULT_TOOLS["get_project_metadata"],
                                                    "auto_read": True}}
 ON = {"HARNESS_LOOP_PROVIDERS": "mock"}
+# agent-by-default D1: the agent off for every provider; `/plan` is then the one question of
+# code-mode slice 2, whose results are only shown.
+OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
 ECHO = {"id": "e", "server": "synthetic", "tool": "echo_argv", "args": {}}
 ERROR = {"id": "x", "server": "synthetic", "tool": "get_project_metadata",
          "args": {"project": "demo-error"}}
@@ -96,7 +99,8 @@ def mcp(tmp_path, hang_guard) -> McpList:  # noqa: F811
     return McpList(tmp_path / "mcp", tools=AUTO)
 
 
-def _run(conn, data_dir, mcp, provider, lines, approvals=(), environ=ON, **options):
+def _run(conn, data_dir, mcp, provider, lines, approvals=(), environ=ON, session_id=None,
+         **options):
     terminal = ScriptedTerminal(list(lines), list(approvals))
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
                                            environ=dict(environ), mcp_config=mcp.load,
@@ -104,7 +108,7 @@ def _run(conn, data_dir, mcp, provider, lines, approvals=(), environ=ON, **optio
     hook = getattr(provider, "hook", (0, None))
     if hook[0] and hook[1] == "interrupt":
         provider.hook = (hook[0], conversation.interrupt)
-    asyncio.run(conversation.run())
+    asyncio.run(conversation.run(session_id=session_id))
     return terminal
 
 
@@ -558,14 +562,23 @@ def test_a_plan_inside_a_result_is_never_the_model_s(conn, data_dir, tmp_path, h
 # -- consent -------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("environ", [{}, {"HARNESS_LOOP_PROVIDERS": "copilot"},
-                                     {"HARNESS_LOOP_PROVIDERS": ""}])
+@pytest.mark.parametrize("environ", [{"HARNESS_LOOP_PROVIDERS": "copilot"}, OFF,
+                                     {"HARNESS_LOOP_PROVIDERS": " "}])
 def test_without_consent_nothing_leaves_the_machine(conn, data_dir, mcp, environ):
     provider = LoopMock(THREE)
     terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ=environ)
     assert provider.calls == 0 and mcp.starts() == 0 and _loops(conn) == []
     assert conn.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 0
     assert "HARNESS_LOOP_PROVIDERS does not name mock; nothing was sent" in terminal.text
+
+
+def test_unset_the_agent_runs_for_every_provider(conn, data_dir, mcp):
+    """agent-by-default D1 (owner decision of 2026-11-29): no variable is needed; before it,
+    an unset `HARNESS_LOOP_PROVIDERS` refused `/agent`. Set but blank is `none` (review of
+    #60, BAJA-3)."""
+    provider = LoopMock(THREE)
+    _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ={})
+    assert provider.calls == 3 and _loops(conn) == [("completed", "answer", 3, 5, 0)]
 
 
 @pytest.mark.parametrize("short", ["/a", "/ag", "/agen"])
@@ -576,12 +589,26 @@ def test_agent_is_typed_in_full(conn, data_dir, mcp, short):
     assert "running: /agent" not in terminal.text
 
 
-def test_with_the_loop_allowed_plan_still_sends_nothing_back(conn, data_dir, mcp):
+def test_with_the_agent_off_plan_still_sends_nothing_back(conn, data_dir, mcp):
     provider = LoopMock(THREE)
-    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION} vuelta 1 de"])
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION} vuelta 1 de"],
+                    environ=OFF)
     assert provider.calls == 1 and _loops(conn) == []
     assert "the results are only on this screen, nothing was sent to the provider" \
         in terminal.text
+
+
+def test_with_the_agent_on_plan_is_plan_mode_a_loop_of_reads(conn, data_dir, mcp):
+    """agent-by-default D2: `/plan` investigates (its reads go back) and answers with what
+    it would do; its first turn says it is plan mode."""
+    provider = LoopMock(THREE)
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"])
+    assert provider.calls == 3 and _loops(conn) == [("completed", "answer", 3, 5, 0)]
+    assert "vuelta 1 de 5, modo plan" in provider.prompts[0]
+    assert "workspace.write(" not in provider.prompts[0]
+    assert "plan mode, nothing is written" in terminal.text
+    history = rows(conn, "SELECT content FROM messages WHERE role = 'user' ORDER BY rowid")
+    assert history[0] == (f"/plan {QUESTION}",)
 
 
 def _send_box(terminal: ScriptedTerminal) -> tuple[str, str]:
@@ -876,7 +903,7 @@ def test_control_bounded_reads_by_rule_run_without_the_box_in_a_loop(conn, data_
 def test_plan_keeps_the_a2_rule_in_a_clean_session(conn, data_dir, tmp_path, hang_guard):  # noqa: F811
     mcp = McpList(tmp_path / "free", tools=FREE)
     provider = LoopMock({QUESTION: plan_reply(ECHO_ENV)})
-    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"])
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"], environ=OFF)
     assert terminal.questions == [] and rows(conn, "SELECT means FROM plan_runs") == [("rule",)]
 
 
@@ -888,27 +915,33 @@ def test_after_results_were_sent_the_session_says_so_and_plan_needs_bounded_args
     mcp = McpList(tmp_path / "free", tools=FREE)
     provider = LoopMock({turn(1): plan_reply(ALPHA), turn(2): FINAL,
                          QUESTION: plan_reply(ECHO_ENV)})
-    terminal = _run(conn, data_dir, mcp, provider,
-                    [AGENT_LINE, "/status", f"/plan {QUESTION}", "/new", f"/plan {QUESTION}"],
-                    approvals=[CODE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, AGENT_LINE, "/status"])
     text = terminal.text
     notice = "this conversation now holds what the reads returned"
-    assert text.count(f"note: {notice}") == 1  # once, after the loop
+    assert text.count(f"note: {notice}") == 1  # once, after the first loop that sent them
     assert f"results: {notice}" in text  # and in /status
-    # /plan in that session: the box, saying why; after /new: by rule again.
+    # A later run with the agent off: `/plan` in that session asks the box, saying why; after
+    # /new, by rule again.
+    (session,) = rows(conn, "SELECT session_id FROM sessions")[0]
+    terminal = _run(conn, data_dir, mcp, provider,
+                    [f"/plan {QUESTION}", "/new", f"/plan {QUESTION}"], approvals=[CODE],
+                    environ=OFF, session_id=session)
     assert len(terminal.questions) == 1
     assert "in this session, whose conversation already holds tool results (/new starts a " \
-        "clean one), a read runs by rule only when every argument is bounded" in text
+        "clean one), a read runs by rule only when every argument is bounded" in terminal.text
     assert rows(conn, "SELECT means FROM plan_runs ORDER BY rowid") == [
-        ("rule",), ("code",), ("rule",)]
+        ("rule",), ("rule",), ("code",), ("rule",)]
 
 
 def test_a_loop_that_sent_no_results_leaves_the_session_clean(conn, data_dir, tmp_path,
                                                               hang_guard):  # noqa: F811
     mcp = McpList(tmp_path / "free", tools=FREE)
     provider = LoopMock({turn(1): FINAL, QUESTION: plan_reply(ECHO_ENV)})
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, "/status", f"/plan {QUESTION}"])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, "/status"])
     assert "this conversation now holds" not in terminal.text
+    (session,) = rows(conn, "SELECT session_id FROM sessions")[0]
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"], environ=OFF,
+                    session_id=session)
     assert terminal.questions == [] and rows(conn, "SELECT means FROM plan_runs") == [("rule",)]
 
 
@@ -934,7 +967,7 @@ def test_a_block_with_another_nonce_is_still_refused_in_a_loop(conn, data_dir, m
 
 def test_control_plan_still_refuses_a_block_without_a_nonce(conn, data_dir, mcp):
     provider = LoopMock({QUESTION: EXAMPLE})
-    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"])
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"], environ=OFF)
     assert "nonce_missing" in terminal.text and mcp.starts() == 0
 
 

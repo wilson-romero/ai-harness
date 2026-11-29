@@ -50,8 +50,11 @@ def converse(data: Path, mcp: McpList, reply: str, approvals: list, *,
         provider = MockProvider(responses={KEY: reply})
         terminal = ScriptedTerminal(lines or [f"/plan {QUESTION}"], approvals,
                                     interactive=interactive)
+        # agent-by-default D2: with the agent on, `/plan` is plan mode (a loop); this demo is
+        # the one question of slice 2, so the agent is off here.
         conversation, _, _ = make_conversation(conn, data, terminal, provider,
-                                               mcp_config=mcp.load, columns=100)
+                                               mcp_config=mcp.load, columns=100,
+                                               environ={"HARNESS_LOOP_PROVIDERS": "none"})
         asyncio.run(conversation.run())
     finally:
         conn.close()

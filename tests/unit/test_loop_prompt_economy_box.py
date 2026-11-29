@@ -59,7 +59,7 @@ def test_the_box_shows_the_file_its_change_and_the_warning_first_then_the_diff_t
         conn, data_dir, folder):
     text, _ = _run(conn, data_dir, folder, {ASK_READ: plan_reply(READ_APP),
                                             ASK_EDIT: plan_reply(EDIT_APP)},
-                   [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}"], approvals=[CODE])
+                   [ASK_READ, ASK_EDIT], approvals=[CODE])
     above, diff, below = _box_of(text.split("\n"))
     assert [line.split(":")[0].strip() for line in above] == [
         "Edit approval requested", "file", "warning", "bytes"]
@@ -107,7 +107,7 @@ def test_in_every_style_the_box_keeps_its_warning_its_exact_diff_and_escapes(
     (folder.root / "docs" / "tab.txt").write_bytes("\tuno‮\nsegunda\n".encode())
     text, _ = _run(conn, data_dir, folder, {ASK_READ: plan_reply(READ_TAB),
                                             ASK_TAB: plan_reply(EDIT_TAB)},
-                   [f"/output {style}", f"/plan {ASK_READ}", f"/plan {ASK_TAB}"],
+                   [f"/output {style}", ASK_READ, ASK_TAB],
                    approvals=[CODE])
     above, diff, below = _box_of(text.split("\n"))
     assert f"  warning:  {WARNING}" in above
@@ -138,7 +138,7 @@ async def test_the_full_screen_box_puts_the_details_below_and_approve_still_wait
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.send(pilot, f"/workspace {built_folder.root}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
-        await tui.send(pilot, "/plan crea una nota larga")
+        await tui.send(pilot, "crea una nota larga")  # a plain message: the agent
         box = await tui.approval_box(pilot)
         header = _text(tui, "approval-header")
         details = _text(tui, "approval-details")
@@ -185,7 +185,7 @@ async def test_a_small_window_still_shows_the_file_the_warning_and_a_diff_that_s
     async with tui.app.run_test(size=size) as pilot:
         await tui.send(pilot, f"/workspace {built_folder.root}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
-        await tui.send(pilot, "/plan crea una nota larga")
+        await tui.send(pilot, "crea una nota larga")  # a plain message: the agent
         box = await tui.approval_box(pilot)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.3)

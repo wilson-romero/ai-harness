@@ -162,10 +162,18 @@ class PlanSetting:
     # results go back inside `/agent` without the loop's send box (A3-14): the work folder's
     # own reads. A turn whose plan has any step of another server still asks the box.
     unboxed_servers: frozenset[str] = frozenset()
-    # workspace-write D6: what applies a plan of writes of the work folder, one box per file
-    # (`write_flow.run_write_plan`, bound by the conversation to its folder). None: a plan of
-    # writes writes nothing. Never called inside `/agent` (`loop_to` set).
+    # workspace-write D6, agent-by-default D3: what applies a plan of writes of the work
+    # folder, one box per file (`write_flow.run_write_plan`, bound by the conversation to its
+    # folder). None: a plan of writes writes nothing. Given only to the agent (a plain
+    # message, `/agent`), never to `/plan` (plan mode, agent-by-default D2).
     run_writes: Callable[..., Awaitable[PlanOutcome]] | None = None
+    # agent-by-default D2: `/plan` as plan mode: the loop's first turn says it investigates
+    # and writes nothing. It only words the question; `run_writes` None is what writes nothing.
+    plan_mode: bool = False
+    # agent-by-default D5 (independent review of #60, ALTA-1): the loop's memory of the
+    # changes the person rejected, by their effect (`write_flow.WriteGuard`); None outside a
+    # loop. The writer consults it after preparing a change and before opening its box.
+    write_guard: object | None = None
     # loop-prompt-economy D6: the output style `explain` shows a file change's box with every
     # technical field on its own line. Display only: the box's content and hash never change.
     explain: bool = False
@@ -337,12 +345,12 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
                           setting: PlanSetting) -> PlanOutcome:
     """Approve one validated plan (by the rule, or by the person in the box) and run it."""
     if plan.writes:
-        # workspace-write D6: never the rule, never `execute_plan`; one box per file, and
-        # only from `/plan`.
-        if setting.loop_to is not None or setting.run_writes is None:
-            where = "inside /agent" if setting.loop_to is not None else "here"
-            view.say(f"warning: plan refused: writes_only_in_plan: a plan of writes runs only "
-                     f"from /plan, one box per file; {where} nothing was written")
+        # workspace-write D6, agent-by-default D3: never the rule, never `execute_plan`; one
+        # box per file, and only where the writer was given (the agent with a work folder).
+        if setting.run_writes is None:
+            view.say("warning: plan refused: writes_not_offered: a plan of writes runs only "
+                     "from the agent (a plain message or /agent) with a work folder, one box "
+                     "per file; here nothing was written")
             return PlanOutcome("refused")
         return await setting.run_writes(plan, request, request_id, config, conn, view,
                                         terminal, setting)

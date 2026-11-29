@@ -26,9 +26,10 @@ def _tui(tmp_path, mcp, reply, style: str = "normal") -> tuple[Tui, object]:
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
     provider = scripted_mock(reply)
-    # `normal` (loop-prompt-economy D6): the results whole, as these tests read them.
+    # `normal` (loop-prompt-economy D6): the results whole, as these tests read them;
+    # agent-by-default D2: the agent off, so that `/plan` is the one question of slice 2.
     return Tui(data_dir, provider, mcp_config=mcp.load,
-               environ={"HARNESS_OUTPUT": style}), provider
+               environ={"HARNESS_OUTPUT": style, "HARNESS_LOOP_PROVIDERS": "none"}), provider
 
 
 async def _box(tui, pilot) -> ApprovalScreen:
