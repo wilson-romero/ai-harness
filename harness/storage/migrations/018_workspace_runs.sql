@@ -1,6 +1,7 @@
--- A command run in the work folder (code-run design D12). Number 018: `develop` ends at 016
--- (`workspace-search`) and the open PR #62 (`output-style`) takes 017, merged first (merge order
--- set 2026-11-29: #62, #60, #63, #61); the migrator refuses two files with one number.
+-- A command run in the work folder (code-run design D12). Number 018: #62 (`output-style`) took
+-- 017 and #61 (`memory-remember`, merged before this one) took 019, leaving 018 free; a database
+-- that already has 019 takes 018 when it opens (`test_018_applies_on_a_database_that_already_
+-- has_019`). The migrator refuses two files with one number.
 --
 -- One row per `/run` (or per run step the loop proposes), next to its `tool_calls` row (server
 -- `workspace`, tool `run`, operation `write`: it is an effect). What is kept in clear: the
@@ -21,8 +22,8 @@ CREATE TABLE workspace_runs (
                      'argv_too_long', 'argv_invalid_character', 'shell_syntax',
                      'timeout_invalid', 'cwd_invalid', 'cwd_outside', 'cwd_not_found',
                      'command_not_found', 'not_executable', 'program_refused',
-                     'executable_changed', 'plan_mode', 'run_limit', 'start_failed',
-                     'run_failed', 'timeout', 'interrupted', 'uncertain')),
+                     'executable_changed', 'plan_mode', 'run_limit', 'denied_name_in_argv',
+                     'start_failed', 'run_failed', 'timeout', 'interrupted', 'uncertain')),
     approval        TEXT NOT NULL CHECK (approval IN
                     ('not_asked', 'granted', 'rejected', 'expired', 'undecided')),
     means           TEXT CHECK (means IS NULL OR means IN ('code', 'button')),

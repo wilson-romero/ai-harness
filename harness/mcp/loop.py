@@ -248,15 +248,33 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
     return Block(tuple(lines), redactions, omitted)
 
 
-# An absolute path in a harness detail (`/…`, `\\…`, `C:\…`), never one inside a relative
-# path such as `src/app.py`: what `write_state` blanks before a detail goes to the model.
-_ABSOLUTE = re.compile(r"(?<![\w.~-])(?:[A-Za-z]:[\\/]|[\\/])[^\s'\"()]*")
+# A candidate absolute path in a harness detail (`/…`, `\\…`, `C:\…`), never one inside a
+# relative path such as `src/app.py` nor the `//` of a URL; it stops before a `;`, a `,` or a
+# closing bracket, and a final `.` or `:` stays outside it.
+_ABSOLUTE = re.compile(r"(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\s'\"()<>\[\];,|]*")
+# The usual first components of a place on the disk: a single one (`/tmp`) is a path, while
+# any other single word after a slash (`/plan`, `/workspace`) is a command of the harness.
+_ROOTS = frozenset({"tmp", "var", "private", "etc", "home", "users", "usr", "opt", "root",
+                    "mnt", "media", "volumes", "srv", "dev", "proc", "sys", "bin", "sbin",
+                    "lib", "library", "applications", "system", "windows", "program files"})
+
+
+def _blank(match: re.Match) -> str:
+    found = match.group()
+    core = found.rstrip(".:")
+    tail = found[len(core):]
+    segments = [part for part in re.split(r"[\\/]", core) if part]
+    real = (bool(re.match(r"[A-Za-z]:", core)) or (core.startswith("\\\\") and segments)
+            or len(segments) >= 2 or (len(segments) == 1 and segments[0].casefold() in _ROOTS))
+    return ("<path>" if real else core) + tail
 
 
 def no_absolute_paths(text: str) -> str:
     """Independent review of #60, BAJA-1: a detail sent to the model never names a place on
-    the disk (it would carry the account's name); the work folder's relative paths stay."""
-    return _ABSOLUTE.sub("<path>", text)
+    the disk (it would carry the account's name); the work folder's relative paths stay.
+    Independent review of #63, BAJA-3: only what is a path is blanked: a slash command
+    (`/plan`), a URL and the punctuation after a path are left as they are."""
+    return _ABSOLUTE.sub(_blank, text)
 
 
 def write_state(result) -> str:

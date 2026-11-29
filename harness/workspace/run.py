@@ -111,6 +111,7 @@ RUN_CODES = (
     "executable_changed",  # the program or its folder changed between the box and the start
     "plan_mode",  # plan mode never runs anything
     "run_limit",  # the loop already ran its most commands
+    "denied_name_in_argv",  # a model's command names a file the harness never reads
     "start_failed",
     "run_failed",  # an error the harness did not foresee, before the start
 )
@@ -118,7 +119,7 @@ STOP_CODES = ("timeout", "interrupted")
 RUN_RESULT_CODES = (OK, *RUN_CODES, *STOP_CODES, "uncertain")
 # Decided from the words alone: audited as a denied call (`argument_invalid`).
 ARGUMENT_CODES = frozenset({"argv_empty", "argv_too_long", "argv_invalid_character",
-                            "shell_syntax", "timeout_invalid"})
+                            "shell_syntax", "timeout_invalid", "denied_name_in_argv"})
 
 # `find`'s own terminator: after one of these, a lone `;` is a word `find` reads, not a shell
 # operator (there is no shell to read it); one `;` per action.
@@ -592,7 +593,8 @@ def _kept_lines(capture: Capture) -> tuple[list[str], list[str], int, int]:
     if capture.dropped == 0:
         rows, count = _lines(head + tail)
         return rows, [], 0, count
-    open_key = any(end == len(head) for _, end in private_key_spans(head))
+    open_key = (any(end == len(head) for _, end in private_key_spans(head))
+                or _begin_cut(head))
     tail, masked = _key_across_the_cut(tail, open_key)
     head = head[: head.rfind("\n") + 1] if "\n" in head else ""
     if not masked:
@@ -603,6 +605,20 @@ def _kept_lines(capture: Capture) -> tuple[list[str], list[str], int, int]:
 
 _KEY_BODY = re.compile(r"[A-Za-z0-9+/=]{16,}")
 KEY_MASK = "[REDACTED:private-key]"
+_BEGIN = "-----BEGIN "
+_BEGIN_CUT = re.compile(r"-----BEGIN [A-Z0-9 -]*$")  # a header the bound left unfinished
+
+
+def _begin_cut(head: str) -> bool:
+    """Whether the head bound cut a BEGIN line of a private key (independent review of #63,
+    BAJA-2): its last, partial line is a start of `-----BEGIN ` or of a whole header. Then
+    `private_key_spans` finds no header in the head, and the body after the cut is a key's.
+    Wider on purpose: a cut certificate header is treated as a key's too."""
+    last = head[head.rfind("\n") + 1:] if "\n" in head else head
+    last = last.strip()
+    if not last:
+        return False
+    return _BEGIN.startswith(last) or bool(_BEGIN_CUT.match(last))
 
 
 def _key_across_the_cut(tail: str, open_key: bool) -> tuple[str, int]:

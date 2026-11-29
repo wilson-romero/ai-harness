@@ -28,6 +28,7 @@ of this process as the only program on the PATH:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import sqlite3
 import sys
@@ -107,6 +108,8 @@ def demo() -> list[str]:
         (work / "calc.py").write_text(CALC, encoding="utf-8")
         (work / "check.py").write_text(CHECK, encoding="utf-8")
         (work / "tree.py").write_text(TREE, encoding="utf-8")
+        (work / "leak.py").write_text("print('password = hunter2-sintetico')\n",
+                                      encoding="utf-8")
         data = base / "data"
 
         prompts: list[str] = []
@@ -141,7 +144,7 @@ def demo() -> list[str]:
         text = converse(["/run python check.py"], [CODE])
         check(boxes(text) == 1, "a run went without its box")
         check("NO sandbox" in text and "stdin closed" in text, "the box hid the warning")
-        check("output shown here only, sent nowhere" in text, "the box did not say where")
+        check("output:   its output is shown here only, sent nowhere" in text, "the box did not say where")
         check("ran: python check.py: exit 1 in" in text, "the failing check did not show exit 1")
         check("| FAILED: expected 5" in text, "the error output was not shown")
 
@@ -212,8 +215,8 @@ def demo() -> list[str]:
             terminal = ScriptedTerminal([], [CODE])
             shown: list[str] = []
 
-            def show(head, rows):
-                shown.append("\n".join([*head, *rows]))
+            def show(head, rows, details=()):
+                shown.append("\n".join([*head, *rows, *details]))
                 return shown[-1]
 
             folder = Folder(check_root(str(work), data_dir=data,
@@ -232,6 +235,27 @@ def demo() -> list[str]:
         check(done.outcome.status == "completed" and "1 passed" not in done.result_text,
               "send off let the output go back")
 
+        step("(6b-NO) the model: a command naming .env, and output with a credential")
+        conn = open_database(data)
+        try:
+            terminal.approvals.extend([CODE])
+            sending = dataclasses.replace(context, conn=conn, sending=lambda: True)
+            named = asyncio.run(run_step.run_step({"argv": ["python", "check.py", ".env"]},
+                                                  plan_id="demo2", position=1, context=sending))
+            leaked = asyncio.run(run_step.run_step({"argv": ["python", "leak.py"]},
+                                                   plan_id="demo3", position=1, context=sending))
+        finally:
+            conn.close()
+        print(f"named .env: {named.result_text}")
+        print(f"credential: {leaked.result_text}")
+        check(named.outcome.code == "denied_name_in_argv" and len(shown) == 2,
+              "a model command naming .env was not refused before its box")
+        check("a command can read any file your account can, including ones the harness "
+              "itself never reads" in shown[1], "the box did not say what a command can read")
+        check("output withheld: it looked like it contains credentials (1 line)"
+              in leaked.result_text and "hunter2" not in leaked.result_text,
+              "output with a credential went back")
+
         step("(7) the audit: hashes, names and counts only")
         runs = query("SELECT source, state, code, program, exit_code FROM workspace_runs "
                      "ORDER BY rowid")
@@ -240,7 +264,8 @@ def demo() -> list[str]:
         check([r[:2] for r in runs] == [
             ("person", "completed"), ("model", "completed"), ("model", "not_approved"),
             ("person", "not_approved"), ("person", "refused"), ("person", "refused"),
-            ("person", "not_approved"), ("person", "completed"), ("model", "completed")],
+            ("person", "not_approved"), ("person", "completed"), ("model", "completed"),
+            ("model", "refused"), ("model", "completed")],
             "the rows do not say what happened")
         linked = query("SELECT COUNT(*) FROM tool_calls c JOIN workspace_runs r USING "
                        "(call_id) JOIN plan_runs p USING (plan_id) WHERE r.source = 'model'")
@@ -248,7 +273,8 @@ def demo() -> list[str]:
         values = [str(v) for table in ("tool_calls", "workspace_runs")
                   for row in query(f"SELECT * FROM {table}")  # noqa: S608
                   for v in row]
-        check(not any("check.py" in v or "passed" in v or str(work) in v for v in values),
+        check(not any("check.py" in v or "passed" in v or "hunter2" in v or str(work) in v
+                      for v in values),
               "a row holds an argument, a path or output")
     return []
 

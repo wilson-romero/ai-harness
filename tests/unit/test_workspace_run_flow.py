@@ -107,8 +107,9 @@ def test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox(conn, data
             "is not tracked); stdin closed") in box
     assert "NO sandbox" in box and "your account" in box
     assert "pytest" in box and "approving the command approves that code too" in box
-    assert "source:   /run, typed by you; output shown here only, sent nowhere" in box
-    assert "argv[0]  python" in box and "argv[3]  x y" in box
+    assert "source:   /run, typed by you" in box
+    assert "output:   its output is shown here only, sent nowhere" in box
+    assert 'argv[0]  "python"' in box and 'argv[3]  "x y"' in box  # one JSON string each
     assert outcome.code == "undecided"
 
 

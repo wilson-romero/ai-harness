@@ -40,13 +40,22 @@ from harness.workspace.write_flow import ALREADY_REJECTED, Asker, Notice, RunGua
 RUN_BUTTON_QUESTION = ("Approve runs this one command now, exactly as shown; Reject runs "
                        "nothing.")
 RUN_STATES = ("refused", "not_approved", "running", "completed", "uncertain")
-WARNING = ("your account, NO sandbox: it can read, change and delete your files, read your "
-           "credential files under HOME (~/.ssh, ~/.aws, ~/.npmrc, ~/.netrc) and use the "
-           "network; pytest, npm test or make run this folder's code, which the model may have "
-           "written: approving the command approves that code too; the refused names (shells, "
-           "sudo) are a convenience, not a control")
+# The box's first field, one sentence (independent review of #63, BLOQUEA-1: it is in the
+# first rows at any size); the rest of what it means follows in `risks:`.
+WARNING = ("NO sandbox: it runs as your account and can read, change and delete your files "
+           "and use the network")
+RISKS = ("it can read your credential files under HOME (~/.ssh, ~/.aws, ~/.npmrc, ~/.netrc), "
+         "also the files the harness itself never reads; pytest, npm test or make run this "
+         "folder's code, which the model may have written: approving the command approves that "
+         "code too; the refused names (shells, sudo) are a convenience, not a control")
 PERSON = "/run, typed by you"
-SHOWN_ONLY = "shown here only, sent nowhere"
+SHOWN_ONLY = "its output is shown here only, sent nowhere"
+# ALTA-1 c: what a model's run box says of where its output goes, and why that matters.
+READS_ANYTHING = ("a command can read any file your account can, including ones the harness "
+                  "itself never reads")
+NEVER_READ_CODE = "denied_name_in_argv"
+NEVER_READ_DETAIL = ("a word or the folder names a file the harness never reads (.env, keys, "
+                     ".git and the like); a command the model proposes may not name one")
 ARGV_DOMAIN = b"ai-harness/workspace-run-argv/v1\n"
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9._+-]{1,64}")
 
@@ -280,11 +289,13 @@ def outside_words(argv: tuple[str, ...]) -> list[int]:
     return found
 
 
-def file_words(command: run.Command, root: Root) -> list[int]:
-    """The positions (after the program) of words that name an existing file of the work
-    folder, relative to the working directory: read when the command runs, so their content
-    is not part of the approval (review of #63, finding 6). A notice only."""
+def file_paths(command: run.Command, root: Root) -> list[tuple[int, str]]:
+    """(position after the program, path relative to the folder) of each word that names an
+    existing file of the work folder, relative to the working directory: read when the
+    command runs, so its content is not part of the approval (review of #63, finding 6). A
+    notice only."""
     found = []
+    base = root.path.resolve()
     for position, word in enumerate(command.argv[1:], start=1):
         if not word or word.startswith("-") or _outside(word):
             continue
@@ -292,9 +303,52 @@ def file_words(command: run.Command, root: Root) -> list[int]:
             path = (command.cwd / word).resolve(strict=True)
         except (OSError, ValueError):
             continue
-        if path.is_file() and path.is_relative_to(root.path.resolve()):
-            found.append(position)
+        if path.is_file() and path.is_relative_to(base):
+            found.append((position, PurePosixPath(*path.relative_to(base).parts).as_posix()))
     return found
+
+
+def file_words(command: run.Command, root: Root) -> list[int]:
+    return [position for position, _ in file_paths(command, root)]
+
+
+# -- the names the harness never reads (independent review of #63, ALTA-1 a) -------------------
+
+_PIECES = re.compile(r"[=:,]")
+_SEPARATORS = re.compile(r"[\\/]+")
+
+
+def _components(value: str) -> tuple[str, ...]:
+    """A path's components as the file system would take them, by both separators: `.` and
+    empty ones dropped, `..` taken back, the trailing dots and spaces Windows ignores cut."""
+    parts: list[str] = []
+    for part in _SEPARATORS.split(value):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part.rstrip(". ") or part)
+    return tuple(parts)
+
+
+def names_never_read(value: str) -> bool:
+    """Whether a word names a file the harness never reads (`rules.name_refusal`: `.env`, key
+    files, `.git/...`), as it is, after a `=`, `:` or `,`, or after a leading `@`, in any
+    relative or absolute form. Best-effort: a program can build a name the word does not
+    show, and a look-alike letter is another name."""
+    from harness.workspace.rules import name_refusal
+
+    pieces = {value, *_PIECES.split(value)}
+    pieces |= {piece.lstrip("@") for piece in pieces}
+    return any(name_refusal(parts) is not None
+               for parts in map(_components, pieces) if parts)
+
+
+def never_read_words(argv: tuple[str, ...]) -> list[int]:
+    """The positions (the program is 0) of words that name a file the harness never reads."""
+    return [n for n, word in enumerate(argv) if isinstance(word, str) and names_never_read(word)]
 
 
 def _positions(numbers: list[int]) -> tuple[str, bool]:
@@ -306,28 +360,34 @@ def _how(command: run.Command) -> str:
             else "found on the PATH of the start")
 
 
+def _words(numbers: list[int], one: str, many: str) -> str:
+    """`word 2 names a file`, `words 1, 3 name files`: the field's subject and verb agree."""
+    listed, plural = _positions(numbers)
+    return f"words {listed} name {many}" if plural else f"word {listed} names {one}"
+
+
 def header_lines(command: run.Command, request: RunRequest, *, folder: str,
                  approval_hash: str, expires: str, written: bool,
-                 files: list[int] | None = None) -> Notice:
-    """The harness's notice of a run: no path and no word of the command, so its height does
-    not grow with them (review of #63, finding 11: a long path wrapped the header until the
-    rows had no room and Approve never armed). The program's and the folder's full paths are
-    the first rows of the content, which scrolls."""
+                 files: list[int] | None = None, written_words: list[int] | None = None
+                 ) -> Notice:
+    """The harness's notice of a run, in the shared layout of the boxes (#62's `Notice`): above
+    the command, the warning first (independent review of #63, BLOQUEA-1: in the first rows
+    at any size), who proposed it, where its output goes and what in its words deserves a
+    look; below it, the environment, the limits, the hash and the expiry. No path and no word
+    of the command here (review of #63, finding 11): the program's and the folder's full paths
+    are the first rows of the content."""
     program = command.program
     copied = " ".join(name for name in run.ENV_NAMES
                       if name in command.env and name not in run.FIXED_ENV)
     fixed = " ".join(f"{name}={value}" for name, value in run.FIXED_ENV.items())
     lines = [
         "Run approval requested",
-        f"  program:  {terminal_safe(program.real.name)[:64]}, {_how(command)}; its full "
-        f"path and the folder's are the first rows below (work folder keyed hash "
-        f"{folder[:16]})",
-        f"  env:      {copied or '-'}, and {fixed}; nothing else",
-        f"  limits:   timeout {command.timeout_s} s, then its process group is ended (a program "
-        f"that leaves the group is not tracked); stdin closed; output kept to "
-        f"{run.STREAM_MAX_LINES} lines a stream",
-        f"  source:   {request.source_label}; output {request.output_to}",
         f"  warning:  {WARNING}",
+        f"  source:   {request.source_label}",
+        f"  output:   {request.output_to}",
+        f"  risks:    {RISKS}",
+        f"  program:  {terminal_safe(program.real.name)[:64]}, {_how(command)}; its full "
+        "path and the folder's are the first rows below",
     ]
     if program.inside is not None:
         extra = ("; the harness wrote it in this session (its own box showed it)" if written
@@ -336,18 +396,30 @@ def header_lines(command: run.Command, request: RunRequest, *, folder: str,
                      f"({terminal_safe(program.inside)}){extra}")
     outside = outside_words(command.argv)
     if outside:
-        listed, many = _positions(outside)
-        lines.append(f"  paths:    word{'s' if many else ''} {listed} name{'' if many else 's'} "
-                     f"path{'s' if many else ''} outside the work folder (best-effort)")
+        lines.append(f"  paths:    {_words(outside, 'a path', 'paths')} outside the work "
+                     "folder (best-effort)")
+    never = [n for n in never_read_words(command.argv) if n > 0]
+    if never:
+        lines.append(f"  names:    {_words(never, 'a file', 'files')} the harness never "
+                     "reads; the command reads it, and its output is shown here only")
     if files:
-        listed, many = _positions(files)
-        lines.append(f"  files:    word{'s' if many else ''} {listed} name{'' if many else 's'} "
-                     f"{'files' if many else 'a file'} of the folder, read when the command "
-                     "runs: their content is not part of this approval" if many else
-                     f"  files:    word {listed} names a file of the folder, read when the "
-                     "command runs: its content is not part of this approval")
+        lines.append(f"  files:    {_words(files, 'a file', 'files')} of the folder, read when "
+                     "the command runs: "
+                     + ("their content is not" if len(files) > 1 else "its content is not")
+                     + " part of this approval")
+    if written_words:
+        lines.append(f"  written:  {_words(written_words, 'a file', 'files')} of the folder "
+                     "written by the agent in this session (its own box showed it)")
     # loop-prompt-economy D5 (#62): the box's shared layout, the technical fields below.
-    details = [f"  hash:     {approval_hash}", f"  expires:  {expires} (UTC)"]
+    details = [
+        f"  env:      {copied or '-'}, and {fixed}; nothing else",
+        f"  limits:   timeout {command.timeout_s} s, then its process group is ended (a program "
+        f"that leaves the group is not tracked); stdin closed; output kept to "
+        f"{run.STREAM_MAX_LINES} lines a stream",
+        f"  details:  work folder keyed hash {folder[:16]}",
+        f"  hash:     {approval_hash}",
+        f"  expires:  {expires} (UTC)",
+    ]
     return Notice(lines, details, details)
 
 
@@ -360,7 +432,10 @@ def content_rows(command: run.Command, *, where: str) -> list[str]:
     return [f"command: {run.shown_argv(command.argv)}",
             f"program: {terminal_safe(str(program.found))}{real} ({_how(command)})",
             f"cwd:     {cwd} in {terminal_safe(where)}",
-            *(f"argv[{n}]  {visible(word)}" for n, word in enumerate(command.argv))]
+            # One JSON string a word (independent review of #63, BAJA-7): its quotes bound it,
+            # so a word with spaces that wraps cannot pass for a row of its own.
+            *(f"argv[{n}]  {visible(json.dumps(word, ensure_ascii=False))}"
+              for n, word in enumerate(command.argv))]
 
 
 # -- one run --------------------------------------------------------------------------------------
@@ -428,6 +503,11 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
 
     if plan_mode:
         return refuse("plan_mode", "plan mode runs nothing; ask without /plan to run commands")
+    if request.source == "model" and (
+            never_read_words(argv) or (request.cwd and names_never_read(request.cwd))):
+        # ALTA-1 a: before any box, before the folder is even looked at. Typed by the person
+        # (`source` person) it runs, and its box says so (`names:`).
+        return refuse(NEVER_READ_CODE, NEVER_READ_DETAIL)
     if busy:
         return refuse("workspace_busy", "a plan or a loop is in course")
     with run.one_at_a_time() as free:
@@ -455,8 +535,12 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
                                      folder=hashed, nonce=run.box_nonce())
     asked = asker.clock()
     expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
+    paths = file_paths(command, root)
     header = header_lines(command, request, folder=hashed, approval_hash=approval_hash,
-                          expires=expires, written=written, files=file_words(command, root))
+                          expires=expires, written=written,
+                          files=[position for position, _ in paths],
+                          written_words=[position for position, relative in paths
+                                         if written_here(conn, key, session, relative)])
     state, means = ask(asker, header, content_rows(command, where=str(root.path)),
                        approval_hash, asked,
                        button_question=RUN_BUTTON_QUESTION)

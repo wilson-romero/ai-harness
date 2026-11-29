@@ -14,14 +14,22 @@ What this seam decides, so that the loop does not have to:
 - a loop runs at most `MAX_RUNS_PER_LOOP` commands (`run_limit`, no box), one per plan;
 - a command the person rejected in this loop (the same real program, words and working
   directory) is never asked again: `already_rejected`, no box, and the loop stops;
+- a command that names a file the harness never reads (`.env`, keys, `.git/...`) is refused
+  before any box (`denied_name_in_argv`, in `run_flow`; independent review of #63, ALTA-1);
 - the result sent back is the harness's line and the redacted, capped output (`run.render`),
   and only while sending is on for the folder: under `/workspace send off` the person still
   sees the output and the provider gets `session.SEND_OFF` instead;
-- the box says the command is the model's proposal, and where its output will go.
+- output that looks like it holds a credential (a known form, an assignment to a name that
+  says password, secret, token or key, an `Authorization` header, a long base64 block) is
+  withheld whole: the provider gets the exit code and the duration, the person sees the
+  output here. Best-effort, as every redaction: a credential of no known shape passes;
+- the box says the command is the model's proposal, where its output will go, and that a
+  command can read what the harness itself never reads.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +37,7 @@ from typing import Any
 from uuid import UUID
 
 from harness.mcp.audit import PlanLink
+from harness.text.redaction import secret_kinds
 from harness.text.safe_text import terminal_safe
 from harness.workspace import run, run_flow
 from harness.workspace.paths import Root
@@ -89,9 +98,10 @@ def _request(arguments: Mapping[str, Any], *, plan_id: str, position: int,
         tuple(argv), cwd=arguments.get("cwd"),
         timeout_s=timeout_s if isinstance(timeout_s, int) else -1, source="model",
         source_label=f"the model's plan {plan_id}, step {position} (a proposal: you decide)",
-        output_to=(f"is sent to {provider} as data in the next turn of this loop" if sending
-                   else "is shown here only: /workspace send off holds it back from "
-                        f"{provider}"),
+        output_to=(f"its output is sent to {provider} as data in the next turn of this loop; "
+                   f"{run_flow.READS_ANYTHING}" if sending
+                   else "its output is shown here only: /workspace send off holds it back "
+                        f"from {provider}"),
         link=link)
 
 
@@ -116,6 +126,53 @@ async def run_step(arguments: Mapping[str, Any], *, plan_id: str, position: int,
     return _step(outcome, sending)
 
 
+# ALTA-1 b: what makes an output look like it holds a credential. The names: a word of an
+# assignment's name (split at `_`, `-`, `.` and camel case) is one of these.
+_SECRET_WORDS = frozenset({"password", "passwd", "passphrase", "pass", "secret", "secrets",
+                           "token", "tokens", "apikey", "credential", "credentials", "auth",
+                           "authorization", "bearer"})
+_ASSIGNMENT = re.compile(r"([A-Za-z][A-Za-z0-9_.-]*)[\"']?\s*[:=]\s*\S")
+_CAMEL = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+_BEARER = re.compile(r"\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}")
+_BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")
+
+
+def _secret_name(name: str) -> bool:
+    words = [w.casefold() for part in re.split(r"[_.-]+", name) for w in _CAMEL.findall(part)]
+    if any(word in _SECRET_WORDS for word in words):
+        return True
+    # `AWS_ACCESS_KEY`, `STRIPE_KEY`, `apiKey`: a key with a name in front; `key:` alone is
+    # too common (a sort key, a dictionary) to say anything.
+    return len(words) > 1 and words[-1] in {"key", "keys"}
+
+
+def _base64_block(line: str) -> bool:
+    """A run of at least 40 base64 characters with capitals, small letters and digits, and few
+    slashes: a key's body has one in some sixty characters, a path one in a few."""
+    return any(re.search(r"[A-Z]", run) and re.search(r"[a-z]", run) and re.search(r"[0-9]", run)
+               and run.count("/") * 12 <= len(run) for run in _BASE64.findall(line))
+
+
+def credential_lines(text: str) -> int:
+    """How many lines of an output look like they hold a credential: a known form (already a
+    `[REDACTED:...]` marker, or found again here), an assignment to a secret-looking name, an
+    `Authorization`-style value, or a long base64 block. Best-effort, and on purpose wider
+    than `redaction` (whose generic heuristics would flag prose): what matches is withheld
+    from the provider, never masked in part."""
+    count = 0
+    for line in text.split("\n"):
+        if ("[REDACTED:" in line or secret_kinds(line) or _BEARER.search(line)
+                or any(_secret_name(m.group(1)) for m in _ASSIGNMENT.finditer(line))
+                or _base64_block(line)):
+            count += 1
+    return count
+
+
+def withheld_marker(lines: int) -> str:
+    return (f"output withheld: it looked like it contains credentials ({lines} "
+            f"line{'' if lines == 1 else 's'}); the person saw it here")
+
+
 def _step(outcome: run_flow.RunOutcome, sending: bool) -> StepRun:
     summary = _summary(outcome)
     output = ""
@@ -123,7 +180,8 @@ def _step(outcome: run_flow.RunOutcome, sending: bool) -> StepRun:
         if not sending:
             output = f"{SEND_OFF} (/workspace send on turns it back on)"
         elif outcome.shown is not None:
-            output = outcome.shown.text
+            found = credential_lines(outcome.shown.text)
+            output = withheld_marker(found) if found else outcome.shown.text
     text = f"{summary}\n{output}" if output else summary
     return StepRun(outcome, text, summary, output)
 
@@ -163,7 +221,7 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
         record_plan,
     )
     from harness.mcp.policy import entry_sha256
-    from harness.workspace.write_flow import _plan_finished, _plan_started
+    from harness.workspace.write_flow import _plan_started, finish_plan
 
     assert plan.runs and len(plan.steps) == 1  # `mixed_plan` holds every other shape
     step = plan.steps[0]
@@ -218,10 +276,16 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
             error if status == "denied" else "tool_error"))
     if cut or outcome.code == "interrupted":
         plan_status, plan_error = "interrupted", "interrupted"
-    _plan_finished(conn, plan_id, setting.clock(), plan_status,
-                   None if plan_status == "completed" else 1, plan_error)
-    sent = ("nothing more is sent" if plan_status == "interrupted" or setting.loop_to is None
-            else f"how it ended goes back to {setting.loop_to} in the next turn")
+    finish_plan(conn, plan_id, setting.clock(), plan_status,
+                None if plan_status == "completed" else 1, plan_error, say=view.say)
+    if plan_status == "interrupted" or setting.loop_to is None:
+        sent = "nothing more is sent"
+    elif not ctx.sending() and setting.outside:
+        # BAJA-1: the loop stops before composing its next turn (B2-12), so nothing goes back.
+        sent = (f"nothing of it is sent: /workspace send off holds it back from "
+                f"{setting.loop_to}, and the loop stops before its next turn")
+    else:
+        sent = f"how it ended goes back to {setting.loop_to} in the next turn"
     view.say(f"plan: {plan_id}: {terminal_safe(ran.summary)[:200]}; {sent}")
     return PlanOutcome("ran", PlanReport(plan_id, plan_status, (result,),
                                          None if plan_status == "completed" else 1, plan_error,
