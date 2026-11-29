@@ -8,14 +8,16 @@ lock, so that a process that dies mid-write leaves a row the next write marks `u
 
 `run_write_plan` runs the steps of a plan of writes in order, one box each, and stops at the
 first one that is not applied. It is what `PlanSetting.run_writes` points to in the
-conversation; it never runs inside `/agent` (`plan_flow.approve_and_run` refuses first).
+conversation, for the agent only (a plain message or `/agent`, agent-by-default D3): what
+became of each change goes back to the model in the loop's next turn. A Ctrl+C at a box ends
+the plan as `interrupted`, which stops the loop.
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -40,8 +42,11 @@ from harness.workspace.write import (
 
 WRITE_BUTTON_QUESTION = ("Approve writes this one file now, exactly as the diff shows; Reject "
                          "writes nothing.")
-WARNING = ("this file is written with your account, with no sandbox; another tool may run it "
-           "later (make, npm, pytest, a virtual environment's Python)")
+# loop-prompt-economy D5: one short line, above the diff, never folded.
+# One line, above the diff and right under the file (review of #62, findings 4 and 5): the
+# meaning of the warning before loop-prompt-economy, a virtual environment's Python included.
+WARNING = ("written with your account, with no sandbox; make, npm, pytest or a virtual "
+           "environment's Python may run it later")
 
 
 @dataclass(frozen=True)
@@ -53,17 +58,38 @@ class WriteOutcome:
     sha256: str | None = None
 
 
+@dataclass
+class WriteGuard:
+    """agent-by-default D5 (independent review of #60, ALTA-1): what one loop's writes must
+    not ask again. A change is known by its effect, the file it writes and the SHA-256 of the
+    bytes it would leave there, not by the words of its step: an edit with one more line of
+    context, or a `write` of the same text, is the same change."""
+
+    rejected: set[tuple[str, str]] = field(default_factory=set)
+
+    def blocks(self, change: Change) -> bool:
+        return (change.relative, change.new_sha256) in self.rejected
+
+    def reject(self, change: Change) -> None:
+        self.rejected.add((change.relative, change.new_sha256))
+
+
+ALREADY_REJECTED = "already_rejected"
+
+
 @dataclass(frozen=True)
 class Asker:
     """How a box is shown and decided, the same for the CLI and the conversation."""
 
     terminal: Terminal
-    show: Callable[[list[str], list[str]], str]  # (header, content rows) -> the text decided
+    # (header, content rows, details) -> the text decided; the details go below the content
+    show: Callable[[list[str], list[str], list[str]], str]
     say: Callable[[str], None]
     ttl_s: int
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     confirm_rejection: bool = False
     interrupted: Callable[[], bool] = lambda: False  # Ctrl+C while the box was open
+    explain: bool = False  # loop-prompt-economy D6: every technical field on its own line
 
 
 def prepare(root: Root, tool: str, arguments: Mapping[str, Any], reads: Reads) -> Change:
@@ -73,9 +99,54 @@ def prepare(root: Root, tool: str, arguments: Mapping[str, Any], reads: Reads) -
                         list(arguments["new_lines"]), reads)
 
 
+SHOWN_NOTE = ("the diff above is exactly what is written; an old line's invisible characters "
+              "show as <U+XXXX>")
+
+
+@dataclass(frozen=True)
+class Notice:
+    """The harness's lines of a file change's box (loop-prompt-economy D5): `head` above the
+    diff (the file, the kind of change, its size, the warning), `details` below it (the
+    folder, the format, the source, the hash, the expiry). Never a line of the file: those
+    are the box's content rows, and the approval hash binds them, not this layout."""
+
+    head: list[str]
+    details: list[str]
+    explained: list[str]  # the same fields, one per line (the output style `explain`, D6)
+
+    @property
+    def lines(self) -> list[str]:
+        return [*self.head, *self.details]
+
+    def below(self, explain: bool) -> list[str]:
+        return self.explained if explain else self.details
+
+
+def details_lines(*, where: str, folder: str, format_line: str, source: str, shown: str,
+                  approval_hash: str, expires: str) -> tuple[list[str], list[str]]:
+    """The technical fields below the diff, compact and one per line: the hash last but one
+    either way, next to the question that asks for its first characters in the plain mode."""
+    place = f"{terminal_safe(where)} (keyed hash {folder[:16]})"
+    compact = [
+        f"  details:  folder {place}; {format_line}",
+        f"  source:   {source}; {shown}",
+        f"  hash:     {approval_hash}",
+        f"  expires:  {expires} (UTC)",
+    ]
+    explained = [
+        f"  folder:   {place}",
+        f"  format:   {format_line}",
+        f"  source:   {source}",
+        f"  shown:    {shown}",
+        f"  hash:     {approval_hash}",
+        f"  expires:  {expires} (UTC)",
+    ]
+    return compact, explained
+
+
 def header_lines(change: Change, *, where: str, folder: str, source: str, approval_hash: str,
-                 expires: str) -> list[str]:
-    """The harness's notice: never a line of the file (those are the box's content rows)."""
+                 expires: str) -> Notice:
+    """The harness's notice of a write or an edit (see `Notice`)."""
     old = len(change.old_raw) if change.old_raw is not None else 0
     what = ("a new file (it does not exist)" if change.kind == "create"
             else "an edit of a file read in this session")
@@ -85,30 +156,29 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
               or change.old_raw.endswith(b"\n"))
     final = ("yes" if change.final_newline else "no") if change.kind == "create" else (
         f"{'yes' if before else 'no'} -> {'yes' if change.final_newline else 'no'}")
-    return [
+    head = [
         f"{'Write' if change.kind == 'create' else 'Edit'} approval requested",
         f"  file:     {terminal_safe(change.relative)}: {what}",
-        f"  folder:   {terminal_safe(where)} (keyed hash {folder[:16]})",
-        f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
-        f"  format:   newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
-        f"newline {final}, mode {mode}",
-        f"  source:   {source}",
         f"  warning:  {WARNING}",
-        "  shown:    the diff below is exactly what is written; an old line's invisible "
-        "characters show as <U+XXXX>",
-        f"  hash:     {approval_hash}",
-        f"  expires:  {expires} (UTC)",
+        f"  bytes:    {old} -> {len(change.new_raw)}; lines +{change.added} -{change.removed}",
     ]
+    format_line = (f"newline {change.newline}, bom {'yes' if change.bom else 'no'}, final "
+                   f"newline {final}, mode {mode}")
+    return Notice(head, *details_lines(where=where, folder=folder, format_line=format_line,
+                                       source=source, shown=SHOWN_NOTE,
+                                       approval_hash=approval_hash, expires=expires))
 
 
-def ask(asker: Asker, header: list[str], rows: list[str], approval_hash: str,
+def ask(asker: Asker, notice: Notice, rows: list[str], approval_hash: str,
         asked: datetime, *, button_question: str = WRITE_BUTTON_QUESTION
         ) -> tuple[str, str | None]:
     """Show one box and decide it: (`granted`, `rejected`, `expired` or `undecided`, and the
     means of a decision). Only a grant answered before `asked + ttl_s`, on an interactive
     terminal and with no Ctrl+C while the box was open, is `granted`. The writes and `/undo`
     (workspace-undo D2) decide through here, so there is one guard to keep."""
-    shown = asker.show(header, rows)
+    # The content rows and the warning are the same in every style; only where the technical
+    # fields sit below the diff changes (loop-prompt-economy D5, D6).
+    shown = asker.show(notice.head, rows, notice.below(asker.explain))
     if asker.terminal.is_interactive():
         verdict = decide(asker.terminal, shown, approval_hash,
                          confirm_rejection=asker.confirm_rejection,
@@ -126,7 +196,7 @@ def ask(asker: Asker, header: list[str], rows: list[str], approval_hash: str,
 
 def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
                data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
-               source: str, asker: Asker) -> WriteOutcome:
+               source: str, asker: Asker, guard: WriteGuard | None = None) -> WriteOutcome:
     """One file change, from its arguments to its rows (see the module docstring). An error
     the harness did not foresee (review of `1adfc1f`, finding 3) never ends the conversation:
     before the publication it leaves a `refused`/`write_failed` row and nothing written; while
@@ -134,7 +204,7 @@ def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn
     try:
         return _run_change(tool, arguments, call, conn=conn, key=key, data_dir=data_dir,
                            root=root, folder=folder, reads=reads, session=session,
-                           source=source, asker=asker)
+                           source=source, asker=asker, guard=guard)
     except Exception as exc:  # noqa: BLE001 - recorded, never re-raised into the conversation
         kind = "create" if tool == "write" else "edit"
         detail = f"an unexpected error ({type(exc).__name__})"  # the line adds the rest
@@ -148,7 +218,7 @@ def run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn
 
 def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, conn, key: bytes,
                 data_dir: Path, root: Root, folder: str, reads: Reads, session: str,
-                source: str, asker: Asker) -> WriteOutcome:
+                source: str, asker: Asker, guard: WriteGuard | None = None) -> WriteOutcome:
     recover_writes(conn, data_dir)
     kind = "create" if tool == "write" else "edit"
     started = time.monotonic()
@@ -162,14 +232,23 @@ def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, con
         call_id = record_write(conn, key, call, kind=kind, code=refused.code, state="refused",
                                duration_ms=took())
         return WriteOutcome("refused", refused.code, refused.detail, call_id)
+    sizes = {"old_bytes": len(change.old_raw) if change.old_raw is not None else None,
+             "new_bytes": len(change.new_raw), "diff_bytes": change.diff_bytes}
+    if guard is not None and guard.blocks(change):
+        # Not asked: the person already rejected this effect in this loop. The row says it was
+        # never asked (`not_asked`) and nothing was written.
+        call_id = record_write(conn, key, call, kind=kind, code=OK, state="not_approved",
+                               approval="not_asked", duration_ms=took(), **sizes)
+        return WriteOutcome("not_approved", ALREADY_REJECTED, "the person rejected this same "
+                            "change in this loop; it is not asked again", call_id)
     approval_hash = change_hash(change, session=session, source=source, folder=folder)
     asked = asker.clock()
     expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
-    sizes = {"old_bytes": len(change.old_raw) if change.old_raw is not None else None,
-             "new_bytes": len(change.new_raw), "diff_bytes": change.diff_bytes}
     header = header_lines(change, where=str(root.path), folder=folder, source=source,
                           approval_hash=approval_hash, expires=expires)
     state, means = ask(asker, header, list(change.diff), approval_hash, asked)
+    if state == "rejected" and guard is not None:
+        guard.reject(change)
     if state != "granted":
         # The box was shown and the harness refused nothing: the code is `ok`, and what the
         # person decided is the `approval` column.
@@ -262,9 +341,17 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
     total = len(plan.steps)
     view.say(f"plan: {plan_id}: {total} file change(s); each one is shown as its exact diff "
              "and asked on its own, in order; the first one not written stops the plan")
+    cut: list[bool] = []
+
+    def interrupted() -> bool:  # agent-by-default D5: a Ctrl+C at a box stops the loop too
+        hit = withdraw_pending_interrupt()
+        if hit:
+            cut.append(True)
+        return hit
+
     asker = Asker(terminal=terminal, show=view.approval, say=view.say, ttl_s=setting.ttl_s,
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
-                  interrupted=withdraw_pending_interrupt)
+                  interrupted=interrupted, explain=setting.explain)
     results: list[StepResult] = []
     stopped: WriteOutcome | None = None
     stopped_at: int | None = None
@@ -290,7 +377,8 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
                                  data_dir=setting.data_dir, root=folder_state.root,
                                  folder=folder, reads=folder_state.reads,
                                  session=str(request.session_id),
-                                 source=f"plan {plan_id}, step {position}", asker=asker)
+                                 source=f"plan {plan_id}, step {position}", asker=asker,
+                                 guard=setting.write_guard)
         view.say(outcome_line(where, outcome))
         results.append(StepResult(
             position, step.id, step.server, step.tool,
@@ -302,10 +390,15 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
     status = "completed" if stopped is None else "failed"
     error = None if stopped is None else (stopped.code if stopped.status == "not_approved"
                                           else "tool_error")
+    if error == ALREADY_REJECTED:
+        error = "rejected"  # the person's own rejection, of this same change, earlier
+    if cut:
+        status, error = "interrupted", "interrupted"
     _plan_finished(conn, plan_id, setting.clock(), status, stopped_at, error)
     written = sum(r.status == "completed" for r in results)
-    view.say(f"plan: {plan_id}: {written} of {total} file change(s) written; nothing was sent "
-             "to the provider")
+    sent = ("nothing was sent to the provider" if setting.loop_to is None or cut else
+            f"what became of each change goes back to {setting.loop_to} in the next turn")
+    view.say(f"plan: {plan_id}: {written} of {total} file change(s) written; {sent}")
     return PlanOutcome("ran", PlanReport(plan_id, status, tuple(results), stopped_at, error,
                                          stopped.detail if stopped is not None else ""))
 

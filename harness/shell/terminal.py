@@ -116,7 +116,17 @@ class ApprovalTerminal(Protocol):
     it the pieces of the notice it is about to show; the terminal recognises that exact text
     when the engine shows it and draws a box from the pieces instead."""
 
-    def expect_approval(self, shown: str, header: list[str], content: list[str]) -> None: ...
+    def expect_approval(self, shown: str, header: list[str], content: list[str],
+                        details: list[str] | tuple[str, ...] = ()) -> None: ...
+
+
+@runtime_checkable
+class FoldingTerminal(Protocol):
+    """A terminal that draws a block folded by default (loop-prompt-economy D3): the rows
+    whole, shown as one line of harness words (`summary`) and a short excerpt of foreign text
+    until the person opens it. Any other terminal gets the summary line and `/detail N`."""
+
+    def show_folded(self, rows: list[Row], summary: str, excerpt: str) -> None: ...
 
 
 @runtime_checkable

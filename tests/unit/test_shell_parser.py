@@ -100,6 +100,7 @@ def test_every_command_of_d10_and_nothing_else():
                              "agent",  # code-mode A3
                              "workspace",  # workspace-tools B2
                              "undo",  # workspace-undo
+                             "detail", "output",  # loop-prompt-economy
                              "remember"}  # memory-remember
 
 

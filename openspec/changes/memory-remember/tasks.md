@@ -75,3 +75,12 @@ Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con l
   - Recibo: arriba.
 - [x] 7.7 `design.md`, «Para T2 y T4»: `origin`/`source` no verificables (antes de T4, una comprobación de procedencia con HMAC), el aviso del recuerdo frente a las notas de preferencia (T2 decide cómo se presentan) y el rechazo de credenciales que solo conoce formatos conocidos.
   - Recibo: sección escrita; spec, README, `SECURITY.md`, runbook y matriz SEC (SEC-12 y SEC-15) al día; `openspec validate --strict` en verde.
+
+## 8. Merge de `develop` con #60 (`agent-by-default`) y #62 (`loop-prompt-economy`), `33cb882`
+
+- [x] 8.1 Conflictos y su resolución. Oráculo: los tests de migraciones, comandos y completado.
+  - Recibo: `commands.py` y `completion.py` (constantes `OUTPUT`/`OUTPUT_STYLES` y `NOTE_TYPE`/`NOTE_TYPES`: las dos); listas de migraciones (`test_storage.py`, `test_response_mode.py`, `test_shell_agent.py`, `test_workspace_audit.py`, `test_workspace_write_audit.py`: `…, 16, 17, 19`, con el hueco de la 018 hasta #63); comandos (`test_shell_parser.py`, `test_shell_input.py`: `detail`, `output` y `remember`; `test_shell_tui_completion.py`: 19 entradas).
+- [x] 8.2 La caja nueva (`write_flow.Notice`, D5 de #62): `remember_flow.header_lines` devuelve un `Notice` con el fichero, la nota, la línea del recuerdo y los bytes arriba, y los campos técnicos debajo con `details_lines`; `/remember` pasa `explain` según `/output`. Se llama a `write_flow.ask` sin copiarla. Oráculo: los tests de `/remember`.
+  - Recibo: antes del arreglo, `AttributeError: 'list' object has no attribute 'head'` (el intento era `write_failed`, sin escribir nada); después, en verde.
+- [x] 8.3 Tests de la combinación: la caja en cada estilo (`test_in_every_output_style_the_box_shows_the_whole_note_and_its_context_line`), los rechazos en cada estilo (`test_in_every_output_style_a_refusal_is_one_whole_line`), un mensaje «remember that …» va al agente y no escribe nada (`test_a_plain_message_that_says_remember_goes_to_the_agent_and_writes_nothing`, y la ayuda lo dice), y 80×24 con una nota de unos 3000 bytes (`test_at_80_by_24_a_3000_byte_note_is_approved_only_after_its_end_was_shown`).
+  - Recibo: `tests/unit/test_memory_remember_shell.py` → `44 passed`.

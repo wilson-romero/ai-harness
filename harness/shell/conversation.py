@@ -42,7 +42,7 @@ from harness.core.service import SessionService
 from harness.core.strict_json import decode_text_limited
 from harness.mcp.audit import args_key
 from harness.mcp.config import LoadedConfig, load_config
-from harness.mcp.loop import PROVIDERS_ENV, loop_settings
+from harness.mcp.loop import PROVIDERS_ENV, LoopSettings, loop_settings
 from harness.mcp.loop_flow import (
     HOLDS_RESULTS,
     IN_THIS_SESSION,
@@ -52,6 +52,7 @@ from harness.mcp.loop_flow import (
     run_loop,
 )
 from harness.mcp.plan_flow import (
+    SENT,
     PlanRequest,
     PlanSetting,
     auto_read_setting,
@@ -65,6 +66,7 @@ from harness.memory.context import ProjectContext, build_context, new_nonce
 from harness.memory.paths import PROJECTS_DIR, is_safe_name, resolve_project, validate_project_slug
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
+from harness.shell import output
 from harness.shell.commands import help_text
 from harness.shell.completion import (
     MAX_PROJECTS,
@@ -93,6 +95,7 @@ from harness.shell.render import (  # noqa: F401 - re-exported: the names tests 
 from harness.shell.terminal import (
     ApprovalTerminal,
     ConversationTerminal,
+    FoldingTerminal,
     PanelState,
     ShellState,
     StyledTerminal,
@@ -124,9 +127,14 @@ INTERRUPTED_EXIT = 130  # Ctrl+C stopped the provider's opening: the usual code 
 MAX_QUESTION_BYTES = 64 * 1024
 MAX_FILE_BYTES = MAX_INPUT_BYTES
 MAX_COMPLETIONS = 200
+# Independent review of #60, MEDIA-1: plan mode writes nothing, but what it reads goes to the
+# provider as for a message; every line that names /plan says both.
+PLAN_SAID = ("/plan only plans: what it reads goes to the provider as for a message (/workspace "
+             "send off stops it), and it writes nothing")
 STYLED_HINT = (
-    "Enter sends a question. /help lists the commands; Tab completes them.",
-    "Ctrl+C interrupts a question (never resent). /exit or end of input leaves.",
+    f"Type what you want and press Enter; every file change asks you first. {PLAN_SAID}.",
+    "/help lists the commands; Tab completes them. Ctrl+C interrupts (never resent); /exit "
+    "leaves.",
 )
 INTERRUPT_HINT = (
     "interrupted: the conversation is still open; type /exit or end the input "
@@ -139,13 +147,22 @@ FILE_NOTICE = (
 # workspace-tools B2-10: where the work folder set now came from.
 LAUNCH_FOLDER = "the folder chat started in"
 COMMAND_FOLDER = "/workspace PATH"
-# workspace-write D6, on the line that sets a work folder: writes never go without a box.
-WRITES_SAID = ("/plan can propose workspace.write and workspace.edit, each file in its own "
-               "box for your approval")
+# agent-by-default D4, on the line that sets a work folder: writes never go without a box.
+WRITES_SAID = ("changes always ask: a message can propose to create or edit files, each one "
+               "shown as its exact diff in its own box, and nothing is written unless you "
+               f"approve it; {PLAN_SAID}")
+# agent-by-default D1: why a plain message goes as plain chat, said once per run.
+AGENT_OFF = ("the agent is off for {provider} ({env}); plain messages go as plain chat and "
+             "/agent is refused")
+BLANK_PROVIDERS = ("{env} is set but blank, which means no provider; unset it to let the "
+                   "agent run for every provider")
 FILE_OPEN = "<<<FICHERO {nonce}"
 FILE_CLOSE = "FICHERO {nonce}>>>"
 
 HELP = help_text()  # written from the one table of commands (command-completion D1)
+# loop-prompt-economy D3: the folded texts `/detail N` can show again, newest last; in memory
+# only, never stored, for this run of the conversation.
+DETAILS_KEPT = 32
 
 
 def terminal_columns() -> int:
@@ -329,8 +346,62 @@ class Conversation:
         # B2-12: the folders (keyed hash) and providers whose sending `/workspace send off`
         # stopped for the rest of this run; sending is on for every other one.
         self._send_off: set[str] = set()
+        # loop-prompt-economy D3: what was shown folded, by number: (summary, text, markdown).
+        self._details: dict[int, tuple[str, str, bool]] = {}
+        self._detail_count = 0
 
     # -- output ---------------------------------------------------------------------------------
+
+    def _output_style(self) -> str:
+        """The session's output style (loop-prompt-economy D6), else HARNESS_OUTPUT, else
+        concise. Display only."""
+        session = repo.get_session(self._deps.conn, self._session_id) \
+            if self._session is not None else None
+        if session is not None and session.output_style is not None:
+            return session.output_style
+        return output.default_style(self._environ())
+
+    def _detail(self, header: str | None, summary: str, text: str, *, kind: str,
+                excerpt: str = "", markdown: bool = False) -> None:
+        """A text of `kind` as the output style says (loop-prompt-economy D6, `output.SHOWN`):
+        whole, folded, one line, or (the instructions outside `explain`) nothing, as before."""
+        how = output.shown(self._output_style(), kind)
+        if how == output.HIDDEN:
+            return
+        if how == output.WHOLE:
+            # The header says what follows ("exactly this text"): only above the text itself
+            # (finding 3 of the review of #62); a folded text's line says its own words.
+            if header is not None:
+                self._say(header)
+            if excerpt:
+                self._say(f"{summary}: {safe_line(excerpt).text}")
+            self._foreign(text, markdown=markdown)
+            return
+        self._fold(summary, text, excerpt=excerpt, markdown=markdown,
+                   folded=how == output.FOLDED)
+
+    def _fold(self, summary: str, text: str, *, excerpt: str = "", markdown: bool = False,
+              folded: bool = True) -> None:
+        """Foreign text shown as one line (loop-prompt-economy D3): on the full screen and
+        `folded`, a block that one keypress opens; otherwise one harness line that says how
+        to see it. Either way it is kept, whole, for `/detail N`."""
+        self._detail_count += 1
+        number = self._detail_count
+        self._details[number] = (summary, text, markdown)
+        for old in [n for n in self._details if n <= number - DETAILS_KEPT]:
+            del self._details[old]
+        if folded and isinstance(self._terminal, FoldingTerminal):
+            rows, hidden = foreign_rows(text, self._deps.columns(), markdown=markdown,
+                                        layout=self._deps.layout())
+            self._terminal.show_folded(rows, f"{summary} · /detail {number}", excerpt)
+            if hidden:
+                self._say(f"[{hidden} more character(s) not shown]")
+            return
+        forget = getattr(self._terminal, "forget_label", None)
+        if callable(forget):
+            forget()  # the text that follows is not the provider's reply
+        shown = f"{summary}: {safe_line(excerpt).text}" if excerpt else summary
+        self._say(f"{shown}; folded: /detail {number} shows it whole once this command ends")
 
     def _say(self, text: str) -> None:
         """A harness line (or lines). Its first row never starts with `|`; a row that continues
@@ -681,6 +752,9 @@ class Conversation:
         self._session, self._lock = taken
         self._attachment = None
         self._notes = ()
+        # `/detail N` shows only this session's texts (review of #62, finding 5); the numbers
+        # go on, so an old number says it is not kept rather than showing another text.
+        self._details.clear()
         # A loop left `running` by a process that is gone is marked interrupted as soon as a
         # conversation opens a session (review of fa6b6d1, finding 6), not at the next /agent.
         recover_loops(self._deps.conn, self._deps.data_dir)
@@ -703,14 +777,17 @@ class Conversation:
     def _header(self) -> None:
         session = self._session
         assert session is not None
-        hint = ("Type a question and press Enter. /help lists the commands; /exit or end of input "
-                "leaves. Ctrl+C interrupts a question; nothing is resent.")
+        hint = (f"Type what you want and press Enter; every file change asks you first. "
+                f"{PLAN_SAID}. /help lists the commands; /exit or end of input leaves. Ctrl+C "
+                "interrupts a question; nothing is resent.")
         if isinstance(self._terminal, StyledTerminal):
             columns = self._deps.columns()
             status = self._status_line()
             rule = "-" * min(max(columns, MIN_COLUMNS) - 1, len(status))
             self._emit(harness_rows([status], columns, STATUS) + harness_rows([rule], columns))
             self._say("\n".join(STYLED_HINT))
+            self._say_output_problem()
+            self._agent_off_line()
             return
         self._say("\n".join([
             "ai-harness conversation",
@@ -719,6 +796,23 @@ class Conversation:
             f"project:  {session.project_id or '-'}",
             hint,
         ]))
+        self._say_output_problem()
+        self._agent_off_line()
+
+    def _say_output_problem(self) -> None:
+        problem = output.env_problem(self._environ())
+        if problem is not None:
+            self._say(problem)
+
+    def _agent_off_line(self) -> None:
+        """agent-by-default D1: said at start when the agent cannot run for this provider."""
+        if not self._loop_enabled():
+            self._say(AGENT_OFF.format(provider=terminal_safe(self._deps.provider.name),
+                                       env=PROVIDERS_ENV))
+            environ = self._environ()
+            if PROVIDERS_ENV in environ and not environ[PROVIDERS_ENV].strip():
+                # Independent review of #60, BAJA-3: only an unset variable means every one.
+                self._say(BLANK_PROVIDERS.format(env=PROVIDERS_ENV))
 
     def _status_line(self) -> str:
         """From the session held now and the configured provider: nothing foreign (D5)."""
@@ -828,10 +922,16 @@ class Conversation:
     # -- a question (3.2, 5.1, 5.2) ---------------------------------------------------------------
 
     async def _question(self, text: str) -> None:
+        """A plain message (agent-by-default D1): the agent when it applies here (the
+        provider is allowed and there is a tool to offer), else plain chat as before."""
         size = len(text.encode("utf-8", errors="surrogatepass"))
         if size > MAX_QUESTION_BYTES:
             raise UsageError(f"the question has {size} bytes; the limit is {MAX_QUESTION_BYTES}; "
                              "nothing was sent")
+        agent = self._agent()
+        if agent is not None:
+            await self._run_agent(text, *agent, box=False, command="")
+            return
         context = self._context_for_question(text)
         attachment, self._attachment = self._attachment, None
         if attachment is not None:
@@ -864,6 +964,53 @@ class Conversation:
     def _cmd_help(self) -> None:
         self._say(HELP)
 
+    def _output_shown(self) -> str:
+        session = self._service.require_session(str(self._session_id))
+        style = self._output_style()
+        where = ("this session" if session.output_style is not None else
+                 f"the default, {output.OUTPUT_ENV}" if output.env_problem(self._environ())
+                 is None and self._environ().get(output.OUTPUT_ENV, "").strip()
+                 else "the default")
+        return f"{style} ({where})"
+
+    def _cmd_output(self, *words: str) -> None:
+        """loop-prompt-economy D6: show or set what this session's conversation shows of its
+        own work. Display only: nothing is sent, and what is sent, recorded or hashed is the
+        same in every style."""
+        if not words:
+            self._say(f"output: {self._output_shown()}; one of "
+                      + "; ".join(f"{name}: {output.SAID[name]}" for name in output.STYLES))
+            return
+        style = words[0]
+        if style not in output.STYLES:
+            raise UsageError(f"/output takes {', '.join(output.STYLES)}")
+        with transaction(self._deps.conn):
+            repo.set_output_style(self._deps.conn, self._session_id, style)
+        self._say(f"output: {style}: {output.SAID[style]}; kept for this session; nothing was "
+                  "sent")
+
+    def _cmd_detail(self, *words: str) -> None:
+        """loop-prompt-economy D3: a folded text shown again, whole (the newest without N).
+        Nothing is sent or stored; only the last DETAILS_KEPT of this run are kept."""
+        if not self._details:
+            self._say("detail: nothing has been folded in this session yet")
+            return
+        if words:
+            raw = words[0]
+            if not (raw.isascii() and raw.isdigit() and len(raw) <= 9):
+                raise UsageError("/detail takes the number a folded line shows, as /detail N")
+            number = int(raw)
+        else:
+            number = max(self._details)
+        if number not in self._details:
+            kept = sorted(self._details)
+            self._say(f"detail: there is no detail {number}; this session keeps "
+                      f"{kept[0]} to {kept[-1]}")
+            return
+        summary, text, markdown = self._details[number]
+        self._say(f"detail {number}: {summary}, whole:")
+        self._foreign(text, markdown=markdown)
+
     def _cmd_status(self) -> None:
         session = self._service.require_session(str(self._session_id))
         entries = self._service.history(str(session.session_id))
@@ -878,6 +1025,7 @@ class Conversation:
             + (f", {shown}" if last and (shown := describe_mode(
                 last.requested_mode, last.confirmed_mode)) else ""),
             f"mode:     {session.response_mode}",
+            f"output:   {self._output_shown()}",
             f"sends: {panel.sends}",
             f"loop: {panel.loop}",
             f"workspace: {panel.workspace}"
@@ -1040,17 +1188,23 @@ class Conversation:
         return lambda: load_config(environ)
 
     async def _cmd_plan(self, *words: str) -> None:
-        """`/plan [--box] QUESTION`: the only way a reply is ever read for a plan (D9). The
-        question is the words as the parser split them, joined by one space. `--box` as the
-        first word turns the rule `auto_read` off for this question only (A2-4)."""
+        """`/plan [--box] QUESTION`: plan mode (agent-by-default D2). Where the agent applies,
+        the loop with the reads only: the model investigates and replies with what it would
+        do; no write tool is offered and nothing is written. Where it does not (the provider
+        is not allowed), one question and one plan of reads whose results are only shown, as
+        before. `--box` as the first word turns the rule `auto_read` off for this question
+        only (A2-4)."""
         box, words = box_option(words)
-        question = " ".join(words)
-        size = len(question.encode("utf-8", errors="surrogatepass"))
-        if size > MAX_QUESTION_BYTES:
-            raise UsageError(f"the question has {size} bytes; the limit is {MAX_QUESTION_BYTES}; "
-                             "nothing was sent")
-        load = self._plan_config()
-        auto_read = auto_read_setting(self._environ()) and not box  # a wrong value: stop here
+        question = self._checked_question(words)
+        environ = self._environ()
+        loop = loop_settings(environ)  # a wrong value: stop here
+        if loop.allows(self._deps.provider.name):
+            agent = self._agent(writes=False, required=True)
+            assert agent is not None
+            await self._run_agent(question, *agent, box=box, command="/plan", plan_mode=True)
+            return
+        load = self._plan_config(writes=False)
+        auto_read = auto_read_setting(environ) and not box  # a wrong value: stop here
         build_catalogue(load())  # no read tool, or a list that cannot be read: stop here
         context = self._context_for_question(question)
         attachment, self._attachment = self._attachment, None
@@ -1058,11 +1212,10 @@ class Conversation:
             self._say(f"attached: {attachment[0]}")
         clock = self._deps.clock
         setting = PlanSetting(
-            data_dir=self._deps.data_dir, environ=self._environ(), load_config=load,
+            data_dir=self._deps.data_dir, environ=environ, load_config=load,
             ttl_s=self._deps.skills().approval_ttl_s, auto_read=auto_read,
             bounded_only=(IN_THIS_SESSION if holds_results(self._deps.conn, self._session_id)
                           else None),
-            run_writes=self._run_writes(),
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True
@@ -1077,27 +1230,62 @@ class Conversation:
             self._plan_busy = False
 
     async def _cmd_agent(self, *words: str) -> None:
-        """`/agent QUESTION` (code-mode A3): `/plan`, and then each plan's results go back to
-        the provider as data, turn by turn (`loop_flow`). Only when `HARNESS_LOOP_PROVIDERS`
-        names this provider: else nothing is recorded or sent. `--box` first: every plan of
-        this loop asks the box, even reads by rule (A2-4)."""
+        """`/agent [--box] QUESTION`: an alias of a plain message (agent-by-default D1), with
+        two differences: `--box` (every plan of this loop asks the box, A2-4), and where the
+        agent cannot run it is refused and nothing is sent, instead of going as plain chat."""
         box, words = box_option(words)
+        question = self._checked_question(words)
+        agent = self._agent(required=True)
+        assert agent is not None
+        await self._run_agent(question, *agent, box=box, command="/agent")
+
+    def _checked_question(self, words: tuple[str, ...]) -> str:
         question = " ".join(words)
         size = len(question.encode("utf-8", errors="surrogatepass"))
         if size > MAX_QUESTION_BYTES:
             raise UsageError(f"the question has {size} bytes; the limit is {MAX_QUESTION_BYTES}; "
                              "nothing was sent")
+        return question
+
+    def _agent(self, *, writes: bool = True, required: bool = False
+               ) -> tuple[LoopSettings, Callable[[], LoadedConfig]] | None:
+        """agent-by-default D1: whether a message runs the agent, and with which policy view;
+        None: it goes as plain chat. `required` (`/agent`, `/plan`): refused instead, with the
+        reason, and nothing is sent. A wrong value of a variable is always refused."""
         environ = self._environ()
         provider = self._deps.provider
-        loop = loop_settings(environ)  # a wrong value: stop here
+        loop = loop_settings(environ)  # a wrong value: stop here, nothing sent
+        auto_read_setting(environ)  # the same
         if not loop.allows(provider.name):
-            raise UsageError(
-                f"/agent sends what the reads return back to the provider, and "
-                f"{PROVIDERS_ENV} does not name {provider.name}; nothing was sent. Set "
-                f"{PROVIDERS_ENV}={provider.name} to allow it, or ask with /plan")
-        load = self._plan_config(writes=False)
+            if required:
+                raise UsageError(
+                    f"the agent sends what the reads return back to the provider, and "
+                    f"{PROVIDERS_ENV} does not name {provider.name}; nothing was sent. Unset "
+                    f"{PROVIDERS_ENV} (every provider) or name {provider.name} in it")
+            return None
+        load = self._plan_config(writes=writes)
+        try:
+            build_catalogue(load(), writes=writes)
+        except PlanUnavailable:
+            if required:
+                raise
+            return None  # no tool at all: a plain message is plain chat
+        except HarnessError as refused:
+            if required:
+                raise
+            self._say(f"warning: the MCP list cannot be read ({safe_line(str(refused)).text}); "
+                      "this message goes as plain chat, with no tool")
+            return None
+        return loop, load
+
+    async def _run_agent(self, question: str, loop: LoopSettings,
+                         load: Callable[[], LoadedConfig], *, box: bool, command: str,
+                         plan_mode: bool = False) -> None:
+        """One loop (code-mode A3, agent-by-default): a plain message, `/agent` or `/plan`.
+        The writer is given only to the agent, never in plan mode (D2, D3)."""
+        environ = self._environ()
+        provider = self._deps.provider
         auto_read = auto_read_setting(environ) and not box
-        build_catalogue(load())
         context = self._context_for_question(question)
         attachment, self._attachment = self._attachment, None
         if attachment is not None:
@@ -1109,6 +1297,11 @@ class Conversation:
             loop_to=terminal_safe(provider.name),
             withhold=self._withhold(provider.name),
             unboxed_servers=frozenset({WORKSPACE_SERVER}),  # B2-12: its reads go unasked
+            # Finding 3 of the review of #62: the notices say what this style shows.
+            sends_whole=output.shown(self._output_style(), SENT) == output.WHOLE,
+            explain=self._output_style() == output.EXPLAIN,
+            run_writes=None if plan_mode else self._run_writes(),
+            plan_mode=plan_mode,
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True
@@ -1120,6 +1313,7 @@ class Conversation:
                 terminal=self._terminal, setting=setting, loop=loop,
                 provider_name=terminal_safe(provider.name),
                 synthetic=bool(provider.synthetic_content), state=self._loop_state,
+                command=command,
             )
         finally:
             self._loop_counter = None
@@ -1128,9 +1322,10 @@ class Conversation:
     # -- /workspace (workspace-tools B2) ------------------------------------------------------
 
     def _plan_config(self, *, writes: bool = True) -> Callable[[], LoadedConfig]:
-        """The policy view of `/plan` and `/agent`: the local list, plus the work folder's
+        """The policy view of the agent and `/plan`: the local list, plus the work folder's
         internal server while one is set (D6). Read again each time, like the list.
-        `writes=False` for `/agent`: its view has no write tool (workspace-write D6)."""
+        `writes=False` for `/plan` (plan mode): its view has no write tool (agent-by-default
+        D2)."""
         load = self._mcp_config()
         folder = self._workspace
         if folder is None:
@@ -1139,9 +1334,10 @@ class Conversation:
         return lambda: workspace.with_workspace(load(), folder, key, writes=writes)
 
     def _run_writes(self):
-        """workspace-write D6: the writer of `/plan`'s plans of writes, bound to this session's
-        work folder (its read record included); None without a folder. `/agent` never gets
-        it (and `approve_and_run` refuses a plan of writes inside a loop all the same)."""
+        """workspace-write D6, agent-by-default D3: the writer of the agent's plans of writes,
+        bound to this session's work folder (its read record included); None without a
+        folder. `/plan` never gets it (plan mode), and `approve_and_run` refuses a plan of
+        writes without it."""
         folder = self._workspace
         if folder is None:
             return None
@@ -1177,8 +1373,9 @@ class Conversation:
         return not any(key in self._send_off for key in keys)
 
     def _loop_enabled(self) -> bool:
-        """Whether `/agent` may run for this provider (`HARNESS_LOOP_PROVIDERS`); a wrong
-        value counts as not (review of #54, finding 2: the lines must not say it sends)."""
+        """Whether the agent may run for this provider (`HARNESS_LOOP_PROVIDERS`, every
+        provider when unset); a wrong value counts as not (review of #54, finding 2: the
+        lines must not say it sends)."""
         try:
             return loop_settings(self._environ()).allows(self._deps.provider.name)
         except Exception:  # noqa: BLE001 - a wrong value: /agent refuses it too
@@ -1196,40 +1393,40 @@ class Conversation:
         provider = self._deps.provider
         name = terminal_safe(provider.name)
         if not self._loop_enabled():
-            return (f"off, /agent not enabled for {name}" if short else
-                    f"off: /agent is not enabled for {name} (HARNESS_LOOP_PROVIDERS)")
+            return (f"off, the agent is off for {name}" if short else
+                    f"off: the agent is off for {name} ({PROVIDERS_ENV})")
         if provider.synthetic_content:
             return f"not needed ({name} is synthetic)"
         assert self._workspace is not None
         if self._sending(self._workspace.root, provider.name):
             return (f"on for {name}, without asking" if short else
-                    f"on for {name} (/agent sends what it reads without asking; /workspace "
+                    f"on for {name} (the agent sends what it reads without asking; /workspace "
                     "send off stops it)")
         return (f"off for {name} for this run" if short else
                 f"off for {name} for this run (/workspace send on turns it back on)")
 
     def _reach(self) -> str:
         """What the line that sets a work folder says the model may do with it, in plain
-        words (owner decisions of 2026-11-28: no jargon, and B2-12): reads and sends without
-        asking, writes only from /plan with a box per file (workspace-write D6)."""
+        words (owner decisions of 2026-11-28: no jargon, and B2-12; agent-by-default D4): a
+        message reads and sends without asking, and every change asks in its own box."""
         provider = self._deps.provider
         name = terminal_safe(provider.name)
         writes = WRITES_SAID
         if not self._loop_enabled():
-            return (f"the model may read files here without asking; /agent is not enabled for "
-                    f"{name} (HARNESS_LOOP_PROVIDERS), so nothing of it is sent; {writes}; "
-                    "/workspace off removes it")
+            return (f"the agent is off for {name} ({PROVIDERS_ENV}): plain messages go as plain "
+                    "chat, nothing of the folder is sent and nothing is written; /plan reads "
+                    "and only shows; /workspace off removes it")
         if provider.synthetic_content:
-            return (f"the model may read files here and /agent sends what it reads to {name} "
-                    f"without asking ({name} is synthetic: nothing leaves this machine); "
-                    f"{writes}; /workspace off removes it")
+            return (f"type what you want: the model may read files here and what it reads goes "
+                    f"to {name} without asking ({name} is synthetic: nothing leaves this "
+                    f"machine); {writes}; /workspace off removes it")
         assert self._workspace is not None
         if self._sending(self._workspace.root, provider.name):
-            return (f"the model may read files here and /agent sends what it reads to {name} "
-                    f"without asking; {writes}; /workspace send off stops sending; "
+            return (f"type what you want: the model may read files here and what it reads goes "
+                    f"to {name} without asking; {writes}; /workspace send off stops sending; "
                     "/workspace off removes it")
-        return ("the model may read files here without asking; /agent sends nothing of it to "
-                f"{name} (send is off for this run; /workspace send on turns it back on); "
+        return ("type what you want: the model may read files here, but nothing of it is sent "
+                f"to {name} (send is off for this run; /workspace send on turns it back on); "
                 f"{writes}; /workspace off removes it")
 
     def _audit_workspace(self, outcome: str, root: Root | None, *, launch: bool = False) -> None:
@@ -1327,7 +1524,8 @@ class Conversation:
             except Exception:  # noqa: BLE001 - the conversation goes on
                 self._say("warning: /workspace off could not be audited")
             held = f"; {LAUNCH_FOLDER} stays off for this run" if self._has_launch() else ""
-            self._say(f"workspace: - (the work folder tools are gone from /plan and /agent{held})")
+            self._say(f"workspace: - (the work folder tools are gone from the agent and /plan; "
+                      f"plain messages go without them{held})")
             self._refresh_panel()
             return
         raw = words[0]
@@ -1381,7 +1579,7 @@ class Conversation:
                                       session_id=self._session_id)
             except Exception:  # noqa: BLE001 - off holds all the same (review of #54, 4)
                 self._say("warning: /workspace send off could not be audited")
-            self._say(f"workspace: send: off for {name} for this run; /agent will not send "
+            self._say(f"workspace: send: off for {name} for this run; the agent will not send "
                       "what reads of this folder return; /workspace send on turns it back on")
         else:
             try:  # audited first: on is never given unaudited
@@ -1391,14 +1589,15 @@ class Conversation:
                 raise UsageError("/workspace send on refused: it could not be recorded in the "
                                  "audit; send stays off") from None
             self._send_off.difference_update(held)
-            self._say(f"workspace: send: on for {name}; /agent sends what reads of this folder "
-                      "return without asking; each turn is still shown before it goes")
+            self._say(f"workspace: send: on for {name}; the agent sends what reads of this "
+                      "folder return without asking; each turn is still announced here, "
+                      "with its size, before it goes")
         self._refresh_panel()
 
     # -- /undo (workspace-undo) ---------------------------------------------------------------
 
     def _cmd_undo(self) -> None:
-        """`/undo`: the last write `/plan` applied in this session, back to its copy, after its
+        """`/undo`: the last write the agent applied in this session, back to its copy, after its
         own box with the exact diff (workspace-undo D1-D9). Typed by the person only; one
         level, no redo. Every outcome is one short line and its rows."""
         folder = self._workspace
@@ -1412,6 +1611,7 @@ class Conversation:
             terminal=self._terminal, show=self._plan_approval, say=self._say,
             ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
             interrupted=withdraw_pending_interrupt,
+            explain=self._output_style() == output.EXPLAIN,
             **({"clock": clock} if clock is not None else {}))
         outcome = undo_flow.run_undo(self._deps.conn, key=args_key(self._deps.data_dir),
                                      data_dir=self._deps.data_dir, session_id=self._session_id,
@@ -1437,6 +1637,7 @@ class Conversation:
             terminal=self._terminal, show=self._plan_approval, say=self._say,
             ttl_s=self._deps.skills().approval_ttl_s, confirm_rejection=True,
             interrupted=withdraw_pending_interrupt,
+            explain=self._output_style() == output.EXPLAIN,
             **({"clock": clock} if clock is not None else {}))
         request = remember_flow.RememberRequest(
             text=text, kind=kind, project=project, session=str(self._session_id),
@@ -1460,18 +1661,21 @@ class Conversation:
         if callable(refresh):
             refresh()
 
-    def _plan_approval(self, header: list[str], content: list[str]) -> str:
+    def _plan_approval(self, header: list[str], content: list[str],
+                       details: list[str] | tuple[str, ...] = ()) -> str:
         """The plan's notice, laid out as a skill's (`_render_approval`): the harness's header,
-        a rule, every line of the steps as foreign rows, a rule. The full screen draws its box
-        from the same pieces."""
+        a rule, every line of the steps as foreign rows, a rule, and the harness's `details`
+        after it (loop-prompt-economy D5: a file change's technical fields, below its diff).
+        The full screen draws its box from the same pieces."""
         columns = self._deps.columns()
         rows: list[str] = []
         for line in content:
             rows += wrap_rows(line, columns, FOREIGN_PREFIX)
         rule = self._harness_rows([APPROVAL_RULE])
-        shown = "\n".join([*self._harness_rows(header), *rule, *rows, *rule])
+        below = self._harness_rows(list(details)) if details else []
+        shown = "\n".join([*self._harness_rows(header), *rule, *rows, *rule, *below])
         if isinstance(self._terminal, ApprovalTerminal):
-            self._terminal.expect_approval(shown, header, rows)
+            self._terminal.expect_approval(shown, header, rows, list(details))
         return shown
 
     async def _cmd_skill(self, name: str, *rest: str) -> None:
@@ -1544,8 +1748,14 @@ class _PlanScreen:
         self._conversation._say(header)
         self._conversation._foreign(text)
 
-    def approval(self, header: list[str], content: list[str]) -> str:
-        return self._conversation._plan_approval(header, content)
+    def detail(self, header: str | None, summary: str, text: str, *, kind: str,
+               excerpt: str = "", markdown: bool = False) -> None:
+        self._conversation._detail(header, summary, text, kind=kind, excerpt=excerpt,
+                                   markdown=markdown)
+
+    def approval(self, header: list[str], content: list[str],
+                 details: list[str] | tuple[str, ...] = ()) -> str:
+        return self._conversation._plan_approval(header, content, details)
 
     @contextlib.asynccontextmanager
     async def waiting(self) -> AsyncIterator[None]:

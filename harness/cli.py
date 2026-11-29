@@ -393,8 +393,8 @@ def _remember(args: argparse.Namespace) -> int:
 
     conn = open_database(settings.data_dir)
     try:
-        asker = Asker(terminal=terminal, show=lambda header, rows: "\n".join(
-            [*header, "-" * 60, *(f"| {row}" for row in rows), "-" * 60]),
+        asker = Asker(terminal=terminal, show=lambda header, rows, details: "\n".join(
+            [*header, "-" * 60, *(f"| {row}" for row in rows), "-" * 60, *details]),
             say=lambda line: print(line, file=sys.stderr),
             ttl_s=load_skill_settings(os.environ).approval_ttl_s)
         request = remember_flow.RememberRequest(

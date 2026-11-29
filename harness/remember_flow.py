@@ -54,7 +54,7 @@ from harness.text.redaction import secret_kinds
 from harness.text.safe_text import terminal_safe
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.write import render_diff
-from harness.workspace.write_flow import Asker, after_publishing, ask
+from harness.workspace.write_flow import Asker, Notice, after_publishing, ask, details_lines
 
 REMEMBER_BUTTON_QUESTION = ("Approve writes this one note now, exactly as shown; Reject writes "
                             "nothing.")
@@ -259,23 +259,29 @@ def recall_line(project: str | None, recalled: int, budget: int) -> str:
     return recall_said(None)
 
 
-def header_lines(*, relative: str, vault: Path, draft: notes.NoteDraft, data: bytes,
-                 added: int, source: str, approval_hash_: str, expires: str,
-                 recall: str | None = None) -> list[str]:
-    """The harness's notice: never a line of the note (those are the box's content rows)."""
-    return [
+SHOWN_NOTE = "the diff above is exactly what is written"
+
+
+def header_lines(*, relative: str, vault: Path, vault_hmac: str, draft: notes.NoteDraft,
+                 data: bytes, added: int, source: str, approval_hash_: str, expires: str,
+                 recall: str | None = None) -> Notice:
+    """The harness's notice, laid out as a write's (`write_flow.Notice`, loop-prompt-economy
+    D5): what the note is, where it goes and whether it enters a context above the note, the
+    same in every output style; the technical fields below it. Never a line of the note
+    (those are the box's content rows)."""
+    head = [
         "Memory note approval requested",
         f"  file:     {terminal_safe(relative)}: a new note (no file has that name; nothing "
         "is replaced)",
-        f"  vault:    {terminal_safe(str(vault))}",
         f"  note:     type {draft.kind}, machine {draft.machine}, origin {draft.origin}",
         f"  recall:   {recall or recall_said(draft.project)}",
         f"  bytes:    0 -> {len(data)}; lines +{added} -0",
-        f"  source:   {source}; nothing is sent to the provider",
-        "  shown:    the diff below is exactly what is written",
-        f"  hash:     {approval_hash_}",
-        f"  expires:  {expires} (UTC)",
     ]
+    return Notice(head, *details_lines(
+        where=str(vault), folder=vault_hmac,
+        format_line="UTF-8, newline LF, final newline yes, created exclusively in Memoria-CC/",
+        source=f"{source}; nothing is sent to the provider", shown=SHOWN_NOTE,
+        approval_hash=approval_hash_, expires=expires))
 
 
 def _context_budget(environ: Mapping[str, str]) -> int:
@@ -368,13 +374,15 @@ def _run(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, vault: Callabl
         return refuse(refused.code, str(refused), row)
     except WorkspaceRefused:
         return refuse("invisible_in_note", "a line of the note cannot be shown as it is", row)
+    vault_hmac = path_hmac(key, str(root))
     approval = approval_hash(session=request.session, source=request.source,
-                             vault_hmac=path_hmac(key, str(root)), relative=relative,
+                             vault_hmac=vault_hmac, relative=relative,
                              data=data, shown=shown)
     asked = asker.clock()
     expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
     added = sum(1 for line in shown[2:] if line.startswith("+"))
-    header = header_lines(relative=relative, vault=root, draft=draft, data=data, added=added,
+    header = header_lines(relative=relative, vault=root, vault_hmac=vault_hmac, draft=draft,
+                          data=data, added=added,
                           source=request.source, approval_hash_=approval, expires=expires,
                           recall=recall_line(project, recalled, _context_budget(environ)))
     state, means = ask(asker, header, list(shown), approval, asked,

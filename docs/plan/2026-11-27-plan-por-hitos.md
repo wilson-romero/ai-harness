@@ -86,12 +86,13 @@ Las medidas, en cuatro grupos y por orden:
 4. Planes de varias acciones (ya en `develop`) y, después, referencias entre pasos (una versión 2 del formato del plan), para que una vuelta haga lo que hoy harían tres.
 5. Leer en bloque: una herramienta que devuelve varios ficheros, o varios correos, de una vez.
 6. `/mode quick` para las vueltas mecánicas del lazo, y `deep` solo cuando la persona lo pida.
-7. Memoria por deltas (diseñada en `prompt-economy`): no reenviar el contexto que Copilot ya tiene en la conversación.
+7. Memoria por deltas (diseñada en `prompt-economy`): no reenviar el contexto que Copilot ya tiene en la conversación. *En `loop-prompt-economy` (2026-11-29, sin mergear):* dentro de un `/agent`, las vueltas 2 y siguientes ya no repiten las reglas ni el catálogo mientras la conversación esté garantizada (8 condiciones, `design.md` D1): la demo del bucle pasa de 2 186 + 2 341 + 2 338 = 6 865 a 2 186 + 1 126 + 1 123 = 4 435 caracteres (Mock, macOS).
 
 **V3 · Que se sienta rápido.**
 
 8. Mostrar la respuesta mientras llega, no entera al final.
 9. Mostrar en qué va cada vuelta (enviando, esperando, ejecutando el paso 2 de 3), con su tiempo.
+   *En `loop-prompt-economy` (2026-11-29, sin mergear):* menos texto en pantalla. `/output concise|normal|explain` (`concise` por defecto) deja cada envío, plan y resultado en una línea, plegado o entero; `/detail N` muestra entero lo plegado; la caja de un cambio de fichero muestra primero el cambio.
 
 **V4 · Un segundo modelo para lo mecánico. Es una decisión del dueño, no está planificada.** La interfaz de proveedor ya admite otro modelo. Uno con API y llamadas a herramientas nativas haría las vueltas mecánicas en 1–2 s y dejaría Copilot para razonar. Pero cambia la premisa del proyecto («el modelo es Copilot Web») y depende de lo que el dueño tenga permitido usar. Solo se estudia si V1 a V3 no bastan.
 
@@ -118,7 +119,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | Paso | Qué |
 |---|---|
 | 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo |
-| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3 |
+| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3. **Forma final en rama, sin fusionar (2026-11-29):** change `agent-by-default` en `feature/agent-by-default` (decisión del dueño: «escribo sin `/plan` ni `/agent`»): un mensaje normal es el agente, que lee y propone cambios, cada uno con su caja; `/agent` es su alias y `/plan` el modo plan, que no escribe |
 | 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015). **Buscar, en rama, sin fusionar (2026-11-28):** change `workspace-search` (tramo B5) en `feature/workspace-search`: `workspace.glob` y `workspace.grep` en `/plan` y `/agent`, por regla, con el patrón en un proceso que se mata si tarda (migración 016) |
 | 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
 | 2.4b | Instalar servidores MCP stdio con `/mcp add` y dos cajas, índice de solo nombres y `mcp.describe` (`mcp-install`, corte A; solo planificación en `feature/mcp-install`, 2026-11-29) |
@@ -132,7 +133,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | 3.2 | Hooks: observar y bloquear, como programas externos ([estudio de hooks](../estudios/2026-11-27-hooks.md)) |
 | 3.3 | `/remember` y captura al cerrar la sesión: el harness propone notas, el dueño las aprueba y se escriben con el formato de su sistema |
 | 3.4 | Curación asistida («Sueño»), con aprobación |
-| 3.5 | `AGENTS.md` de la carpeta como datos; modos plan y build |
+| 3.5 | `AGENTS.md` de la carpeta como datos; modos plan y build. **Los modos, en rama (2026-11-29):** `agent-by-default` adelanta los modos: build es el mensaje normal y plan es `/plan` |
 
 ### Hito 4 · Rutina diaria
 

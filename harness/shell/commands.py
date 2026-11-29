@@ -28,6 +28,10 @@ MODES: tuple[str, ...] = tuple(mode.value for mode in ResponseMode)
 WORKSPACE = "workspace"  # /workspace: a folder on the disk, or off, or send on|off
 WORKSPACE_WORDS: tuple[str, ...] = ("off", "send")
 SEND_WORDS: tuple[str, ...] = ("on", "off")
+OUTPUT = "output"  # /output: an output style (loop-prompt-economy D6): one of OUTPUT_STYLES
+# The same words as `harness.shell.output.STYLES` (a test keeps them equal); this table stays
+# pure data with no import of the flows.
+OUTPUT_STYLES: tuple[str, ...] = ("concise", "normal", "explain")
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 
@@ -87,7 +91,8 @@ TABLE: tuple[CommandSpec, ...] = (
     # written as a new file of the vault's Memoria-CC/ only once approved; nothing is sent.
     CommandSpec("remember", 1, None,
                 "/remember [--type TYPE] [--project SLUG|--global] TEXT",
-                "save TEXT as a new note of the memory; you approve it whole first",
+                "save TEXT as a new note of the memory once you approve it whole; only "
+                "/remember writes a note (a message that says remember goes to the agent)",
                 positional=(TEXT,),
                 options=(Option("--type", NOTE_TYPE, "feedback (the default), user, reference "
                                 "or project"),
@@ -102,25 +107,36 @@ TABLE: tuple[CommandSpec, ...] = (
     CommandSpec("file", 1, 1, "/file PATH",
                 "attach a text file to the next question (it is never stored)",
                 positional=(PATH,)),
+    # agent-by-default D2: plan mode, the loop of reads with no write tool; typed in full.
     CommandSpec("plan", 1, None, "/plan [--box] QUESTION",
-                "ask for a plan of reads from the MCP list; you approve it, then it runs",
+                "plan mode: the model reads (what it reads goes to the provider, as for a "
+                "message) and replies with what it would do; nothing is written",
                 positional=(TEXT,), options=(BOX,), full_name_only=True),
-    # code-mode A3: a loop that sends the results of each plan back to the provider; only
-    # when HARNESS_LOOP_PROVIDERS names it, and typed in full like /plan.
+    # agent-by-default D8: a plain message is the agent; /agent is its alias (with --box, and
+    # refused, nothing sent, where the agent cannot run). Typed in full like /plan.
     CommandSpec("agent", 1, None, "/agent [--box] QUESTION",
-                "like /plan, but each plan's results go back to the provider, turn by turn",
+                "the same as typing the question (an alias); --box asks every plan",
                 positional=(TEXT,), options=(BOX,), full_name_only=True),
     # workspace-tools B2: the work folder of this session; by default the folder chat was
-    # started in, when check_root accepts it (B2-10; no variable). Its reads appear in the
-    # catalogue of /plan and /agent only while one is set.
+    # started in, when check_root accepts it (B2-10; no variable). Its tools appear in the
+    # catalogue of the agent and /plan only while one is set.
     CommandSpec("workspace", 0, 2, "/workspace [PATH|off|send on|off]",
-                "the work folder /plan and /agent may read; send on|off: what /agent reads goes",
+                "the work folder the agent may read and change; send on|off: what it reads goes",
                 positional=(WORKSPACE,)),
-    # workspace-undo: the last write /plan applied in this session, back to its copy, after
-    # its own box with the exact diff; one level, no redo. Typed in full only (D7).
+    # workspace-undo: the last edit the agent applied in this session, back to its copy,
+    # after its own box with the exact diff; one level, no redo; a file it created is named,
+    # never deleted (agent-by-default R3). Typed in full only (D7).
     CommandSpec("undo", 0, 0, "/undo",
-                "put back the last file /plan wrote in this session; you approve its diff",
+                "put back the last file the agent edited in this session (files it created "
+                "are named, never deleted); you approve its diff",
                 full_name_only=True),
+    # loop-prompt-economy D3: a text shown folded (what a loop turn sent, a plan's reply),
+    # shown again whole; nothing is sent.
+    CommandSpec("detail", 0, 1, "/detail [N]",
+                "show whole the folded text N (the newest without N); nothing is sent"),
+    # loop-prompt-economy D6: how much of its own work the conversation shows; display only.
+    CommandSpec("output", 0, 1, f"/output [{'|'.join(OUTPUT_STYLES)}]",
+                "what this session shows of its work (nothing is sent)", positional=(OUTPUT,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
     CommandSpec("exit", 0, 0, "/exit", "leave (end of input leaves too)"),
@@ -129,8 +145,10 @@ TABLE: tuple[CommandSpec, ...] = (
 BY_NAME: dict[str, CommandSpec] = {spec.name: spec for spec in TABLE}
 
 _USAGE_COLUMN = 22
-HELP_HEAD = ("Commands (a line that starts with / is never sent to the provider; start it "
-             "with // to ask\na question that begins with /):")
+HELP_HEAD = ("Type what you want and press Enter: the model may read the work folder and propose "
+             "changes,\neach one shown as its exact diff in its own box and written only if "
+             "you approve it.\nCommands (a line that starts with / is never sent to the "
+             "provider; start it with // to ask\na question that begins with /):")
 HELP_TAIL = """\
 Short forms: the start of a command's name is enough when only one command starts so (/sk is
 /skill); the full command is shown (running: ...) before it runs. /plan, /agent and /undo

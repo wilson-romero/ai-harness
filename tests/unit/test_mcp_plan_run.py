@@ -42,8 +42,10 @@ def _converse(conn, data_dir, mcp, monkeypatch, change):
     monkeypatch.setattr(flow, "execute_plan", instead)
     terminal = ScriptedTerminal([PLAN_LINE], [CODE])
     provider = scripted_mock(plan_reply(ALPHA, BETA))
+    # agent-by-default D2: the agent off, so that `/plan` is the one question of slice 2.
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
-                                           mcp_config=mcp.load)
+                                           mcp_config=mcp.load,
+                                           environ={"HARNESS_LOOP_PROVIDERS": "none"})
     asyncio.run(conversation.run())
     assert provider.calls == 1
     return terminal, reports

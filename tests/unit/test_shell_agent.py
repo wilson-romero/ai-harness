@@ -39,6 +39,9 @@ AGENT_LINE = f"/agent {QUESTION}"
 AUTO = {**DEFAULT_TOOLS, "get_project_metadata": {**DEFAULT_TOOLS["get_project_metadata"],
                                                    "auto_read": True}}
 ON = {"HARNESS_LOOP_PROVIDERS": "mock"}
+# agent-by-default D1: the agent off for every provider; `/plan` is then the one question of
+# code-mode slice 2, whose results are only shown.
+OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
 ECHO = {"id": "e", "server": "synthetic", "tool": "echo_argv", "args": {}}
 ERROR = {"id": "x", "server": "synthetic", "tool": "get_project_metadata",
          "args": {"project": "demo-error"}}
@@ -96,7 +99,8 @@ def mcp(tmp_path, hang_guard) -> McpList:  # noqa: F811
     return McpList(tmp_path / "mcp", tools=AUTO)
 
 
-def _run(conn, data_dir, mcp, provider, lines, approvals=(), environ=ON, **options):
+def _run(conn, data_dir, mcp, provider, lines, approvals=(), environ=ON, session_id=None,
+         **options):
     terminal = ScriptedTerminal(list(lines), list(approvals))
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
                                            environ=dict(environ), mcp_config=mcp.load,
@@ -104,7 +108,7 @@ def _run(conn, data_dir, mcp, provider, lines, approvals=(), environ=ON, **optio
     hook = getattr(provider, "hook", (0, None))
     if hook[0] and hook[1] == "interrupt":
         provider.hook = (hook[0], conversation.interrupt)
-    asyncio.run(conversation.run())
+    asyncio.run(conversation.run(session_id=session_id))
     return terminal
 
 
@@ -121,13 +125,28 @@ def _plan_count(conn) -> int:
     return conn.execute("SELECT COUNT(*) FROM plan_runs").fetchone()[0]
 
 
-def _sent_shown(terminal: ScriptedTerminal) -> list[str]:
-    """Each turn's text as the screen showed it, under its harness line, before it went."""
+# loop-prompt-economy D3: each turn's text is folded in the plain mode; `/detail N` shows it
+# whole. A script ends with these to see every folded text of its loop.
+DETAILS = [f"/detail {n}" for n in range(1, 13)]
+
+
+TURN = r"(turn \d+ of \d+|closing turn \(.*\))"
+# Shown whole before it went: in `explain`, or a turn the send box covers (finding 3 of the
+# review of #62: a style never reduces what a consent covers).
+WHOLE_BEFORE = re.compile(rf"loop \S+: {TURN}: sending \d+ characters to mock.*; exactly this "
+                          r"text, nothing else:$")
+# One line before it went (`sending to mock: …`), then whole with `/detail N`.
+WHOLE_AFTER = re.compile(rf"detail \d+: sending to mock: {TURN}, \d+ characters, \d+ "
+                         r"result\(s\).*, whole:$")
+
+
+def _sent_shown(terminal: ScriptedTerminal, *, before_only: bool = False) -> list[str]:
+    """Each turn's text as the screen showed it whole, under its harness line, in order:
+    before it went, or (unless `before_only`) later with `/detail N`."""
     shown: list[str] = []
     lines = terminal.shown
     for i, line in enumerate(lines):
-        if re.match(r"loop \S+: (turn \d+ of \d+|closing turn \(.*\)): sending \d+ characters "
-                    r"to mock; exactly this text, nothing else:$", line):
+        if WHOLE_BEFORE.match(line) or (not before_only and WHOLE_AFTER.match(line)):
             body = []
             for row in lines[i + 1:]:
                 if not row.startswith(FOREIGN_PREFIX.rstrip()):
@@ -199,7 +218,7 @@ def test_three_turns_two_reads_by_rule_and_an_answer(conn, data_dir, mcp):
 
 def test_what_is_sent_is_exactly_what_was_shown(conn, data_dir, mcp):
     provider = LoopMock(THREE)
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, *DETAILS])
     assert _sent_shown(terminal) == provider.prompts[1:]
     key = args_key(data_dir)
     for (number, sent, digest) in rows(conn, "SELECT turn, sent_bytes, sent_hmac FROM loop_turns "
@@ -512,7 +531,7 @@ def test_a_credential_at_the_cut_is_masked_alike_on_screen_and_in_what_is_sent(
         conn, data_dir, tmp_path, hang_guard):  # noqa: F811
     mcp = McpList(tmp_path / "cut", "cut-credential", tools=AUTO)
     provider = LoopMock({turn(1): plan_reply(ALPHA), turn(2): FINAL})
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, *DETAILS])
     assert provider.calls == 2
     assert CUT_TOKEN not in provider.prompts[1] and "[REDACTED:github]" in provider.prompts[1]
     assert _sent_shown(terminal) == provider.prompts[1:]  # the screen shows these bytes
@@ -543,14 +562,23 @@ def test_a_plan_inside_a_result_is_never_the_model_s(conn, data_dir, tmp_path, h
 # -- consent -------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("environ", [{}, {"HARNESS_LOOP_PROVIDERS": "copilot"},
-                                     {"HARNESS_LOOP_PROVIDERS": ""}])
+@pytest.mark.parametrize("environ", [{"HARNESS_LOOP_PROVIDERS": "copilot"}, OFF,
+                                     {"HARNESS_LOOP_PROVIDERS": " "}])
 def test_without_consent_nothing_leaves_the_machine(conn, data_dir, mcp, environ):
     provider = LoopMock(THREE)
     terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ=environ)
     assert provider.calls == 0 and mcp.starts() == 0 and _loops(conn) == []
     assert conn.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 0
     assert "HARNESS_LOOP_PROVIDERS does not name mock; nothing was sent" in terminal.text
+
+
+def test_unset_the_agent_runs_for_every_provider(conn, data_dir, mcp):
+    """agent-by-default D1 (owner decision of 2026-11-29): no variable is needed; before it,
+    an unset `HARNESS_LOOP_PROVIDERS` refused `/agent`. Set but blank is `none` (review of
+    #60, BAJA-3)."""
+    provider = LoopMock(THREE)
+    _run(conn, data_dir, mcp, provider, [AGENT_LINE], environ={})
+    assert provider.calls == 3 and _loops(conn) == [("completed", "answer", 3, 5, 0)]
 
 
 @pytest.mark.parametrize("short", ["/a", "/ag", "/agen"])
@@ -561,12 +589,26 @@ def test_agent_is_typed_in_full(conn, data_dir, mcp, short):
     assert "running: /agent" not in terminal.text
 
 
-def test_with_the_loop_allowed_plan_still_sends_nothing_back(conn, data_dir, mcp):
+def test_with_the_agent_off_plan_still_sends_nothing_back(conn, data_dir, mcp):
     provider = LoopMock(THREE)
-    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION} vuelta 1 de"])
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION} vuelta 1 de"],
+                    environ=OFF)
     assert provider.calls == 1 and _loops(conn) == []
     assert "the results are only on this screen, nothing was sent to the provider" \
         in terminal.text
+
+
+def test_with_the_agent_on_plan_is_plan_mode_a_loop_of_reads(conn, data_dir, mcp):
+    """agent-by-default D2: `/plan` investigates (its reads go back) and answers with what
+    it would do; its first turn says it is plan mode."""
+    provider = LoopMock(THREE)
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"])
+    assert provider.calls == 3 and _loops(conn) == [("completed", "answer", 3, 5, 0)]
+    assert "vuelta 1 de 5, modo plan" in provider.prompts[0]
+    assert "workspace.write(" not in provider.prompts[0]
+    assert "plan mode, nothing is written" in terminal.text
+    history = rows(conn, "SELECT content FROM messages WHERE role = 'user' ORDER BY rowid")
+    assert history[0] == (f"/plan {QUESTION}",)
 
 
 def _send_box(terminal: ScriptedTerminal) -> tuple[str, str]:
@@ -616,7 +658,8 @@ def test_a_workspace_turn_then_an_mcp_turn_asks_the_box_before_the_mcp_results(
     assert terminal.text.count("Send approval requested") == 1 and len(terminal.questions) == 1
     shown = terminal.shown
     box = shown.index("Send approval requested")
-    sends = [i for i, line in enumerate(shown) if ": sending " in line]
+    sends = [i for i, line in enumerate(shown) if re.search(r"(: |^)sending (\d+ characters )?"
+                                                            r"to mock", line)]
     assert len(sends) == 2 and sends[0] < box < sends[1]  # the workspace turn went unasked
     assert len(provider.prompts) == 3
 
@@ -640,7 +683,8 @@ def test_a_provider_outside_the_machine_asks_once_with_the_exact_text(conn, data
     assert box < first_send
     loop_id, shown_hash = _send_box(terminal)
     assert shown_hash == _send_hash(conn, loop_id, provider.prompts[1])  # bound to what went
-    assert _sent_shown(terminal) == provider.prompts[1:]
+    # In the default style too, each turn the consent covers is shown whole before it goes.
+    assert _sent_shown(terminal, before_only=True) == provider.prompts[1:]
     assert _loops(conn) == [("completed", "answer", 3, 5, 0)]
     assert rows(conn, "SELECT outcome FROM audit_events WHERE event_type = "
                       "'loop.send_approval'") == [("granted",)]
@@ -784,7 +828,7 @@ async def test_the_side_panel_counts_the_turns(tmp_path, mcp):
         await tui.until(pilot, lambda: "turn 3 of 5" in tui.side())
         await tui.until(pilot, lambda: "completed (answer), 3 send(s)" in tui.side())
         harness = "\n".join(tui.blocks("harness"))
-        assert harness.count("exactly this text, nothing else:") == 2
+        assert harness.count("sending to mock: turn") == 2  # one line each (concise)
         await tui.ready(pilot)
         await tui.send(pilot, "/exit")
     assert provider.calls == 3
@@ -859,7 +903,7 @@ def test_control_bounded_reads_by_rule_run_without_the_box_in_a_loop(conn, data_
 def test_plan_keeps_the_a2_rule_in_a_clean_session(conn, data_dir, tmp_path, hang_guard):  # noqa: F811
     mcp = McpList(tmp_path / "free", tools=FREE)
     provider = LoopMock({QUESTION: plan_reply(ECHO_ENV)})
-    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"])
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"], environ=OFF)
     assert terminal.questions == [] and rows(conn, "SELECT means FROM plan_runs") == [("rule",)]
 
 
@@ -871,27 +915,33 @@ def test_after_results_were_sent_the_session_says_so_and_plan_needs_bounded_args
     mcp = McpList(tmp_path / "free", tools=FREE)
     provider = LoopMock({turn(1): plan_reply(ALPHA), turn(2): FINAL,
                          QUESTION: plan_reply(ECHO_ENV)})
-    terminal = _run(conn, data_dir, mcp, provider,
-                    [AGENT_LINE, "/status", f"/plan {QUESTION}", "/new", f"/plan {QUESTION}"],
-                    approvals=[CODE])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, AGENT_LINE, "/status"])
     text = terminal.text
     notice = "this conversation now holds what the reads returned"
-    assert text.count(f"note: {notice}") == 1  # once, after the loop
+    assert text.count(f"note: {notice}") == 1  # once, after the first loop that sent them
     assert f"results: {notice}" in text  # and in /status
-    # /plan in that session: the box, saying why; after /new: by rule again.
+    # A later run with the agent off: `/plan` in that session asks the box, saying why; after
+    # /new, by rule again.
+    (session,) = rows(conn, "SELECT session_id FROM sessions")[0]
+    terminal = _run(conn, data_dir, mcp, provider,
+                    [f"/plan {QUESTION}", "/new", f"/plan {QUESTION}"], approvals=[CODE],
+                    environ=OFF, session_id=session)
     assert len(terminal.questions) == 1
     assert "in this session, whose conversation already holds tool results (/new starts a " \
-        "clean one), a read runs by rule only when every argument is bounded" in text
+        "clean one), a read runs by rule only when every argument is bounded" in terminal.text
     assert rows(conn, "SELECT means FROM plan_runs ORDER BY rowid") == [
-        ("rule",), ("code",), ("rule",)]
+        ("rule",), ("rule",), ("code",), ("rule",)]
 
 
 def test_a_loop_that_sent_no_results_leaves_the_session_clean(conn, data_dir, tmp_path,
                                                               hang_guard):  # noqa: F811
     mcp = McpList(tmp_path / "free", tools=FREE)
     provider = LoopMock({turn(1): FINAL, QUESTION: plan_reply(ECHO_ENV)})
-    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, "/status", f"/plan {QUESTION}"])
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE, "/status"])
     assert "this conversation now holds" not in terminal.text
+    (session,) = rows(conn, "SELECT session_id FROM sessions")[0]
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"], environ=OFF,
+                    session_id=session)
     assert terminal.questions == [] and rows(conn, "SELECT means FROM plan_runs") == [("rule",)]
 
 
@@ -917,7 +967,7 @@ def test_a_block_with_another_nonce_is_still_refused_in_a_loop(conn, data_dir, m
 
 def test_control_plan_still_refuses_a_block_without_a_nonce(conn, data_dir, mcp):
     provider = LoopMock({QUESTION: EXAMPLE})
-    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"])
+    terminal = _run(conn, data_dir, mcp, provider, [f"/plan {QUESTION}"], environ=OFF)
     assert "nonce_missing" in terminal.text and mcp.starts() == 0
 
 
@@ -945,7 +995,7 @@ def test_a_database_at_the_a2_010_gets_the_loop_tables_from_013(tmp_path):
     session = "0190a000-0000-7000-8000-000000000001"
     with pytest.raises(sqlite3.OperationalError):  # what the review found: no loop_runs
         conn.execute("SELECT 1 FROM loop_runs").fetchone()
-    assert migrate(conn) == [11, 12, 13, 14, 15, 16, 19]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo), 016 (workspace-search)
+    assert migrate(conn) == [11, 12, 13, 14, 15, 16, 17, 19]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo), 016 (workspace-search), 017 (output style), 019 (memory-remember)
     from harness.mcp.loop_flow import last_loop
     assert last_loop(conn, UUID(session)) == "-"
     conn.close()
@@ -961,7 +1011,7 @@ def test_a_database_whose_010_held_the_loops_ends_with_the_same_schema(tmp_path)
     data_dir.mkdir()
     conn, migrate = _database_at(tmp_path, data_dir, earlier)
     assert "loop_runs" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
-    assert migrate(conn) == [11, 12, 13, 14, 15, 16, 19]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo), 016 (workspace-search)
+    assert migrate(conn) == [11, 12, 13, 14, 15, 16, 17, 19]  # and 011, 014 (workspace-tools), 012 (workspace-write), 015 (workspace-undo), 016 (workspace-search), 017 (output style), 019 (memory-remember)
     fresh_dir = tmp_path / "f"
     fresh_dir.mkdir()
     from harness.storage.database import connect

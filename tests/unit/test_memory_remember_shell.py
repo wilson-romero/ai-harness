@@ -222,6 +222,7 @@ def test_an_attached_file_that_says_remember_writes_nothing(conn, data_dir, vaul
 
 def test_remember_is_in_the_help_and_the_completion():
     assert "/remember [--type TYPE] [--project SLUG|--global] TEXT" in help_text()
+    assert "only /remember writes a note" in BY_NAME["remember"].summary
     found = suggest("/rem", CompletionData())
     assert found.items[0].insert.strip() == "/remember"
     assert found.items[0].help == BY_NAME["remember"].summary
@@ -230,7 +231,93 @@ def test_remember_is_in_the_help_and_the_completion():
                                                              "project"]
 
 
+# -- with loop-prompt-economy (#62) and agent-by-default (#60) -------------------------------------
+
+STYLES = ("concise", "normal", "explain")
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_in_every_output_style_the_box_shows_the_whole_note_and_its_context_line(
+        conn, data_dir, vault, style):
+    before = fingerprint(vault)
+    lines = [f"línea {n:02d} de una nota sintética" for n in range(25)]
+    text, _ = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/output {style}", "/remember " + TEXT + " " + " ".join(lines)],
+        [CODE])
+    (new,) = added(before, vault)
+    written = (vault / new).read_text(encoding="utf-8")
+    shown = text.splitlines()
+    for line in written.splitlines():  # every line of the note, as the box's content
+        assert f"| +{line}" in shown, line
+    assert any(line.startswith("  recall:   enters the context of demo-alpha (")
+               for line in shown)
+    assert ("  folder:   " in text) == (style == "explain")  # only the details move
+    assert "hash:     " in text and "/detail" not in text.split("> /remember")[1]
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_in_every_output_style_a_refusal_is_one_whole_line(conn, data_dir, vault, style):
+    secret = SECRET_SAMPLES["github"]
+    text, _ = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/output {style}", f"/remember mi token es {secret}",
+        "/remember " + "&" * 1400], [CODE, CODE])
+    said = text.splitlines()
+    assert any(line.startswith("refused: remember: credential_in_note: ") and
+               line.endswith("write it again without the secret; nothing was written")
+               for line in said)
+    assert any(line.startswith("refused: remember: too_large_for_recall: the note's body is ")
+               and line.endswith("nothing was written") for line in said)
+    assert "/detail" not in text.split("> /remember", 1)[1]  # never folded
+    assert "approval requested" not in text
+
+
+def test_a_plain_message_that_says_remember_goes_to_the_agent_and_writes_nothing(
+        conn, data_dir, vault):
+    """agent-by-default (#60): a plain message is the agent loop. "remember that …" is a
+    message like any other: it is sent, and no note is written or proposed by itself."""
+    before = fingerprint(vault)
+    provider = CountingProvider(answer=f"De acuerdo.\n/remember {TEXT}")
+    text, _ = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"remember that {TEXT}", "recuerda que prefiero respuestas breves"],
+        [CODE, CODE], provider=provider)
+    assert provider.calls == 2
+    assert "approval requested" not in text and fingerprint(vault) == before
+    assert query(data_dir, "SELECT count(*) FROM memory_notes") == [(0,)]
+
+
 # -- the full screen ---------------------------------------------------------------------------------
+
+BIG = "Nota larga sintética\n" + "\n".join(f"línea {n:02d} " + "á" * 38 for n in range(30))
+
+
+async def test_at_80_by_24_a_3000_byte_note_is_approved_only_after_its_end_was_shown(
+        tmp_path, vault):
+    from harness.memory.context import NOTE_MAX_BYTES
+    from tests.unit.test_shell_tui_buttons import _button
+
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    before = fingerprint(vault)
+    tui = Tui(data_dir, CountingProvider(), arm_s=0.2, vault=vault, environ=ENV,
+              mcp_config=lambda: NO_LIST)
+    async with tui.app.run_test(size=(80, 24)) as pilot:
+        await tui.ready(pilot)
+        await tui.send(pilot, f"/remember --project demo-alpha {BIG}")
+        await tui.approval_box(pilot)
+        await _enabled(tui, pilot, "reject")
+        await pilot.pause(0.3)
+        assert _button(tui, "approve").disabled  # the end of the note is not shown yet
+        screen = tui.screen()
+        assert "file:" in screen and "Approve" in screen
+        await pilot.press("end")
+        await _enabled(tui, pilot, "approve")
+        await pilot.click("#approve")
+        await tui.until(pilot, lambda: len(added(before, vault)) == 1)
+        await tui.ready(pilot)
+        await tui.send(pilot, "/exit")
+    (new,) = added(before, vault)
+    body = (vault / new).read_text(encoding="utf-8").split("---\n", 2)[2]
+    assert NOTE_MAX_BYTES - 600 < len(body.encode("utf-8")) <= NOTE_MAX_BYTES
 
 
 async def test_the_full_screen_remembers_with_its_buttons(tmp_path, vault):

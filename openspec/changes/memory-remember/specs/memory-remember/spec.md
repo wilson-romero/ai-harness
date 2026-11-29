@@ -16,6 +16,14 @@ Dejar que la persona enseñe algo al harness desde la conversación: `/remember 
 - **WHEN** la caja se rechaza, caduca, se interrumpe con Ctrl+C o se muestra sin terminal interactivo
 - **THEN** la huella del vault no cambia y queda una fila `not_approved` con la decisión
 
+#### Scenario: En cada estilo de salida la caja muestra la nota entera
+- **WHEN** la persona elige `/output concise`, `normal` o `explain` y escribe `/remember TEXTO`
+- **THEN** la caja muestra cada línea de la nota y la línea `enters the context of …`; solo los campos técnicos de debajo cambian de forma, y un rechazo es siempre una línea entera, nunca plegada
+
+#### Scenario: En una ventana de 80×24 Approve espera al final de la nota
+- **WHEN** la nota tiene cerca de 3000 bytes y la ventana es de 80×24
+- **THEN** Approve sigue desactivado hasta que el final de la nota ha estado en pantalla
+
 #### Scenario: En pantalla completa se aprueba con sus botones
 - **WHEN** la persona escribe `/remember TEXTO` en la pantalla completa y pulsa Approve
 - **THEN** la nota se escribe y su fila dice que se aprobó con un botón
@@ -147,6 +155,10 @@ Un `Memoria-CC/` que es un enlace, una unión, no es una carpeta o se llama igua
 #### Scenario: Unas líneas pegadas no aprueban la caja
 - **WHEN** en el modo plano se pegan varias líneas, la segunda `/remember TEXTO` y las siguientes `y`, `s` o `approve`
 - **THEN** la caja se abre, ninguna de esas líneas es el código que muestra la pantalla y no se escribe nada
+
+#### Scenario: Un mensaje que dice «remember» va al agente y no escribe nada
+- **WHEN** la persona escribe el mensaje `remember that prefiero respuestas breves`, sin `/`
+- **THEN** el mensaje va al proveedor como cualquier otro, no se abre ninguna caja de nota, el vault no cambia y `/help` dice que solo `/remember` escribe una nota
 
 #### Scenario: Un plan no puede nombrar remember
 - **WHEN** un plan propone el paso `memory.remember` o `workspace.remember`

@@ -38,7 +38,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15, 16))
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15, 16, 17))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
@@ -48,7 +48,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     kept = call("home")
     with pytest.raises(sqlite3.IntegrityError):
         call("home_unknown")
-    assert migrate(conn) == [14, 15, 16]  # 015 (workspace-undo) and 016 (workspace-search) after
+    assert migrate(conn) == [14, 15, 16, 17]  # 015 (workspace-undo), 016 (workspace-search), 017 after
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home")]
     for code in ("home_unknown", "system_folder", "too_large_to_check"):
@@ -150,8 +150,8 @@ def _schema(conn) -> list[tuple]:
 
 
 @pytest.mark.parametrize(("absent", "later"), [
-    ((11, 13, 14, 15, 16, 19), [11, 13, 14, 15, 16, 19]),
-    ((11, 14, 15, 16, 19), [11, 14, 15, 16, 19]),  # 019: memory-remember
+    ((11, 13, 14, 15, 16, 17, 19), [11, 13, 14, 15, 16, 17, 19]),
+    ((11, 14, 15, 16, 17, 19), [11, 14, 15, 16, 17, 19]),  # 017 output style, 019 memory-remember
 ])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
@@ -201,7 +201,7 @@ def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path
     assert any(row[1] == "workspace_undos" for row in after)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
-                                       "ORDER BY version")][-3:] == [15, 16, 19]
+                                       "ORDER BY version")][-4:] == [15, 16, 17, 19]
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)

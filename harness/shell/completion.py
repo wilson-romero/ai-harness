@@ -23,6 +23,8 @@ from harness.shell.commands import (
     INPUT_PATH,
     MODE,
     MODES,
+    OUTPUT,
+    OUTPUT_STYLES,
     NOTE_TYPE,
     NOTE_TYPES,
     PATH,
@@ -288,7 +290,7 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
         # workspace-tools B2: `/workspace PATH|off|send on|off`. The first word is a folder
         # (listed as any path) or one of the words; after `send`, on or off.
         if args and args[0] == "send" and len(args) == 1:
-            items = [Item(word, "send what /agent reads (this run)", WORKSPACE_ITEM)
+            items = [Item(word, "send what the agent reads (this run)", WORKSPACE_ITEM)
                      for word in SEND_WORDS]
             return Suggestions(start, word, tuple(rank(word, items)))
         if args:
@@ -304,6 +306,11 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
         if args:
             return NONE  # /mode takes one value at most
         items = [Item(mode, "response mode", MODE_ITEM) for mode in MODES]
+        return Suggestions(start, word, tuple(rank(word, items)))
+    if takes == OUTPUT:
+        if args:
+            return NONE  # /output takes one value at most
+        items = [Item(style, "output style", MODE_ITEM) for style in OUTPUT_STYLES]
         return Suggestions(start, word, tuple(rank(word, items)))
     return NONE
 

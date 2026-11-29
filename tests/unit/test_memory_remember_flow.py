@@ -33,7 +33,8 @@ DAY = date(2026, 11, 29)
 
 
 def asker(terminal, *, ttl_s: int = 900, clock=None, interrupted=lambda: False) -> Asker:
-    return Asker(terminal=terminal, show=lambda header, rows: "\n".join([*header, *rows]),
+    return Asker(terminal=terminal, show=lambda header, rows, details: "\n".join(
+                     [*header, *rows, *details]),
                  say=lambda line: None, ttl_s=ttl_s, interrupted=interrupted,
                  **({"clock": clock} if clock is not None else {}))
 
