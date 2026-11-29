@@ -153,7 +153,8 @@ No bloquea ningún hito.
   - estado por pasos para reanudar un lazo tras un corte;
   - códigos de error cerrados por proveedor;
   - el servidor MCP propio (`harness-mcp-server`);
-  - la medición formal de la Puerta MVP sin EA con tres requerimientos (`mvp-without-ea` 4.1–4.4).
+  - la medición formal de la Puerta MVP sin EA con tres requerimientos (`mvp-without-ea` 4.1–4.4);
+  - **resumir el contexto**: cuando una conversación de Copilot se alarga, abrir otra con un resumen de lo hecho, porque el harness no sabe cuántos tokens lleva. Sin empezar; la comparación con OpenCode, Codex y Claude Code y el resto de huecos, por prioridad, están en el estudio [`2026-11-29-como-funciona-un-arnes.md`](../estudios/2026-11-29-como-funciona-un-arnes.md), sección 4.
 - **Forma de trabajar.** Merges por tandas, cada uno con una revisión independiente y la aprobación del dueño. La puerta de tests tiene dos niveles (ver «Cómo se verifica»).
 
 ## Riesgos que el plan no quita
