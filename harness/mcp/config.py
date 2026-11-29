@@ -13,16 +13,24 @@ import os
 import re
 import stat
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from harness.core.errors import HarnessError
 from harness.core.git_guard import VersionableFile, ensure_not_versionable
 from harness.core.strict_json import loads_strict
 from harness.text.safe_text import safe_foreign_line
+
+if TYPE_CHECKING:
+    import sqlite3
+
+    from harness.mcp.audit import PlanLink
+    from harness.mcp.client import StopSignal
+    from harness.mcp.gateway import CallReport
+    from harness.mcp.policy import ParsedArguments
 
 CONFIG_ENV = "HARNESS_MCP_CONFIG"
 FORMAT = "ai-harness/mcp/1"
@@ -38,6 +46,13 @@ MIN_RESULT_BYTES = 1024
 MAX_RESULT_BYTES = 1024 * 1024
 MAX_STRING_LENGTH = 4096
 MAX_PATTERN_LENGTH = 256
+DESCRIPTION_MAX = 120
+# Names of the servers the harness itself is (workspace-tools D6, D7): a local list that
+# declares one is refused when it is read (`reserved_server_name`), so the name in a plan
+# always means the harness's own table, never a program of the list.
+RESERVED_SERVER_NAMES = frozenset({"workspace"})
+RESERVED_SERVER_NAME = "reserved_server_name"
+RESERVED_LINES = "reserved_argument_type"
 
 
 class ConfigError(HarnessError):
@@ -85,8 +100,20 @@ class EnumArgument(_Strict):
     required: bool = False
 
 
+class LinesArgument(_Strict):
+    """A list of strings, one per line of text (workspace-write D2, D6). Only the harness's own
+    table declares it: a local list that does is refused when it is read (`lines` carries a
+    file's new text, which no MCP server of the list may receive through a plan)."""
+
+    type: Literal["lines"]
+    max_items: int = Field(ge=1, le=10_000)
+    max_length: int = Field(ge=1, le=MAX_STRING_LENGTH)
+    min_items: int = Field(default=0, ge=0)
+    required: bool = False
+
+
 Argument = Annotated[
-    StringArgument | IntegerArgument | BooleanArgument | EnumArgument,
+    StringArgument | IntegerArgument | BooleanArgument | EnumArgument | LinesArgument,
     Field(discriminator="type"),
 ]
 
@@ -99,6 +126,50 @@ class ToolEntry(_Strict):
     arguments: dict[Annotated[str, Field(pattern=f"^{ARGUMENT_NAME_PATTERN}$")], Argument] = Field(
         default_factory=dict, max_length=64
     )
+    # What the tool reads, in the person's words, for the catalogue of `/plan` (code-mode D8,
+    # study decision 5 (a)). Never the server's description, which is untrusted.
+    description: str | None = Field(default=None, min_length=1, max_length=DESCRIPTION_MAX)
+    # A read the person allows by rule (code-mode A2): a plan whose steps are all `auto_read`
+    # runs without the approval box, audited as approved by `rule`. Valid only for a read.
+    auto_read: bool = False
+
+    @model_validator(mode="after")
+    def _auto_read_is_a_read(self) -> "ToolEntry":
+        if self.auto_read and self.operation != "read":
+            raise ValueError("auto_read is valid only for a tool whose operation is read")
+        return self
+
+    @field_validator("description")
+    @classmethod
+    def _one_line(cls, value: str | None) -> str | None:
+        if value is not None and (safe_foreign_line(value).text != value or value != value.strip()):
+            raise ValueError("must be one line of plain text, with no control, format or "
+                             "invisible character, no credential and no surrounding blanks")
+        return value
+
+
+# A string argument counts as bounded (owner decision of 2026-11-28, code-mode A3-12) when it
+# declares a pattern and at most this many characters. The policy matches the pattern against
+# the whole value (`re.fullmatch`), so it is anchored whatever it is written as; the length
+# limit caps what one value the model chooses can carry. What the pattern lets through is the
+# person's choice: the harness does not judge a pattern (`.*` is as free as none).
+BOUNDED_STRING_MAX_LENGTH = 64
+
+
+def free_argument(entry: ToolEntry) -> str | None:
+    """The first declared argument (in name order) that can carry free text, or None when
+    every one is bounded: an `enum`, an `integer`, a `boolean`, or a `string` with a `pattern`
+    and `max_length` at most BOUNDED_STRING_MAX_LENGTH. An argument the list does not declare
+    is never sent (the gateway refuses it, `argument_not_allowed`), whatever the server's
+    schema accepts."""
+    for name in sorted(entry.arguments):
+        spec = entry.arguments[name]
+        if isinstance(spec, LinesArgument):
+            return name  # lines of text are free text, whatever their bounds
+        if isinstance(spec, StringArgument) and (
+                spec.pattern is None or spec.max_length > BOUNDED_STRING_MAX_LENGTH):
+            return name
+    return None
 
 
 class ServerEntry(_Strict):
@@ -138,14 +209,67 @@ class McpConfig(_Strict):
         max_length=64
     )
 
+    @field_validator("servers")
+    @classmethod
+    def _no_reserved_name(cls, value: dict[str, ServerEntry]) -> dict[str, ServerEntry]:
+        for name in sorted(value):
+            if name in RESERVED_SERVER_NAMES:
+                raise ValueError(f"{RESERVED_SERVER_NAME}: the server name {name} is the "
+                                 "harness's own work folder and cannot be declared here")
+            for tool in sorted(value[name].tools):
+                if any(isinstance(spec, LinesArgument)
+                       for spec in value[name].tools[tool].arguments.values()):
+                    raise ValueError(f"{RESERVED_LINES}: tool {tool} of server {name} declares "
+                                     "an argument of type lines, which only the harness's own "
+                                     "work folder takes")
+        return value
+
+
+class InternalServer:
+    """A server the harness itself is (workspace-tools D6, D7): a literal table of tools in
+    code, decided by the same policy (`decide_before_start`), bound by the same entry hash and
+    audited in the same `tool_calls` table as an MCP server, but never started as a process.
+    It is not a `ServerEntry`: it has no command. A subclass gives `tools`, `bound` and `call`.
+    """
+
+    startup_timeout_s: int = 0
+    call_timeout_s: int = 10
+    tools: Mapping[str, ToolEntry] = {}
+    # workspace-write D6: True when a plan may name this server's `write` tools, which the
+    # policy still denies (the gateway never runs a write) and only the plan flow's own writer
+    # (`PlanSetting.run_writes`) applies, one approved box per file.
+    writes_by_diff: bool = False
+
+    def bound(self) -> dict[str, Any]:
+        """What the plan's entry hash binds of this server besides its tools (`policy.
+        entry_sha256`): never a path in clear, so that a hash cannot be guessed back."""
+        raise NotImplementedError
+
+    def model_dump(self, mode: str = "json", exclude: set[str] | None = None) -> dict[str, Any]:
+        return self.bound()  # the shape `entry_sha256` reads from a `ServerEntry`
+
+    def call(self, conn: sqlite3.Connection, key: bytes, tool: str, parsed: ParsedArguments,
+             plan: PlanLink | None, stop: StopSignal | None = None) -> CallReport:
+        """Run one call the policy allowed and audit it, bounded by `call_timeout_s` and cut
+        by `stop` (Ctrl+C, the plan's deadline: KeyboardInterrupt with `.outcome`, as
+        `run_session`); never raises for what the tool finds (a refusal is a failed call
+        with the harness's reason)."""
+        raise NotImplementedError
+
 
 @dataclass(frozen=True)
 class LoadedConfig:
     config: McpConfig | None  # None: no HARNESS_MCP_CONFIG, so no servers at all
+    # The harness's own servers in force now (the work folder, when the person set one for
+    # the session); never read from the local list (workspace-tools D6).
+    internal: Mapping[str, InternalServer] = field(default_factory=dict)
 
     @property
-    def servers(self) -> Mapping[str, ServerEntry]:
-        return self.config.servers if self.config is not None else {}
+    def servers(self) -> Mapping[str, ServerEntry | InternalServer]:
+        listed = self.config.servers if self.config is not None else {}
+        if not self.internal:
+            return listed
+        return {**listed, **self.internal}
 
 
 def load_config(env: Mapping[str, str]) -> LoadedConfig:

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
+    from harness.shell.completion import CompletionData
     from harness.shell.render import Row
 
 
@@ -83,6 +84,8 @@ class ShellState:
     # shell-tui D4: read in the conversation's own thread only (they query the database).
     panel: Callable[[], PanelState] | None = None  # the side panel of the session held now
     sessions: Callable[[], list[str]] | None = None  # what /sessions lists; sets /resume numbers
+    # command-completion D2: harness data for the list under the input, read between actions.
+    completion: Callable[[], CompletionData] | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +100,14 @@ class PanelState:
     notes: tuple[str, ...]  # memory notes included in the last question (shown names)
     sends: int  # requests of this session that went to the provider
     last_request: str  # status of the last request of this session, or "-"
+    mode: str = "auto"  # the session's response mode, and the last confirmed one if it differs
+    # code-mode A3: the turn of the `/agent` loop in course (`turn 2 of 5`), else how the
+    # session's last loop ended, else "-"
+    loop: str = "-"
+    # workspace-tools B2: the work folder of this session (its resolved path), else "-"
+    workspace: str = "-"
+    # workspace-tools B2-12: whether /agent sends what it reads of it, in plain words, else "-"
+    workspace_send: str = "-"
 
 
 @runtime_checkable

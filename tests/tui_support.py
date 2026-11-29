@@ -14,7 +14,7 @@ from pathlib import Path
 
 from textual.widgets import Static
 
-from harness.shell.tui import HarnessApp, TuiTerminal
+from harness.shell.tui import ApprovalScreen, HarnessApp, TuiTerminal
 from harness.storage.database import open_database
 from tests.shell_support import CountingProvider, make_conversation
 
@@ -38,6 +38,7 @@ class Tui:
                 conversation, service, _ = make_conversation(
                     conn, data_dir, self.terminal, self.provider, **options)
                 conversation._deps.columns = self.terminal.pane_columns
+                conversation._deps.layout = self.terminal.layout_columns  # as app.py wires it
                 self.conversation, self.service = conversation, service
                 self.terminal.attach(conversation)
                 return asyncio.run(conversation.run(session))
@@ -75,8 +76,25 @@ class Tui:
             else:  # the app is leaving: Pilot cannot pause it any more
                 await asyncio.sleep(0.02)
 
+    async def approval_box(self, pilot, timeout: float = 10.0) -> ApprovalScreen:
+        """The approval box, once it has been painted (`shown`): its widgets are mounted.
+
+        The screen is the box as soon as it is pushed, before its children are composed; a
+        query on it then raises NoMatches (seen on a loaded Windows machine, 2026-11-27)."""
+        def shown() -> bool:
+            screen = self.app.screen
+            return isinstance(screen, ApprovalScreen) and screen.shown
+
+        await self.until(pilot, shown, timeout)
+        return self.app.screen  # type: ignore[return-value]
+
     async def ready(self, pilot) -> None:
-        await self.until(pilot, self.terminal.waiting_for_line)
+        """The core waits for a line and the screen has handled what it posted before that.
+
+        The core posts the side panel, then waits, then posts `set_ready`: the screen's own
+        `ready` is set only once everything posted before it is handled. The core's flag
+        alone can be up while the panel is still queued (a loaded machine, 2026-11-28)."""
+        await self.until(pilot, lambda: self.terminal.waiting_for_line() and self.app.ready)
 
     async def send(self, pilot, line: str) -> None:
         """Type a line at the conversation input and press Enter, once the core waits."""

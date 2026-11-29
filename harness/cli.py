@@ -13,6 +13,7 @@ from pathlib import Path
 from harness.config import Settings
 from harness.core.answer_style import with_notice
 from harness.core.contracts import RequestStatus, Session
+from harness.core.response_mode import ResponseMode, describe_mode
 from harness.core.errors import (
     HarnessError,
     MemoryNotConfigured,
@@ -22,6 +23,7 @@ from harness.core.errors import (
 from harness.core.service import SessionService
 from harness.core.watchdog import Watchdog
 from harness.mcp.commands import add_mcp_parser, run_mcp_command
+from harness.mcp.plan_cli import add_plan_parser, run_plan_command
 from harness.memory.config import (
     MemorySettings,
     ensure_data_dir_outside_vault,
@@ -42,6 +44,7 @@ from harness.skills.commands import add_skill_parser, run_skill_command
 from harness.skills.engine import recover_runs
 from harness.storage.database import open_database
 from harness.text.safe_text import safe_foreign_text
+from harness.workspace.commands import add_workspace_parser, run_workspace_command
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -69,9 +72,15 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument(
         "--project", default=None, help="send the memory of this project with the question"
     )
+    ask.add_argument(
+        "--mode", default=None, choices=[mode.value for mode in ResponseMode],
+        help="set the session's response mode (kept for its next questions) and ask",
+    )
 
     history = commands.add_parser("history", help="show the history of a session")
     history.add_argument("session_id")
+    history.add_argument("--timings", action="store_true",
+                         help="also the time of each phase of every question (Copilot Web)")
 
     copilot = commands.add_parser("copilot", help="Copilot Web: manual login")
     copilot_commands = copilot.add_subparsers(dest="copilot_command", required=True)
@@ -98,7 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     maintain.add_argument("--dry-run", action="store_true", help="report only (required)")
     add_skill_parser(commands)
     add_mcp_parser(commands)
+    add_plan_parser(commands)  # code-mode slice 2
     add_chat_parser(commands)
+    add_workspace_parser(commands)  # workspace-tools slice B1
     return parser
 
 
@@ -136,8 +147,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _run(args: argparse.Namespace) -> int:
     if args.command == "mcp":
         return run_mcp_command(args)
+    if args.command == "plan":  # code-mode slice 2
+        return run_plan_command(args)
     if args.command == "chat":
         return run_chat(args)
+    if args.command == "workspace":  # workspace-tools slice B1
+        return run_workspace_command(args)
     settings = Settings.from_env(os.environ)
     if args.command == "copilot":
         return _copilot_login(settings)
@@ -165,6 +180,7 @@ def _run(args: argparse.Namespace) -> int:
             settings.provider,
             settings.request_timeout_s,
             answer_notice=settings.answer_notice,
+            deep_timeout_s=settings.deep_request_timeout_s,
         )
         service.recover()
         recover_runs(conn, settings.data_dir)
@@ -187,10 +203,11 @@ def _run(args: argparse.Namespace) -> int:
                 service.deny_project_question(args.session_id)
                 raise
             _context_summary(context)
-            return _ask(service, args.session_id, args.prompt, context)
+            return _ask(service, args.session_id, args.prompt, context, mode=args.mode)
         if args.command == "ask":
-            return _ask(service, args.session_id, args.prompt)
-        return _history(service, args.session_id)
+            return _ask(service, args.session_id, args.prompt, mode=args.mode)
+        return _history(service, args.session_id,
+                        timings=settings.data_dir if args.timings else None)
     finally:
         conn.close()
 
@@ -211,13 +228,16 @@ def _ask(
     session_id: str,
     prompt: str,
     context: ProjectContext | None = None,
+    *,
+    mode: str | None = None,
 ) -> int:
-    # Last-resort bound on the whole question: the deadline, then the browser's own cleanup
-    # time, then a margin. It fires even if the event loop is blocked (harness/core/watchdog.py).
-    limit_s = service.timeout_s + BROWSER_SHUTDOWN_S + WATCHDOG_MARGIN_S
+    # Last-resort bound on the whole question: the deadline (that of `deep`, the longest),
+    # then the browser's own cleanup time, then a margin. It fires even if the event loop is
+    # blocked (harness/core/watchdog.py).
+    limit_s = service.longest_timeout_s + BROWSER_SHUTDOWN_S + WATCHDOG_MARGIN_S
     with Watchdog(limit_s, "the question"):
         try:
-            response = asyncio.run(_ask_quietly(service, session_id, prompt, context))
+            response = asyncio.run(_ask_quietly(service, session_id, prompt, context, mode))
         finally:
             gc.collect()  # unreferenced browser futures report now, to the quiet handler
     for warning in response.warnings:
@@ -235,20 +255,26 @@ def _ask(
 
 
 async def _ask_quietly(
-    service: SessionService, session_id: str, prompt: str, context: ProjectContext | None
+    service: SessionService,
+    session_id: str,
+    prompt: str,
+    context: ProjectContext | None,
+    mode: str | None = None,
 ):
     """`service.ask` with the browser runner's handler: an error Playwright leaves behind after
     the browser went away is not printed after the result (harness/browser/runner.py)."""
     from harness.browser.runner import quiet_handler
 
     asyncio.get_running_loop().set_exception_handler(quiet_handler)
-    return await service.ask(session_id, prompt, context)
+    return await service.ask(session_id, prompt, context, mode=mode)
 
 
-def _history(service: SessionService, session_id: str) -> int:
+def _history(service: SessionService, session_id: str, *, timings: Path | None = None) -> int:
     session = service.require_session(session_id)
     if not service.provider_for(session).synthetic_content:
-        return _history_without_content(service, session)
+        return _history_without_content(service, session, timings=timings)
+    if timings is not None:
+        print(f"no timings are recorded for provider {session.provider}", file=sys.stderr)
     entries = service.history(session_id)
     if not entries:
         print("No messages.")
@@ -258,20 +284,34 @@ def _history(service: SessionService, session_id: str) -> int:
             content = "(content not stored)"
         else:
             content = safe_foreign_text(entry.content).text  # as `ask` prints it (F-03)
-        print(f"[{entry.request_status}] {entry.role}: {content}")
+        mode = describe_mode(entry.requested_mode, entry.confirmed_mode)
+        state = entry.request_status if mode is None else f"{entry.request_status}, {mode}"
+        print(f"[{state}] {entry.role}: {content}")
     return EXIT_OK
 
 
-def _history_without_content(service: SessionService, session: Session) -> int:
+def _history_without_content(service: SessionService, session: Session, *,
+                              timings: Path | None = None) -> int:
     """A provider with real content stores none (D11): the remote conversation and, per
-    request, its state and time."""
+    request, its state and time; with `timings` (the data directory), the time of each phase
+    of each question (change copilot-turn-speed, D1), durations only."""
     print(f"session {session.session_id} ({session.provider}, {session.status})")
     print(f"remote conversation: {session.remote_ref or '(none yet)'}")
     requests = service.requests(session)
+    modes = service.request_modes(session)
     if not requests:
         print("No requests.")
+    phases = {}
+    if timings is not None:
+        from harness.providers.copilot_timings import read_for
+
+        phases = read_for(timings, [str(request_id) for request_id, _, _ in requests])
     for request_id, status, started_at in requests:
-        print(f"[{status}] {request_id} {started_at}")
+        mode = describe_mode(*modes.get(request_id, (None, None)))
+        print(f"[{status}] {request_id} {started_at}" + (f" {mode}" if mode else ""))
+        if timings is not None:
+            found = phases.get(str(request_id))
+            print(f"  {found.line() if found else 'timings: none recorded'}")
     return EXIT_OK
 
 

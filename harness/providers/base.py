@@ -9,6 +9,11 @@ from harness.core.contracts import LLMRequest
 from harness.core.errors import InvalidInput
 
 
+class ModeUnavailable(InvalidInput):
+    """The provider cannot set this response mode now (response-mode D1). Nothing was sent,
+    and nothing is recorded: the message says why and what to do."""
+
+
 class ProviderError(Exception):
     """The provider reported that it could not process the request.
 
@@ -45,6 +50,21 @@ class ProviderTimeout(ProviderError, TimeoutError):
     """The provider gave up waiting before sending (for example, a page that never loads)."""
 
 
+def timeout_on_its_way(exc: BaseException) -> ProviderTimeout | None:
+    """The provider's own ProviderTimeout behind `exc`, if the request's deadline fired while
+    it was on its way out (the provider closing its browser after giving up). The deadline's
+    TimeoutError is raised from the cancellation, and the cancellation, raised during the
+    close, keeps the provider's error as its context (Windows parity 3)."""
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        if isinstance(link, ProviderTimeout):
+            return link
+        seen.add(id(link))
+        link = link.__cause__ or link.__context__
+    return None
+
+
 class ProviderEvents(Protocol):
     """What a provider may tell the service while it works (design D5)."""
 
@@ -75,6 +95,12 @@ class LLMProvider(Protocol):
         A provider may also accept a keyword argument `events` (a `ProviderEvents`) and a
         method `check(prompt)`, a validation without effects that the service calls before
         anything is recorded. Both are optional: the Mock has neither.
+
+        Response modes (response-mode D1), also optional: a method `check_mode(mode)`, without
+        effects, that raises `ModeUnavailable` when the provider cannot set that mode (without
+        it only `auto` is accepted), and a keyword argument `on_mode(mode)` with which `ask`
+        reports the mode it confirmed for `request.mode`: before sending, and again if the
+        provider sees it change during the answer.
         """
         ...
 

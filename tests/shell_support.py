@@ -18,6 +18,7 @@ from harness.providers.base import ProviderError
 from harness.shell.conversation import FOREIGN_PREFIX, Conversation, ConversationDeps
 from harness.shell.terminal import WaitInterrupted
 from harness.skills.config import SkillSettings
+from tests.mcp_support import conversation_environ
 from tests.skill_support import FIXTURES
 
 INTERRUPT = object()  # Ctrl+C while the conversation waits for a line, or at the approval prompt
@@ -154,6 +155,17 @@ def make_conversation(
     engine_options: Mapping | None = None,
     columns: int = 10_000,  # a terminal this wide never cuts a line; the cut is tested apart
     answer_notice: str | None = None,  # `chat` passes CONCISE_NOTICE unless switched off
+    # `/plan`, `/agent`: settings over this process's environment (`conversation_environ`),
+    # never alone, since the MCP processes start from it. None: `os.environ` itself.
+    environ: Mapping[str, str] | None = None,
+    mcp_config=None,  # `/plan`: a callable giving the allowlist
+    clock=None,  # `/plan`: the approval's clock
+    deep_timeout_s: float | None = None,  # response-mode D6: a `deep` question's deadline
+    # workspace-tools B2-10: the folder `chat` was started in. None (the default): no launch
+    # folder, so a test never depends on pytest's own current directory (the repository).
+    launch_folder: Path | None = None,
+    # B2-10, review finding a: `chat` could not read its current directory (gone).
+    launch_unavailable: bool = False,
 ) -> tuple[Conversation, SessionService, object]:
     provider = provider if provider is not None else CountingProvider()
 
@@ -163,7 +175,7 @@ def make_conversation(
         return provider
 
     service = SessionService(conn, data_dir, factory, "mock", timeout_s,
-                             answer_notice=answer_notice)
+                             answer_notice=answer_notice, deep_timeout_s=deep_timeout_s)
 
     def memory() -> MemorySettings:
         if vault is None:
@@ -182,6 +194,11 @@ def make_conversation(
         effects=effects,
         engine_options=engine_options,
         columns=lambda: columns,
+        environ=conversation_environ(environ) if environ is not None else None,
+        mcp_config=mcp_config,
+        clock=clock,
+        launch_folder=launch_folder,
+        launch_unavailable=launch_unavailable,
     ))
     return conversation, service, provider
 

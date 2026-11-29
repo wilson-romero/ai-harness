@@ -7,7 +7,7 @@ Usage:
 
 It fails (exit code 1) unless `docs/security/sec-matrix.md`:
 
-- has exactly the sections SEC-01 to SEC-15, in order, each with every field;
+- has exactly the sections SEC-01 to SEC-16, in order, each with every field;
 - gives each one a state from the closed list, at least one test when the state is `cubierto`
   or `parcial`, and a reason when it is `pendiente de merge`, `no cubierto` or `BLOCKED`;
 - gives each row the state pinned for it in `docs/security/sec-states.json`, so that a state
@@ -34,7 +34,8 @@ What it does NOT check (written limits):
 - a skip decided at run time by code outside the test module and `tests/*.py`, or a mark
   attached through `pytest.param(..., marks=...)`.
 
-Standard library only. Text is read as UTF-8 with universal newlines, so a checkout with CRLF
+Standard library, plus the harness's bounded child process for the collection
+(`harness.mcp.client.run_bounded`). Text is read as UTF-8 with universal newlines, so a checkout with CRLF
 line endings gives the same result.
 """
 
@@ -44,13 +45,14 @@ import argparse
 import ast
 import json
 import re
-import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+from harness.mcp.client import run_bounded  # noqa: E402 - the same kill scope as MCP sessions
+
 MATRIX = Path("docs") / "security" / "sec-matrix.md"
 STATES_PIN = Path("docs") / "security" / "sec-states.json"
 # Documents whose pytest node ids must be collected (besides the matrix).
@@ -63,7 +65,7 @@ LINKED_DOCS = (
     Path("docs") / "security" / "known-debt.md",
 )
 
-ROW_IDS = tuple(f"SEC-{n:02d}" for n in range(1, 16))
+ROW_IDS = tuple(f"SEC-{n:02d}" for n in range(1, 17))
 STATES = ("cubierto", "parcial", "pendiente de merge", "no cubierto", "BLOCKED")
 NEEDS_TESTS = ("cubierto", "parcial")
 NEEDS_REASON = ("pendiente de merge", "no cubierto", "BLOCKED")
@@ -73,6 +75,9 @@ LIST_FIELDS = ("Requisitos", "Tests")
 REASON_FIELD = "Motivo"
 NONE_MARK = "—"
 COLLECT_TIMEOUT_S = 120
+# How the collection is run: `sys.executable` followed by these (a test replaces them with a
+# stand-in whose child outlives it).
+COLLECT_ARGS = ["-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
 
 SEC_HEADING = re.compile(r"^## (SEC-\d+)\b(.*)$")
 ANY_H2 = re.compile(r"^#{1,2} ")
@@ -159,7 +164,7 @@ def check_rows(rows: list[Row]) -> list[str]:
             problems.append(f"{sec}: row missing")
     for sec in found:
         if sec not in ROW_IDS:
-            problems.append(f"{sec}: not a row of the matrix (SEC-01 to SEC-15 only)")
+            problems.append(f"{sec}: not a row of the matrix (SEC-01 to SEC-16 only)")
     duplicates = sorted({sec for sec in found if found.count(sec) > 1})
     for sec in duplicates:
         problems.append(f"{sec}: row appears more than once")
@@ -190,7 +195,7 @@ def check_rows(rows: list[Row]) -> list[str]:
 
 def check_pinned_states(rows: list[Row], pin: Path) -> list[str]:
     """Each row's state must be the one pinned in the data file, and the file must pin
-    exactly the 15 rows."""
+    exactly the 16 rows."""
     if not pin.is_file():
         return [f"state pin not found: {STATES_PIN.as_posix()}"]
     try:
@@ -198,7 +203,7 @@ def check_pinned_states(rows: list[Row], pin: Path) -> list[str]:
     except ValueError as exc:
         return [f"{STATES_PIN.as_posix()}: not valid JSON: {exc}"]
     if not isinstance(pinned, dict) or sorted(pinned) != list(ROW_IDS):
-        return [f"{STATES_PIN.as_posix()}: must map exactly SEC-01 to SEC-15 to a state"]
+        return [f"{STATES_PIN.as_posix()}: must map exactly SEC-01 to SEC-16 to a state"]
     problems = []
     for row in rows:
         state = row.fields.get("Estado")
@@ -395,27 +400,25 @@ def check_links(doc: Path, label: str) -> list[str]:
 def collect_ids(root: Path, timeout_s: float = COLLECT_TIMEOUT_S) -> set[str]:
     """The node ids `pytest --collect-only -q` prints, run under `root` with a deadline.
 
-    The output goes to a file, not a pipe, so a large collection can never block the child; on
-    the deadline the child is killed. A failed or late collection raises CollectError.
+    The child runs in its own kill scope and its output is read from a pipe while it runs
+    (`harness.mcp.client.run_bounded`, the MCP session process's mechanism): it can never block
+    on a full pipe, and nothing is written to disk that a surviving descendant could keep open.
+    On the deadline its whole tree is ended. A failed or late collection raises CollectError.
     """
-    with tempfile.TemporaryDirectory() as tmp:
-        output = Path(tmp) / "collect.txt"
-        with open(output, "wb") as sink:
-            try:
-                completed = subprocess.run(
-                    [sys.executable, "-m", "pytest", "--collect-only", "-q",
-                     "-p", "no:cacheprovider"],
-                    cwd=root, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
-                    timeout=timeout_s, check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise CollectError(f"pytest --collect-only did not finish in {timeout_s} s") from exc
-            except OSError as exc:
-                raise CollectError(f"pytest --collect-only could not start: {exc}") from exc
-        text = output.read_bytes().decode("utf-8", errors="replace")
-    if completed.returncode != 0:
-        tail = " | ".join(line for line in text.splitlines()[-5:] if line.strip())
-        raise CollectError(f"pytest --collect-only exited {completed.returncode}: {tail}")
+    try:
+        run = run_bounded([sys.executable, *COLLECT_ARGS], cwd=root, deadline_s=timeout_s,
+                          end_tree_on_exit=True)
+    except OSError as exc:
+        raise CollectError(f"pytest --collect-only could not start: {exc}") from exc
+    if run.returncode is None:
+        raise CollectError(f"pytest --collect-only did not finish in {timeout_s} s")
+    text = run.output.decode("utf-8", errors="replace")
+    if run.returncode != 0:
+        said = text + "\n" + run.errors.decode("utf-8", errors="replace")
+        tail = " | ".join(line for line in said.splitlines()[-5:] if line.strip())
+        raise CollectError(f"pytest --collect-only exited {run.returncode}: {tail}")
+    if run.truncated:
+        raise CollectError("pytest --collect-only printed more than the check reads")
     return parse_collected(text)
 
 

@@ -47,6 +47,8 @@ HUGE_REPLY_CHARS = 250_000
 class Received:
     conversation: str
     prompt: str
+    mode: str | None = None  # the mode the page was in when it sent it (response-mode)
+    list_open: bool | None = None  # whether the list of modes was open when it sent it
 
 
 @dataclass
@@ -58,6 +60,24 @@ class SyntheticCopilot:
     login_events: list[str] = field(default_factory=list)
     page_hits: int = 0
     conversations: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    mode_events: list[str] = field(default_factory=list)  # every mode the page switched to
+    # Whether each chat page load came from a browser without a window: its User-Agent says
+    # `HeadlessChrome` (measured 2026-11-27, Edge 158 with Playwright's `--headless`).
+    headless_hits: list[bool] = field(default_factory=list)
+    # How a page served to a browser without a window behaves (change copilot-turn-speed):
+    # None as any other; "login" sends it to sign in; "other" serves a page of another structure.
+    headless_page: str | None = None
+    # Per reply, by a substring of the prompt (its fixed marker, say "ZQX-END-5"): a reply
+    # whose page shows none of the structural end signals (no stop control, no done control,
+    # never aria-busy), as the real page did on some sends of 2026-11-28; and one whose done
+    # control appears halfway, while the text still streams.
+    quiet_for: tuple[str, ...] = ()
+    quiet_in: tuple[str, ...] = ()  # every reply sent in these modes, quiet as well
+    early_done_for: tuple[str, ...] = ()
+
+    def reply_shape(self, prompt: str, mode: str | None = None) -> dict[str, bool]:
+        return {"quiet": any(m in prompt for m in self.quiet_for) or mode in self.quiet_in,
+                "early_done": any(m in prompt for m in self.early_done_for)}
 
     def __post_init__(self) -> None:
         self._lock = threading.Lock()
@@ -102,18 +122,41 @@ class SyntheticCopilot:
         with self._lock:
             return len(self.prompts)
 
-    def receive(self, conversation: str | None, prompt: str) -> tuple[str, str]:
+    def receive(self, conversation: str | None, prompt: str,
+                mode: str | None = None, list_open: bool | None = None) -> tuple[str, str]:
         with self._lock:
             if not conversation or conversation not in self.conversations:
                 conversation = secrets.token_hex(8)
                 self.conversations[conversation] = []
-            self.prompts.append(Received(conversation, prompt))
+            self.prompts.append(Received(conversation, prompt, mode, list_open))
             reply = make_reply(prompt)
             self.conversations[conversation] += [
                 {"role": "user", "text": prompt},
                 {"role": "assistant", "text": reply, "html": rich_reply(prompt)},
             ]
             return conversation, reply
+
+    def forget(self, conversation: str) -> None:
+        """The conversation is deleted elsewhere (another device): it cannot be loaded again."""
+        with self._lock:
+            self.conversations.pop(conversation, None)
+
+    def add_elsewhere(self, conversation: str, prompt: str) -> None:
+        """A question and its answer added to a conversation from somewhere else. Not counted
+        as a prompt the page sent."""
+        with self._lock:
+            self.conversations[conversation] += [
+                {"role": "user", "text": prompt},
+                {"role": "assistant", "text": make_reply(prompt), "html": ""},
+            ]
+
+
+LATE_BLOCK_END = "ZZ-LATE-BLOCK-END"
+
+
+def late_block(chunks: int = 1) -> str:
+    """The block app.html appends after the end with late_block_ms (late_chunks parts)."""
+    return " ".join(["ZZ-LATE-BLOCK", *(f"late{k}" for k in range(1, chunks + 1)), LATE_BLOCK_END])
 
 
 async def wait_until(condition, timeout_s: float = 60.0, what: str = "condition") -> None:
@@ -173,10 +216,15 @@ def _handler(app: SyntheticCopilot) -> type[BaseHTTPRequestHandler]:
             parts = urlsplit(self.path)
             path = parts.path
             if path == "/app" or re.fullmatch(r"/c/[^/]+|/chat/conversation/[^/]+|/feed(/thread/[^/]+)?", path):
+                headless = "HeadlessChrome" in (self.headers.get("User-Agent") or "")
                 with app._lock:
                     app.page_hits += 1
+                    app.headless_hits.append(headless)
                 signed_in = SESSION_COOKIE in (self.headers.get("Cookie") or "")
-                if app.require_login and not signed_in:
+                if headless and app.headless_page == "other":
+                    self._page("structure.html")
+                    return
+                if (app.require_login and not signed_in) or (headless and app.headless_page == "login"):
                     self._send(302, b"", "text/plain", {"Location": app.login_url(app.base + self.path)})
                     return
                 query = parse_qs(parts.query)
@@ -199,6 +247,18 @@ def _handler(app: SyntheticCopilot) -> type[BaseHTTPRequestHandler]:
                 target = parse_qs(parts.query).get("return", [app.url()])[0]
                 cookie = f"{SESSION_COOKIE}; Max-Age=86400; Path=/"
                 self._send(302, b"", "text/plain", {"Location": target, "Set-Cookie": cookie})
+            elif match := re.fullmatch(r"/api/live/([^/]+)", path):
+                # What an open tab follows with live=1 (change copilot-turn-speed): a session
+                # that ended, a conversation deleted elsewhere, turns added elsewhere.
+                signed_in = SESSION_COOKIE in (self.headers.get("Cookie") or "")
+                with app._lock:
+                    turns = app.conversations.get(match.group(1))
+                if app.require_login and not signed_in:
+                    self._json({"error": "signed out"}, 401)
+                elif turns is None:
+                    self._json({"error": "not found"}, 404)
+                else:
+                    self._json({"turns": [{"role": t["role"], "text": t["text"]} for t in turns]})
             elif match := re.fullmatch(r"/api/conversation/([^/]+)", path):
                 with app._lock:
                     turns = app.conversations.get(match.group(1))
@@ -215,9 +275,14 @@ def _handler(app: SyntheticCopilot) -> type[BaseHTTPRequestHandler]:
             path = urlsplit(self.path).path
             if path == "/api/send":
                 data = json.loads(body)
-                conversation, reply = app.receive(data.get("conversation"), data["prompt"])
+                conversation, reply = app.receive(data.get("conversation"), data["prompt"],
+                                                  data.get("mode"), data.get("list_open"))
                 self._json({"conversation": conversation, "reply": reply,
-                            "html": rich_reply(data["prompt"])})
+                            "html": rich_reply(data["prompt"])} | app.reply_shape(data["prompt"], data.get("mode")))
+            elif path == "/api/mode":
+                with app._lock:
+                    app.mode_events.append(str(json.loads(body).get("mode")))
+                self._json({"ok": True})
             elif path == "/api/login-event":
                 with app._lock:
                     app.login_events.append(body.decode() or "unknown")

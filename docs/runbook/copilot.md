@@ -179,6 +179,11 @@ Qué significa cada resultado:
 | `warning: … identifier did not reach the address in time` | Copilot respondió, pero la sesión se quedó sin conversación; la siguiente pregunta empezará otra, sin el contexto. |
 | `the prompt has N characters; the most Copilot takes here is M` | Prompt demasiado largo. No se abrió Edge ni se registró nada. |
 | `the harness browser is in use by another command` | Otro `ask` tiene Edge abierto: espera y repite. |
+| `the response mode … could not be confirmed on the page` | El selector no mostró el modo pedido. No se escribió ni se envió nada. Repite; si persiste, vuelve a medir el selector (`response-mode`, abajo) o usa `/mode auto`. |
+| `Copilot cannot set the response mode … yet` | Falta medir el selector. No se registró nada. `copilot_probe.py response-mode`. |
+| `the page changed its conversation while the response mode was set` | Elegir el modo cambió de conversación. No se escribió nada y la sesión conserva la suya. |
+| `the list of response modes stayed open` | La lista de modos no se cerró. No se escribió nada, en ningún modo. Ciérrala en Edge y repite; si persiste, vuelve a medir el selector. |
+| `… resolves to another control of the page` | El selector medido apunta al editor o a un botón de enviar, parar o chat nuevo. No se hizo clic. En `auto` solo avisa; en `quick`/`deep` falla. Vuelve a medir el selector. |
 | `did not finish … the harness stopped itself` (código 124) | Último recurso: algo bloqueó el proceso más allá del plazo y de su limpieza. El comando siguiente deja esa pregunta en `uncertain`; nada se reenvía. |
 
 `history` de una sesión de Copilot muestra el identificador de su conversación y, por solicitud, su estado y su hora (UTC), **sin texto**: la base de datos del harness no guarda preguntas ni respuestas de Copilot. El perfil dedicado es un perfil de navegador: Edge guarda en él caché, IndexedDB, historial y cookies, y ahí puede quedar texto de las conversaciones (ver `SECURITY.md`, «Qué queda en disco»).
@@ -190,5 +195,63 @@ uv run python scripts/copilot_probe.py code-language --session SESSION_ID
 ```
 
 Busca por estructura el elemento con `data-testid` que lleva la etiqueta de cada bloque, comprueba que con él el bloque sale con lenguaje y sin él sin lenguaje, y lo añade a `ui.json` (el anterior queda como `ui-<fecha>.json`). Un `measure` posterior lo conserva. Sin bloque de código en esa conversación, termina con `missing: code_language` y no cambia nada.
+
+### Modo de respuesta: medir el selector (sin enviar nada)
+
+Desde el 2026-11-27, `ui.json` admite `response_mode`: el selector del modo de respuesta de la página (automático, rápido, profundo). Sin él, `/mode quick` y `/mode deep` se rechazan y `auto` deja la página como está. Lo mide la sonda **con la persona** y **sin enviar nada**; necesita el perfil con la sesión iniciada (pasos 0 y 1):
+
+```sh
+uv run python scripts/copilot_probe.py response-mode
+```
+
+1. Se abre Edge con el perfil dedicado en la dirección configurada (un chat nuevo).
+2. La sonda pide: abre el selector del modo de respuesta **sin elegir nada** y pulsa Enter en la terminal.
+3. Lista las opciones que ve (su nombre accesible y su rol) y pregunta, con un número, cuál es `auto`, cuál `quick` y cuál `deep` (Enter si no existe). Solo lee dígitos.
+4. Elige cada modo, lo relee de la página de las dos formas posibles (la etiqueta del botón o la opción marcada) y se queda con la que acierta siempre. Al final deja la página en el modo en que estaba.
+5. Si todo se confirmó, añade `response_mode` a `ui.json` (el anterior queda como `ui-<fecha>.json`); un `measure` posterior lo conserva.
+
+Qué guarda (en `HARNESS_DATA_DIR/copilot/`, nunca en el repo): el localizador del botón que abre el selector (`data-testid`, o rol y nombre accesible), de cada opción su rol y su nombre accesible (cortado a 60 caracteres), qué opción es cada modo, cómo se lee el modo actual, y si elegir un modo cambió la dirección o los turnos (debe ser «no»). Ningún otro texto de la página, ninguna cuenta.
+
+El resumen dice `response mode: confirmed auto, quick, deep` (o los que existan) y `left as found: yes`. Si dice `not confirmed with any locator of the opener`, escribe a mano en `candidates.json` una entrada `response_mode_trigger` con el localizador del botón (codegen, anexo) y repite. Si dice `choosing a mode changed the conversation`, no se escribe nada: el harness no puede usar ese selector sin cambiar de conversación. Tampoco se escribe nada si la página no quedó en el modo en que estaba (`left as found: no`), si el modo de partida no es uno de los que mapeaste (`the starting mode is not among the mapped ones`) o si aún no hay `ui.json` (`measure first`): sin los turnos medidos no se puede comprobar la conversación. Una forma de leer el modo solo vale si lee otra cosa antes de elegir cada modo.
+
+Después, en la conversación: `/mode deep` y una pregunta. En `history`, la solicitud dice `mode deep` (o `mode quick (asked deep)` si la página cambió de modo sola).
+
+### Velocidad de cada pregunta: medir (`speed`, 12 + 3N envíos fijos)
+
+Desde el 2026-11-27 el proveedor puede preguntar en la pestaña ya abierta sin recargarla y terminar una respuesta por una señal medida en lugar de esperar 4 s sin cambios. **Nada de eso actúa sin medirlo**: sin las entradas `tab_reuse` y `fast_end` en `ui.json`, todo va como antes. Además, la reutilización de la pestaña está **apagada por defecto** aunque esté medida: se enciende con `HARNESS_COPILOT_REUSE_TAB=on` (ver «Lo que la pestaña reutilizada no ve»). Se miden con un solo comando, con la sesión iniciada (pasos 0 y 1) y un `ui.json` completo (paso 2). Antes de enviar nada, la sonda dice cuántos envíos hará y espera a que pulses Enter (Ctrl+C sale sin enviar):
+
+```sh
+uv run python scripts/copilot_probe.py speed                                         # 27 envíos (29 con deep medido)
+uv run python scripts/copilot_probe.py speed --questions 3                           # 21 envíos (23 con deep)
+uv run python scripts/copilot_probe.py speed --rounds 1 --questions 2 --skip-headless # mínimo que aún escribe las reglas: 10 envíos (12 con deep)
+```
+
+1. **Reglas de fin (6 por ronda, `--rounds` 1 o 2; +2 en `deep`):** en cada ronda, un chat nuevo con seis prompts fijos: los cuatro de `measure`, uno que pide una respuesta larga por fases (tres párrafos, una tabla y un bloque de código) y uno que suele traer búsqueda web y citas. Si el selector de modo está medido y tiene `deep`, dos de ellos se envían otra vez en un chat en `deep`. Cada respuesta se muestrea y se vuelve a leer 5 s después de asentarse. Por cada señal estructural y ventana corta (500 y 1000 ms), la regla es **temprana** si se dispara antes del texto completo, si su señal vuelve a «ocupado» en cualquier momento después de dispararse, o si el texto que habría devuelto no es el de la lectura 5 s después. Vale **cuando aparece** (desde el 2026-11-28, D11 de `copilot-turn-speed`) si nunca se adelantó ni se disparó en un envío sin marcador (donde no se puede juzgar), y solo para los modos en que se cumplió en al menos la mitad de sus envíos y en los prompts 5 y 6 que ese modo envió; el resumen dice `valid when present (met k/n, early 0, …) in <modos>` o `not valid (…; <motivo>)`, con motivos como `auto: prompt 5 never met` o `deep: met on fewer than half`. En una pregunta en que la señal no aparece, el proveedor termina por la ventana de estabilidad, como sin la regla. Límite: si tras el fin por señal la respuesta sigue después de una pausa más larga que la ventana corta, con la señal ya libre, el proveedor no lo ve; por eso la sonda rechaza una regla que se adelanta así. Con `--only` nunca se propone ni se escribe, y la línea dice `(--only: not judged)`. `fast_end` guarda en qué modos se midió (`modes`) y en los demás modos la respuesta termina como antes.
+2. **Variantes (N envíos cada una, `--questions` 2 a 5):** N preguntas fijas en un chat nuevo con las optimizaciones **apagadas**, N **encendidas** y N **encendidas sin ventana** (esta última se omite con `--skip-headless`; nunca escribe nada en `ui.json`). Si una variante falla, las siguientes no se ejecutan. Si en la variante encendida el proveedor detecta un fin temprano (ver abajo), `fast_end` no se escribe.
+
+Qué guarda (`probe-speed-<fecha>.json`): duraciones por fase, camino, fin, recuentos y hashes; nunca texto, URL ni nombres. El resumen imprime la tabla por fases (mediana de las preguntas 2..N) de `off`, `on` y `headless`, `sends: X used of Y planned`, `early endings in the questions: N`, cuántos envíos cambiaron en la lectura de 5 s, y `headless: usable`, `headless: not usable (…)` o `headless: skipped`, con `n/a` en la tabla si no hay tiempo. En `ui.json` escribe solo lo confirmado (`to ui.json: fast_end, tab_reuse`) y quita lo que no. Un `measure` posterior conserva las dos entradas si los localizadores no cambiaron.
+
+**Por qué un envío de las reglas no se asentó (`speed --only`, 2026-11-28).** Cada envío de las reglas imprime una línea `end send N (prompt P, modo): <fin> at T s` con el marcador (en el turno leído, en otro turno nuevo, con otros guiones), los turnos de asistente antes y después y qué turno leería el proveedor. El fin es `settled` (como siempre), `decoration` (el texto hasta el marcador lleva 20 s sin cambiar y solo cambia lo de después), `quiet` (el turno leído no tiene el marcador y en 30 s no cambió ni creció nada ni hay nada ocupado) o `deadline` (300 s). Si no fue `settled` o alguna regla no se cumplió, debajo salen cuándo cambió por última vez el texto del turno, su parte hasta el marcador y la lectura del proveedor, dónde fue el último cambio (antes o después del marcador, cuántos caracteres por segundo, y la ruta de etiquetas y roles del elemento, nunca su texto), el estado final de cada señal y cuándo cambió, y por qué no se cumplió cada regla. Para repetir solo los envíos que fallaron, sin variantes y sin tocar `ui.json`:
+
+```sh
+uv run python scripts/copilot_probe.py speed --only 5,6   # 2 envíos: los prompts fijos 5 y 6, en un chat nuevo, en auto
+```
+
+`--only` admite números del 1 al 6 de la lista fija (nunca un texto), una vez cada uno por cada `--rounds` (1 por defecto con `--only`); dice el número de envíos y espera Enter igual que `speed`. Guarda `probe-speed-only-<fecha>.json`, que ningún paso lee como medida.
+
+Variables (todas `on`/`off`):
+
+| Variable | Por defecto | Qué hace |
+|---|---|---|
+| `HARNESS_COPILOT_REUSE_TAB` | `off` | Preguntar en la pestaña de confianza sin recargar (si `tab_reuse` está medido). Enciéndela tú tras la medición real. |
+| `HARNESS_COPILOT_FAST_END` | `on` | Terminar por la señal medida (si `fast_end` está medido y la pregunta va en uno de sus `modes`). |
+| `HARNESS_COPILOT_TIMINGS` | `off` | Añadir a cada pregunta un aviso con el tiempo de cada fase. |
+| `HARNESS_COPILOT_HEADLESS` | `off` | Preguntar sin ventana. `copilot login` y la sonda siguen con ventana. |
+
+Los tiempos de cada pregunta se ven con `uv run python main.py history SESSION_ID --timings` (`timings (s): answered, path reuse, end signal, total …`; con `early endings N` si hubo fines tempranos). Si sin ventana una pregunta termina en `authentication_required` o `not ready in time`, la página no admite el modo sin ventana: quita `HARNESS_COPILOT_HEADLESS`.
+
+**Fin temprano.** Tras un fin por señal, y tras la espera del identificador y las comprobaciones de después, el proveedor vuelve a leer la respuesta y la señal hasta que pasa la ventana corta desde que la regla se cumplió (lo que ya duraron esas fases no se espera otra vez; como mucho, la ventana corta). Si el texto creció o la señal volvió a «ocupado», no devuelve el texto corto: sigue esperando con la regla antigua (4 s sin cambios) y lo cuenta como `early endings` en los tiempos. Una pausa de la página de más del doble de la ventana corta no se ve ahí: para eso está la medición, que no escribe la regla si alguno de sus envíos la tuvo.
+
+**Lo que la pestaña reutilizada no ve.** La pestaña solo se reutiliza si es la misma que respondió la pregunta anterior de esa sesión hace menos de 120 s y sigue mostrando exactamente esa conversación con los mismos turnos; si la tocas (otro chat, otra sesión), la pregunta recarga como antes. Pero sin recargar no se pregunta a Copilot por la conversación: si la borras en otro dispositivo y la pestaña la sigue mostrando, la pregunta se envía en esa pestaña (sin recarga no aparece la página de «conversación no encontrada», y la sesión no queda `closed`); y si la sesión caducó y un aviso tapa el chat sin el indicador de inicio de sesión medido, la pregunta puede acabar `uncertain` en lugar de `authentication_required`. Por eso está apagada por defecto.
 
 Pruebas reales (opcional, 5 envíos de prompts sintéticos fijos, con ventana): con las variables del paso 0, `uv run pytest -m copilot -p no:cacheprovider`. Sin esas variables se omiten con su motivo.

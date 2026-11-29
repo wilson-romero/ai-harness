@@ -10,6 +10,7 @@ from textual.events import MouseScrollDown, Paste
 from textual.widgets import Button, Input, Static
 
 from harness.shell.tui import (
+    ARM_S,
     CONFIRM_REJECT,
     NO_ROOM,
     SHOWN_ALL,
@@ -21,6 +22,7 @@ from harness.skills.approvals import ButtonPress
 from tests.skill_support import GOOD_ECHO, ScriptedProvider
 from tests.tui_support import SIZE
 from tests.unit.test_shell_tui import SKILL_LINE, _approval, _query, _skill_tui
+from tests.unit.test_shell_tui_arming import _click, _deliver, use_test_clock
 
 LONG_ECHO = ("## Resumen\n" + "\n".join(f"Línea {n} del resumen sintético." for n in range(120))
              + "\n\n## Preguntas pendientes\n- Ninguna.")
@@ -136,16 +138,27 @@ async def test_nothing_reaches_the_buttons_while_the_box_arms(tmp_path):
 
 
 async def test_keys_typed_ahead_of_the_box_cannot_approve(tmp_path):
-    """Keys sent with the skill line, before the box exists, land while it arms."""
-    tui, effect = _skill_tui(tmp_path, arm_s=0.5)
+    """Keys sent with the skill line, before the box exists, land while it arms.
+
+    The arming is driven by the test, not by the clock (reply-rendering, 2026-11-27): with a
+    0.5 s arming a loaded machine could arm the box before the keys below arrived, and then
+    they were a person's keys on an armed box. Here the box cannot arm by itself; every key
+    is delivered while it is unarmed (checked), then it is armed and nothing is left to act."""
+    tui, effect = _skill_tui(tmp_path, arm_s=3600.0)
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.ready(pilot)
         prompt = tui.app.query_one("#prompt", Input)
         prompt.value = SKILL_LINE
         await pilot.press("enter", "tab", "enter", "tab", "enter", "space", "enter")
-        await tui.until(pilot, lambda: isinstance(tui.app.screen, ApprovalScreen))
+        await tui.approval_box(pilot)
         await pilot.press("tab", "enter")
-        await pilot.pause(0.8)  # armed by now: nothing queued is left to act
+        await pilot.pause(0.2)
+        box = _box(tui)
+        assert not box.armed and not box.pressed  # every key above landed before the arming
+        box.opened -= 3600.0  # the arming time has passed, as for the timer below
+        box._arm()  # what the timer does after `arm_s`
+        await pilot.pause(0.2)  # armed now: nothing queued is left to act
+        assert box.armed
         assert isinstance(tui.app.screen, ApprovalScreen) and not _box(tui).pressed
         await pilot.press("ctrl+c")
         await _finish(tui, pilot)
@@ -268,23 +281,37 @@ async def test_reject_asks_once_more_and_back_leaves_it_pending(tmp_path):
     assert len(rejected) == 1 and rejected[0].endswith(";means=button")
 
 
-async def test_a_double_click_on_reject_does_not_confirm_it(tmp_path):
+async def test_a_double_click_on_reject_does_not_confirm_it(tmp_path, monkeypatch):
     """The second click of a double click lands on the question it just opened: ignored,
-    although the box itself armed long ago."""
-    tui, effect = _skill_tui(tmp_path, arm_s=0.5)
+    although the box itself armed long ago.
+
+    Time is the box's clock, moved by the test (test_shell_tui_arming): each click is stamped
+    when it is read, as the terminal driver stamps it. With the real clock Pilot builds a
+    click only after the previous one is handled, so on a loaded machine its "at once" click
+    came 1.5 s after the question armed: a deliberate click by the rule (2026-11-28)."""
+    clock = use_test_clock(monkeypatch)
+    tui, effect = _skill_tui(tmp_path, arm_s=ARM_S)
     async with tui.app.run_test(size=SIZE) as pilot:
         await _approval(tui, pilot)
+        box = _box(tui)
+        clock.at(5000)  # the box armed long ago
+        box._arm_if_quiet()
+        assert box.armed
         await _enabled(tui, pilot, "approve")
-        await pilot.pause(0.6)
-        assert time.monotonic() - _box(tui).opened > 0.5
-        await pilot.click("#reject")
-        await pilot.click("#reject-yes")  # at once: the question is new
-        await pilot.pause(0.1)
-        assert isinstance(tui.app.screen, ApprovalScreen) and not _box(tui).pressed
-        await pilot.pause(0.6)
-        await pilot.click("#reject-yes")  # negative control: a deliberate click confirms
+        await _deliver(tui, pilot, clock, 5000, _click(box, "reject", clock.at(5000)))
+        assert box.query_one("#approval-confirm").display
+        # The second click is read 100 ms after the first, and handled only once the question
+        # is painted: a busy loop handles it late, but it was read before any arming.
+        second = _click(box, "reject-yes", clock.at(5100))
+        await tui.until(pilot, lambda: box.shown)
+        await _deliver(tui, pilot, clock, 5100, second)
+        assert isinstance(tui.app.screen, ApprovalScreen) and not box.pressed
+        assert not box.armed
+        # Negative control: a click read after the question's silence confirms.
+        await _deliver(tui, pilot, clock, 5700, _click(box, "reject-yes", clock.at(5700)))
         await tui.until(pilot, lambda: any("is cancelled" in t for t in tui.blocks("harness")))
         await _finish(tui, pilot)
+    assert effect.written() == []
     assert _query(tui.data_dir, "SELECT status FROM approvals") == ["rejected"]
 
 

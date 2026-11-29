@@ -4,7 +4,7 @@ Copiloto de arquitectura que se ejecuta en local. Mantiene varias conversaciones
 
 **Es un proyecto educativo:** sirve para aprender a construir un harness, no está pensado para uso en producción. Se ejercita solo con prompts sintéticos y no guarda contenido real. Quien lo use para automatizar un servicio real es responsable de cumplir las condiciones de uso de ese servicio.
 
-Estado (revisado el 2026-11-26, rama `feature/copilot-web-provider`): **Corte 1 · Esqueleto**, **Corte 3 · Memoria**, **Corte 4 · Skills**, **Corte 9 · Interfaz conversacional** ([Conversación](#conversación)) y, del Corte 5, la **pasarela MCP** (`mcp-gateway`); la lectura de Enterprise Architect (`ea-read`) está en pausa. Sesiones, historial y recuperación funcionan con el proveedor Mock y, en esta rama, con el proveedor de **Copilot Web** (Corte 2, ver [Copilot Web](#copilot-web)). Copilot Web se ha probado contra la página real solo en macOS y con una cuenta de prueba: preguntas completadas en sesiones distintas, la misma conversación desde otro proceso, un plazo vencido que queda `uncertain` sin reenviar, el historial sin contenido y una respuesta sin las sugerencias de seguimiento que la página dibuja debajo, y respuestas con encabezados y con un bloque `json` que pasan las comprobaciones de los Skills `hls-review` y `architecture-memory`. La conversación con Edge abierto todo el rato está probada solo contra el chat sintético. Faltan la demo de Wilson (tarea 7.5) y la prueba en Windows. Con `ask`, cada pregunta abre y cierra Edge (en `chat`, una vez por conversación); cerrarlo cuesta unos 10 s mientras siga activa la red en segundo plano de Edge (ver `SECURITY.md`). El harness lee una segunda memoria en Markdown compatible con `claude-memory-system`, ejecuta Skills declarativos y llama por stdio a herramientas de solo lectura de servidores MCP declarados en una lista local (ver [Herramientas MCP](#herramientas-mcp)). Su única escritura en esa memoria es una nota de decisión nueva en `Decisiones/`, después de una aprobación humana (ver [Skills de arquitectura](#skills-de-arquitectura)). El plan de entregas está en [`docs/plan/2026-11-24-ai-harness-cortes.md`](docs/plan/2026-11-24-ai-harness-cortes.md).
+Estado (revisado el 2026-11-27, `develop`): en `develop` están la conversación a pantalla completa ([Conversación](#conversación)), el proveedor de **Copilot Web** con `/mode` ([Copilot Web](#copilot-web)), la memoria del proyecto, los Skills con aprobación, la pasarela MCP de solo lectura ([Herramientas MCP](#herramientas-mcp)) y `/plan`, un plan de lecturas que la persona aprueba por su hash. Copilot Web se ha probado contra la página real solo en macOS y con una cuenta de prueba; faltan las demos de los cortes, la medición de `/plan` con Copilot real y la prueba en Windows. Enterprise Architect está en pausa. La única escritura del harness en la memoria es una nota de decisión nueva en `Decisiones/`, después de una aprobación humana (ver [Skills de arquitectura](#skills-de-arquitectura)). Qué se construye y en qué orden: [`docs/plan/2026-11-27-plan-por-hitos.md`](docs/plan/2026-11-27-plan-por-hitos.md).
 
 ## Requisitos
 
@@ -48,9 +48,11 @@ En PowerShell, `$env:HARNESS_PROVIDER = "copilot_web"` y `$env:HARNESS_COPILOT_U
 - Cada `ask` abre Edge con una ventana, escribe la pregunta en el chat, espera la respuesta, la imprime y cierra Edge. Tarda unos segundos más que la respuesta (medido en macOS: arranque de unos 4 a 8 s).
 - En una [conversación](#conversación) (`main.py chat`), Edge se abre una sola vez al entrar y se cierra al salir; cada pregunta, también con `/new` y `/resume`, carga la conversación de su sesión en ese mismo Edge. Mientras dure, otro comando que necesite el navegador recibe «the harness browser is in use by another command». Tras una pregunta interrumpida con Ctrl+C, la siguiente usa una pestaña nueva.
 - La respuesta sale como Markdown reconstruido desde la página (encabezados, listas, tablas, bloques de código con su lenguaje), sin los botones ni las sugerencias de seguimiento, para que los Skills puedan comprobar sus encabezados y su JSON.
-- La primera pregunta de una sesión abre una conversación nueva. Copilot le da un identificador unos segundos después de responder; el harness lo guarda y las preguntas siguientes de esa sesión, también desde otra terminal, van a esa misma conversación. Antes de escribir comprueba que la página abierta es esa conversación; si ya no existe, no envía nada y la sesión queda `closed`.
+- La primera pregunta de una sesión abre una conversación nueva. Copilot le da un identificador unos segundos después de responder; el harness lo guarda y las preguntas siguientes de esa sesión, también desde otra terminal, van a esa misma conversación. Antes de escribir comprueba que la página abierta es esa conversación; si ya no existe, no envía nada y la sesión queda `closed` (con `HARNESS_COPILOT_REUSE_TAB=on`, una pregunta en la pestaña reutilizada no lo comprueba con Copilot: runbook, «Lo que la pestaña reutilizada no ve»).
 - Si Copilot pide iniciar sesión, la pregunta termina en `authentication_required` sin escribir nada en la página: ejecuta `main.py copilot login` y vuelve a preguntar.
 - Un prompt más largo que el máximo medido (o que `HARNESS_COPILOT_MAX_PROMPT_CHARS`) se rechaza antes de abrir Edge.
+- **Velocidad:** en una conversación, la pregunta siguiente puede hacerse en la pestaña ya abierta, sin recargarla, y la respuesta puede terminar por una señal medida en vez de esperar 4 s sin cambios. Ninguna de las dos actúa sin medirla antes con `copilot_probe.py speed`; cada una se apaga con su variable. `history SESSION_ID --timings` muestra cuánto tardó cada fase de cada pregunta.
+- **Modo de respuesta** (`auto`, `quick`, `deep`): cada sesión recuerda el suyo, `auto` por defecto. Se elige con `/mode` en la conversación o con `ask SESSION_ID "Pregunta" --mode deep` (queda para las preguntas siguientes de la sesión). Cambiarlo no envía nada ni abre Edge. Antes de escribir cada pregunta, el harness pone el modo con el selector de la página y lo relee; si no puede confirmarlo, la pregunta termina en `failed` sin escribir nada. Tras la respuesta lo relee: si la página cambió de modo sola, la solicitud guarda el modo que quedó y lo avisa. `quick` y `deep` necesitan que la sonda haya medido el selector (`copilot_probe.py response-mode`, ver el runbook); sin esa medida se rechazan con un mensaje y `auto` deja la página como está. Una pregunta en `deep` tiene su propio plazo, `HARNESS_DEEP_REQUEST_TIMEOUT_S`. El modo se ve en el panel lateral, en `/status` y, cuando no es el automático sin cambios, en `/history` y `history`.
 - **Qué se guarda:** de una sesión de Copilot, solo la sesión, el identificador de su conversación, cada solicitud con su estado y sus fechas, y la auditoría. **Nunca** el texto de las preguntas ni de las respuestas: la respuesta solo sale por stdout, sin caracteres de control ni invisibles. `history` muestra el identificador y las solicitudes, sin texto.
 - No actives `DEBUG=pw:api` con contenido real: Playwright escribiría en la terminal lo que se teclea y se lee.
 
@@ -73,16 +75,19 @@ Al entrar se ve el proveedor, la sesión y el proyecto. Una línea normal es una
 | Comando | Qué hace |
 |---|---|
 | `/help` | Lista los comandos. |
-| `/status` | Sesión, proyecto, proveedor, última solicitud y adjunto pendiente. |
-| `/new [--project SLUG] [NOMBRE]` | Pasa a una sesión nueva; la anterior queda libre y sin cambios. |
+| `/status` | Sesión, proyecto, proveedor, última solicitud, modo de respuesta y adjunto pendiente. |
+| `/new [--project SLUG] [NOMBRE]` | Pasa a una sesión nueva; la anterior queda libre y sin cambios. Forma corta: `/new SLUG` si `SLUG` es una carpeta de `projects/` del vault. |
 | `/sessions` | Lista numerada de sesiones. |
-| `/resume N` | Pasa a la sesión número N de la última `/sessions` (un número, no un identificador). |
+| `/resume N` o `/resume ID` | Pasa a la sesión número N de la última `/sessions`, o a la sesión con ese identificador (entero, o sus primeros 8 caracteres o más si solo una sesión empieza así). |
 | `/history` | Historial de esta sesión, y de ninguna otra. |
 | `/memory TÉRMINOS` | Lo mismo que `memory search` (dentro del proyecto de la sesión, si lo tiene). |
 | `/context` | Lo mismo que `memory context` para el proyecto de la sesión. |
-| `/skill NOMBRE [CLAVE=VALOR…] [--file CLAVE=RUTA…]` | Ejecuta un Skill en esta sesión, como `skill run`. Su aprobación se pide ahí mismo, con el aviso de siempre. |
+| `/skill NOMBRE [CLAVE=VALOR…] [--file CLAVE=RUTA…]` | Ejecuta un Skill en esta sesión, como `skill run`, con el proyecto de la sesión. Su aprobación se pide ahí mismo, con el aviso de siempre. Forma corta: `/skill NOMBRE RUTA` si el Skill declara una sola entrada. |
 | `/file RUTA` | Adjunta un fichero de texto (hasta 64 KiB, UTF-8, un fichero normal: no un enlace, una tubería ni un dispositivo) a la **siguiente** pregunta. Va marcado como datos y no se guarda nunca. |
+| `/mode [auto\|quick\|deep]` | Sin argumento, el modo de respuesta de la sesión; con uno, lo cambia y lo recuerda. No envía nada. En la pantalla completa, Tab tras `/mode ` ofrece `auto`, `quick` y `deep`. Forma corta: `/mo`; `/m` ya no es `/memory`, porque empieza dos comandos, y es un error que los nombra. Ver [Copilot Web](#copilot-web). |
 | `/exit` | Sale. El fin de entrada (Ctrl+D; en Windows, Ctrl+Z e Intro) también. |
+
+**Formas cortas** (`command-completion`). Las formas largas siguen igual. Basta el principio del nombre de un comando si solo uno empieza así (`/sk` es `/skill`, `/c` es `/context`); si hay más de uno (`/s`), es un error que los nombra y no se ejecuta nada. `/new demo-alpha` es `/new --project demo-alpha` cuando `demo-alpha` es una carpeta de `projects/`; si no lo es, sigue siendo el nombre de la sesión. `/skill architecture-memory RUTA` es `/skill architecture-memory --file source=RUTA`, porque ese Skill declara una sola entrada (`source`). `/file` y `--file` leen `~/…` de la carpeta personal. Antes de ejecutar un comando escrito en forma corta, la conversación muestra el comando entero (`running: /skill architecture-memory --file source=…`); en la pantalla completa, además, se ve en el borde de la entrada mientras se escribe. Un comando escrito entero no se repite.
 
 - **Ctrl+C** durante una pregunta la interrumpe: queda `uncertain` si el prompt ya había salido, `failed` si no, nunca se reenvía y la conversación sigue. Ctrl+C mientras se espera una línea solo recuerda cómo salir. Ctrl+C durante `/skill` lo detiene: si el paso del modelo estaba en curso, queda `uncertain` (no se reenvía) y la conversación escribe los dos comandos que lo continúan o lo cancelan, que se usan tras dejar la sesión. Ctrl+C en el aviso de aprobación lo deja sin decidir: no se aplica nada. Ctrl+C mientras el proveedor abre sus recursos, al entrar, termina la conversación (código 130) sin preguntar nada; mientras los cierra, al salir, deja de esperar y avisa de que algo puede haber quedado abierto.
 - **Lo que se escribe mientras nadie lee se queda en la terminal** y es la primera línea que recibe la lectura siguiente, también el aviso de aprobación. No puede aprobar (el código sale de un hash que aún no se había mostrado). Tampoco rechaza sola: en la conversación, tras `n` el aviso pide la palabra `reject` completa, y cualquier otra respuesta deja la aprobación pendiente (sin cancelar la ejecución; se continúa con `skill resume` tras dejar la sesión) y no se envía ni se ejecuta. En texto plano (`--plain`), un pegado que contenga `n` y `reject` rechaza. En la pantalla completa, la caja de aprobación se decide con botones que no tienen el foco al abrirse y están deshabilitados el primer medio segundo, y lo escrito mientras el núcleo trabaja no se envía. `skill run` desde la línea de órdenes sigue rechazando con `n`.
@@ -92,43 +97,45 @@ Al entrar se ve el proveedor, la sesión y el proyecto. Una línea normal es una
 
 ### Aspecto
 
-En una consola, la conversación ocupa la pantalla completa ([Textual](https://textual.textualize.io/), la única librería de terminal del proyecto): la conversación con su propio desplazamiento, un panel con la sesión a la derecha, la entrada fija abajo y los atajos al pie. Así se ve en 100 × 30, con el Mock, el vault sintético y una respuesta sintética, tras `/new --project demo-alpha Demo` (captura de texto de la pantalla tomada con el `Pilot` de Textual, sin colores):
+En una consola, la conversación ocupa la pantalla completa ([Textual](https://textual.textualize.io/), la única librería de terminal del proyecto): la conversación con su propio desplazamiento, un panel con la sesión a la derecha (desde 100 columnas), la entrada fija abajo y los atajos al pie. Así se ve en 100 × 30, con el Mock y dos preguntas con respuestas sintéticas (captura de texto de la pantalla tomada con el `Pilot` de Textual, sin colores; las líneas de bienvenida del harness ya están plegadas):
 
 ```text
- session Demo (01a21c5e): this pane shows what happened in it     │ Session
- since the conversation opened; /history lists its stored         │  Demo
- messages                                                         │  01a21c5e-41cc-74b5-bc79-d2a2a2
-                                                                  │ c55f75
- █ revisa este requerimiento                                      │ Project
- context: demo-alpha, 7 note(s) included, 0 truncated, 0 omitted, │  demo-alpha
- 1556 of 8192 bytes, 1 entry skipped, 0 credential(s) redacted    │ Provider
-                                                                  │  mock
- ╭─ mock ───────────────────────────────────────────────────────╮ │ Sends
- │ ## Resumen                                                   │ │  1
- │ El requerimiento pide **avisar** de pedidos con              │ │ Last request
- │ `order.created`.                                             │ │  completed
- │                                                              │ │ Memory
- │ ## Preguntas pendientes                                      │ │  7 note(s) in the last question
- │ - ¿Qué pasa con un evento que no se publica?                 │ │   projects/demo-alpha/_project.
- │ [@click=app.quit]esto no es un enlace[/]                     │ │ md
- ╰──────────────────────────────────────────────────────────────╯ │   Decisiones/alpha-mensajeria.m
-                                                                  │ d
-                                                                  │   Lecciones/2026-11-10-reintent
-                                                                  │ os-idempotentes.md
-                                                                  │   Memoria-CC/project_alpha-inte
-                                                                  │ graciones.md
-                                                                  │   projects/demo-alpha/sessions/
-                                                                  │ 2026-11-21-121500.md
-                                                                  │   projects/demo-alpha/sessions/
-                                                                  │ 2026-11-20-111500.md
-▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
-▊  Type a question, or / for a command                                                             ▎
-▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
- ctrl+p commands  ctrl+c interrupts  ctrl+q leaves  ctrl+n new  esc blocks  ctrl+o open/close
+    ▸ harness · 4 lines · done  ai-harness - mock session 01a21…    │  Session
+                                                                    │   chat 2026-11-27 12:04
+  █ revisa este requerimiento 0                                     │   01a21df7-8eef-76f9-a1c2-0e
+                                                                    │  18af454a62
+  ╭─ mock ───────────────────────────────────────────────────────╮  │  Project
+  │ ## Resumen                                                   │  │   -
+  │ El requerimiento pide **avisar** de pedidos con              │  │  Provider
+  │ `order.created`.                                             │  │   mock
+  │                                                              │  │  Sends
+  │ ## Preguntas pendientes                                      │  │   2
+  │ - Que pasa con un evento que no se publica?                  │  │  Last request
+  ╰──────────────────────────────────────────────────────────────╯  │   completed
+                                                                    │  Memory
+  █ revisa este requerimiento 1                                     │   0 note(s) in the last
+                                                                    │  question
+  ╭─ mock ───────────────────────────────────────────────────────╮  │
+  │ ## Resumen                                                   │
+  │ El requerimiento pide **avisar** de pedidos con              │
+  │ `order.created`.                                             │
+  │                                                              │
+  │ ## Preguntas pendientes                                      │
+  │ - Que pasa con un evento que no se publica?                  │
+  ╰──────────────────────────────────────────────────────────────╯
+
+
+
+  ▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
+  ▊ Type a question, or / for a command                                                          ▎
+  ▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
+  ctrl+p commands  ctrl+c interrupts  ctrl+q leaves  ctrl+n new  esc blocks  ctrl+o open/close
 ```
 
-- **Bloques:** lo que escribes (con una barra a la izquierda), las líneas del harness (en gris) y el texto ajeno, siempre dentro de un recuadro cuyo título pone el harness (el nombre del proveedor); plegado, de él solo queda un extracto de una línea tras `| `. Lo de dentro del recuadro se muestra como caracteres: `[@click=…]`, `[link=…]` o una secuencia de escape no hacen nada. El resaltado de Markdown es el de siempre: colorea sin quitar ni añadir un carácter.
-- **Bloques que se pliegan** (`collapsible-blocks`): cada turno (tu línea y lo que vino después) y cada bloque de un turno se abren y se cierran. Al llegar, una respuesta que cabe en el panel se ve entera; una más larga muestra sus primeras filas y el borde de abajo dice cuántas líneas faltan (`… 30 more lines · enter/click to expand`). Los pasos de una Skill quedan en una línea. Siempre enteros: los errores y avisos, las líneas `omitted:` y `attached:` (la nota que no cupo, el fichero que sí se envió), cómo terminó una Skill (`skill: run … is completed`) y lo que aplicó (`applied:`) y lo que muestra `/context`, que es exactamente lo que se envía. Al enviar una pregunta, los turnos anteriores al penúltimo se pliegan a una línea (`▸ you → mock · 42 lines · completed  › revisa el HLS`), salvo los que abriste o cerraste tú (tu elección se mantiene) y los que tuvieron un error o un aviso; plegado a mano, un turno así lo dice (`completed · 1 warning`). Plegado, un bloque dice quién es, cuántas líneas tiene y, tras `| `, los títulos de la respuesta (`## Resumen · ## Riesgos`) o su primera línea; lo del harness va sobre un fondo propio que el texto ajeno no puede tener. Teclas: `Esc` recorre los bloques (flechas, `enter` o espacio abre y cierra, `+`/`-` todo, `end` el último, `Esc` o cualquier letra vuelve a escribir y la letra se escribe; abrirse la caja de aprobación o la paleta también); desde la entrada, `alt+↑`/`alt+↓` eligen bloque y `ctrl+o` abre o cierra el elegido o la última respuesta. Un clic en la cabecera o el pie de un bloque lo abre o cierra; en el texto, nada. En la paleta: «Browse blocks», «Open or close the block», «Expand all blocks», «Collapse all blocks», «Jump to latest». Al abrir o cerrar, la cabecera no se mueve de su fila, y lo que llega mientras recorres o lees más arriba no mueve el panel. Cada sesión tiene sus bloques: `/new` y `/resume` muestran los de la sesión tomada. Nada de esto se guarda. Tras dos preguntas largas, `Esc` y `home` (100 × 30, sintético; la primera, plegada; la segunda, abierta a mano):
+- **Espaciado y colores** (`tui-spacing`): todo color sale del tema de Textual por roles con nombre (`harness/shell/palette.py`), sin colores propios, y los huecos salen de una escala (`harness/shell/spacing.py`: columnas 1/2/4/8, filas 1/2, una fila mide como dos columnas). Todo el texto (lo que escribes, el harness, el texto ajeno dentro de su recuadro y la entrada) empieza en la misma columna, a 2 del borde. Desde 30 filas hay una fila en blanco entre bloques; por debajo no, y la entrada pasa a 2 filas. Por debajo de 100 columnas el panel lateral se oculta y la conversación usa todo el ancho; `/status` da lo mismo que el panel (peticiones, última petición, modo de respuesta y notas de memoria). Lo que escribes lleva una barra a la izquierda y un fondo suave; en un tema de terminal sin fondos, la barra basta.
+- **Bloques:** lo que escribes (con una barra a la izquierda), las líneas del harness (en gris) y el texto ajeno, siempre dentro de un recuadro cuyo título pone el harness (el nombre del proveedor); plegado, de él solo queda un extracto de una línea tras `| `. Lo de dentro del recuadro se muestra como caracteres: `[@click=…]`, `[link=…]` o una secuencia de escape no hacen nada. El resaltado de Markdown colorea sin quitar ni añadir un carácter respecto al texto plano, que muestra lo mismo sin color.
+- **Tablas y bloques de código** (`reply-rendering`, desde el 2026-11-27): el harness alinea una tabla de Markdown de una respuesta como texto, con columnas del ancho de su contenido, una raya bajo la cabecera y las marcas de alineación (`:--`, `:-:`, `--:`); los únicos caracteres que añade son `│`, `─`, `┼` y espacios, atenuados, sin esquinas ni fondo. Si no cabe, parte las celdas dentro de su columna; si ni así cabe, o la tabla está mal formada o pasa de 200 filas, 16 columnas o 1000 caracteres por celda, se queda como llegó. Un bloque de código pierde sus ```` ``` ```` y queda entre dos rayas, la de arriba con el lenguaje (`── python ───`). El texto plano (`--plain`) hace lo mismo, sin color. El ancho es el del panel cuando llega la respuesta: si después cambias el tamaño de la terminal, esa tabla no se vuelve a alinear.
+- **Bloques que se pliegan** (`collapsible-blocks`): cada turno (tu línea y lo que vino después) y cada bloque de un turno se abren y se cierran. Al llegar, una respuesta se ve entera (desde el 2026-11-27, `reply-rendering`): si es más alta que el panel, el panel se coloca en su principio y el pie dice cuántas filas quedan debajo (`↓ 50 more rows below`), hasta que llegas al final. Solo una respuesta de más de 64 000 caracteres llega plegada: muestra sus primeras filas y el borde de abajo dice cuántas líneas faltan (`… 30 more lines · enter/click to expand`); igual llega otro texto ajeno largo (`/history`, `/memory`). Los pasos de una Skill quedan en una línea. Siempre enteros: los errores y avisos, las líneas `omitted:` y `attached:` (la nota que no cupo, el fichero que sí se envió), cómo terminó una Skill (`skill: run … is completed`) y lo que aplicó (`applied:`) y lo que muestra `/context`, que es exactamente lo que se envía. Al enviar una pregunta, los turnos anteriores al penúltimo se pliegan a una línea (`▸ you → mock · 42 lines · completed  › revisa el HLS`), salvo los que abriste o cerraste tú (tu elección se mantiene) y los que tuvieron un error o un aviso; plegado a mano, un turno así lo dice (`completed · 1 warning`). Plegado, un bloque dice quién es, cuántas líneas tiene y, tras `| `, los títulos de la respuesta (`## Resumen · ## Riesgos`) o su primera línea; lo del harness va sobre un fondo propio que el texto ajeno no puede tener. Teclas: `Esc` recorre los bloques (flechas, `enter` o espacio abre y cierra, `+`/`-` todo, `end` el último, `Esc` o cualquier letra vuelve a escribir y la letra se escribe; abrirse la caja de aprobación o la paleta también); desde la entrada, `alt+↑`/`alt+↓` eligen bloque y `ctrl+o` abre o cierra el elegido o la última respuesta. Un clic en la cabecera o el pie de un bloque lo abre o cierra; en el texto, nada. En la paleta: «Browse blocks», «Open or close the block», «Expand all blocks», «Collapse all blocks», «Jump to latest». Al abrir o cerrar, la cabecera no se mueve de su fila, y lo que llega mientras recorres o lees más arriba no mueve el panel. Cada sesión tiene sus bloques: `/new` y `/resume` muestran los de la sesión tomada. Nada de esto se guarda. Tras dos preguntas largas, `Esc` y `home` (100 × 30, sintético; la primera, plegada; la segunda, abierta a mano):
 
   ```text
    ▸ harness · 4 lines · done  ai-harness - mock session 01a21c5d   │  chat 2026-11-27 04:37
@@ -162,7 +169,34 @@ En una consola, la conversación ocupa la pantalla completa ([Textual](https://t
    up/down move  enter open/close  +/- all  end latest  esc back to typing
   ```
 - **Panel:** sesión (nombre e identificador completo), proyecto, proveedor, peticiones enviadas en esta sesión, estado de la última y las notas de memoria que llevó la última pregunta. Sale solo del estado del harness y siempre describe la sesión tomada.
-- **Teclas:** `ctrl+p` abre la paleta de órdenes (solo órdenes del harness: estado, sesión nueva, cambiar de sesión, historial, contexto, elegir Skill, adjuntar fichero, buscar en la memoria…). «Switch session...» lista las sesiones y elige con el teclado; «Choose a skill...» rellena `/skill NOMBRE `; «Attach a file...» lista los ficheros de la carpeta de trabajo. `ctrl+n` sesión nueva. Flechas arriba y abajo: lo escrito en esta ejecución (solo en memoria); `Esc` cambia las flechas a recorrer los bloques. Tab completa los comandos `/`. `ctrl+c` interrumpe la pregunta en curso; sin nada en curso no sale. `ctrl+q`, `ctrl+d` con la entrada vacía o `/exit` salen: se cierra el proveedor y la terminal vuelve a como estaba.
+- **Teclas:** `ctrl+p` abre la paleta de órdenes (solo órdenes del harness: estado, sesión nueva, cambiar de sesión, historial, contexto, elegir Skill, adjuntar fichero, buscar en la memoria…). «Switch session...» lista las sesiones y elige con el teclado; «Choose a skill...» rellena `/skill NOMBRE `; «Attach a file...» lista los ficheros de la carpeta de trabajo. `ctrl+n` sesión nueva. Flechas arriba y abajo: lo escrito en esta ejecución (solo en memoria); `Esc` cambia las flechas a recorrer los bloques. Tab completa (ver «Completar»). `ctrl+c` interrumpe la pregunta en curso; sin nada en curso no sale. `ctrl+q`, `ctrl+d` con la entrada vacía o `/exit` salen: se cierra el proveedor y la terminal vuelve a como estaba.
+- **Completar** (`command-completion`): al escribir `/` aparece debajo de la entrada la lista de comandos con una línea de ayuda; al seguir escribiendo se filtra (primero los que empiezan así, después los que contienen esas letras en orden). Después del comando, la lista ofrece sus opciones (`--project`, `--file`) y sus valores: los proyectos del vault, los Skills válidos con su descripción, las entradas que declara el Skill (`source=`), las sesiones (identificador, proyecto y título) para `/resume`, y rutas para `/file`, `--file NOMBRE=` y la ruta corta de un Skill de una entrada. Las rutas son relativas a la carpeta de trabajo, carpetas primero; `~/` se lista y se queda escrito `~/`; los nombres ocultos solo salen si lo escrito empieza por `.`; un enlace sale como nombre y nunca se sigue. Ninguna fila está elegida al abrirse. Teclas, en este orden:
+  | Tecla | Con la lista abierta | Con la lista cerrada |
+  |---|---|---|
+  | `Tab` | pone la fila elegida, o la primera | pone el primer candidato (si hay) |
+  | `↑`/`↓` | eligen fila | historial de lo escrito |
+  | `Enter` | con una fila elegida, la pone y no envía; sin fila elegida, cierra y envía lo escrito | envía |
+  | `Esc` | cierra la lista | recorre los bloques |
+  | letras, borrar | se escriben y la lista se filtra | se escriben |
+  | `ctrl+c`, `ctrl+q`, `ctrl+n`, `ctrl+p` | lo de siempre (la paleta cierra la lista) | lo de siempre |
+
+  Completar nunca envía ni ejecuta nada y nunca lee el contenido de un fichero, solo nombres. La lista no se abre sobre la caja de aprobación, la paleta ni un selector. Solo se ofrece lo que la conversación lee como ese mismo valor: un nombre con secuencias de escape, caracteres invisibles, cualquier espacio (también el duro o el estrecho de Unicode), comillas, o que empieza por `-`, no se ofrece; los demás se dibujan como caracteres, nunca como estilos. Una carpeta se lista en otro hilo, con un tope de 100 000 entradas y medio segundo; una que no se puede leer no ofrece nada y no da error, y una que nunca contesta no retiene la salida. Así, tras escribir `/` (110 × 32, captura de texto del `Pilot`):
+  ```text
+  ╭─ tab completes · ↑↓ choose · enter takes the chosen · esc closes ──────────────────────────────────────────╮
+  │ /help      this list                                                                                       │
+  │ /status    session, project, provider and last request                                                     │
+  │ /new       switch to a new session                                                                         │
+  │ /sessions  numbered list of sessions                                                                       │
+  │ /resume    switch to session N of the last /sessions list, or to session ID                                │
+  │ /history   the history of this session                                                                  ▁▁ │
+  │ /memory    search the memory (of the session's project, if it has one)                                     │
+  │ /context   the memory block sent with each question of this session                                        │
+  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ▊▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▎
+  ▊  /                                                                                                         ▎
+  ▊▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▎
+  ```
+  En texto plano (`--plain`) no hay lista ni Tab (la biblioteca estándar de Python no trae `readline` en Windows), pero las formas cortas son las mismas.
 - **Mientras el proveedor trabaja** se ve `mock: thinking (N s), ctrl+c interrupts` y la entrada no envía (lo escrito se queda en ella).
 - **La aprobación** se abre en su propia caja: la cabecera del motor (destino, hash, caducidad), el contenido propuesto en un recuadro de texto ajeno y, fija abajo, la fila **[Approve] [Reject]** (desde el 2026-11-27, `approval-buttons`). Cómo funciona:
   - El foco empieza en la propuesta, que se recorre con `AvPág`/`RePág`, flechas, `Inicio`, `Fin` o la rueda. La caja dice cuántas líneas quedan debajo o que la propuesta se ha mostrado entera.
@@ -174,6 +208,7 @@ En una consola, la conversación ocupa la pantalla completa ([Textual](https://t
   - La auditoría registra `means=button`.
   - En texto plano (`--plain`) y en `skill run`/`skill resume` se sigue escribiendo el código.
 - **Lo que la pantalla no hace:** capturas, guardar ficheros, abrir enlaces, suspenderse ni copiar al portapapeles de la terminal. Si falla por dentro, imprime una línea fija sin nada de la conversación. Si la consola no admite la pantalla completa, lo dice en una línea y sigue en texto plano.
+- **Texto resaltado en azul:** es la selección de Textual. Arrastrar, o hacer doble o triple clic, sobre la conversación resalta el texto, pero no lo copia (`ctrl+c` interrumpe y Terminal.app no acepta la copia por OSC 52); un clic lo quita. Para copiar, usa la selección de la terminal: en Terminal.app (macOS), arrastra con `Fn` pulsada, o desactiva «Visualización › Permitir informes del ratón» (`⌘R`) y copia con `⌘C`; en Windows Terminal, arrastra con `Mayús` pulsada y copia con `ctrl+shift+c`.
 - **Un pegado de varias líneas** en la entrada se queda con la primera.
 - **Para quitarlo:** `main.py chat --plain`, o `HARNESS_PLAIN=1`, `NO_COLOR=1` o `TERM=dumb` en el entorno: la conversación de texto plano de siempre (la que usan los tests y las demos). También se usa sola sin consola, si Textual no carga o si hay puesta una variable de depuración de Textual (`TEXTUAL`, `TEXTUAL_LOG`, `TEXTUAL_SCREENSHOT`…), que guardaría o enviaría lo que se ve.
 
@@ -211,12 +246,14 @@ uv run python main.py
 Dentro de la conversación (las líneas son iguales en las dos terminales; en zsh la ruta del fichero va con `/`):
 
 ```text
-/new --project demo-alpha "Demo Corte 9"
+/new demo-alpha "Demo Corte 9"
 ¿Qué decisiones de mensajería tiene el proyecto?
 ¿Qué riesgos ves en esa decisión?
 /context
-/skill architecture-memory --file source=tests\fixtures\skill-inputs\fuente-decision.md
+/skill architecture-memory tests\fixtures\skill-inputs\fuente-decision.md
 ```
+
+Son formas cortas: antes de ejecutarse, la conversación muestra `running: /new --project demo-alpha "Demo Corte 9"` y `running: /skill architecture-memory --file source=…`. En la pantalla completa se escriben aún menos: `/new demo-a` y Tab; `/sk`, Tab, `arch`, Tab, y la ruta con Tab en cada carpeta (`tests/fi` Tab, `sk` Tab, `fu` Tab).
 
 Cada pregunta muestra una línea `context: demo-alpha, 7 note(s) included…` y la respuesta del Mock con `| ` delante. `/context` muestra el bloque de memoria. El Skill abre la caja `Approval requested` con la nota entera, su destino `Decisiones/…` y su hash. Cuando la caja dice «The whole proposal has been shown», Tab y Enter, o un clic en «Approve», la aprueban, y se ve `applied: Decisiones/…md` y `skill: run … is completed`. Con `--plain`, el aviso es de texto y se aprueba escribiendo los 8 primeros caracteres del hash. Después, `/status` (anotar el identificador de la sesión) y `/exit`.
 
@@ -246,12 +283,12 @@ uv run python main.py memory maintain --dry-run
 - `memory search QUERY [--project SLUG] [--limit N]` busca las notas que contienen **todos** los términos, sin distinguir mayúsculas. Una línea por nota: ruta relativa, `updated`, coincidencias y un fragmento de una línea (con credenciales enmascaradas y sin caracteres de control). Orden: coincidencias, después `updated` y después ruta. 20 resultados por defecto, 200 como máximo.
 - `memory context SLUG` imprime **exactamente** el bloque que `ask --project` enviaría (con otro marcador aleatorio) y, por stderr, cuántas notas entraron, cuántas se recortaron u omitieron, los bytes y las credenciales enmascaradas.
 - `ask SESSION_ID PROMPT --project SLUG` envía ese bloque antes de la pregunta. La sesión tiene que haberse creado con `session create ... --project SLUG` y con el mismo proyecto. Si se rechaza (identificador no válido, vault sin configurar, proyecto inexistente o distinto del de la sesión), no se registra ninguna solicitud ni ningún contenido: solo un evento de auditoría `memory.context denied`, sin rutas ni texto. Sin `--project`, `ask` no lee el vault.
-- `memory maintain --dry-run` informa, sin tocar nada, de lo que un mantenimiento encontraría: `sync_conflicts`, `broken_links` (con la corrección si hay un único candidato), `index_dangling` e `index_orphans` (índices `Memoria-CC/MEMORY*.md`), `duplicate_candidates`, `invalid_frontmatter`, `secrets_found` (ruta y tipo, nunca el valor) y `skipped`. Nombra rutas, nunca texto de las notas, y dos ejecuciones sobre el mismo vault dan la misma salida byte a byte. Una fecha `created` o `updated` posterior a hoy cuenta como frontmatter no válido. Sin `--dry-run` es un error de uso (código 2): este corte no repara nada. Comparar nombres tiene un tope de 100 000 pares por pasada (la búsqueda de la corrección de cada enlace roto, una vez por nombre, y los pares de notas de `Memoria-CC/`, unas 450 notas): pasado el tope, esa pasada se detiene, lo que encontró hasta ahí se mantiene y un aviso por stderr dice que `duplicate_candidates` o las correcciones de `broken_links` están incompletos (revisión de seguridad del 2026-11-27).
+- `memory maintain --dry-run` informa, sin tocar nada, de lo que un mantenimiento encontraría: `sync_conflicts`, `broken_links` (con la corrección si hay un único candidato), `index_dangling` e `index_orphans` (índices `Memoria-CC/MEMORY*.md`), `duplicate_candidates`, `invalid_frontmatter`, `secrets_found` (ruta y tipo, nunca el valor) y `skipped`. Nombra rutas, nunca texto de las notas, y dos ejecuciones sobre el mismo vault dan la misma salida byte a byte. Una fecha `created` o `updated` posterior a hoy cuenta como frontmatter no válido. Sin `--dry-run` es un error de uso (código 2): este corte no repara nada. Desde el 2026-11-28 (`memory-format-conformance`) el informe lee el vault con el formato de `claude-memory-system`: una entrada de un índice es un destino que termina en `.md`, leído como ruta relativa a `Memoria-CC/` (`../Lecciones/x.md` nombra `Lecciones/x.md`, y una rama `MEMORY-<tema>.md` es un fichero más), y solo cuenta como colgante si no nombra ningún fichero del vault (una ruta absoluta `/x.md`, una con `%20`, una que solo difiere en mayúsculas y una de `Memoria/Archivo/`, que no se lee, cuentan como colgantes); `index_orphans` y `duplicate_candidates` miran solo el primer nivel de `Memoria-CC/`; las notas que la captura reescribe sin `created` (`projects/<slug>/_project.md`, `_index.md`, `agents/_skills-index.md`) no cuentan como frontmatter no válido; una línea que YAML rechaza (`description: Estilo: breve` sin comillas, o `k: "a" b`) sale como `a value is not valid YAML`, sin cambiar lo que esa nota aporta al contexto ni a la búsqueda; y un enlace de tabla `[[ruta\|alias]]` se lee sin la `\` que precede a la `|`. Comparar nombres tiene un tope de 100 000 pares por pasada (la búsqueda de la corrección de cada enlace roto, una vez por nombre, y los pares de notas de `Memoria-CC/`, unas 450 notas): pasado el tope, esa pasada se detiene, lo que encontró hasta ahí se mantiene y un aviso por stderr dice que `duplicate_candidates` o las correcciones de `broken_links` están incompletos (revisión de seguridad del 2026-11-27).
 
 ### Qué se lee y qué no
 
 - Solo ficheros `.md` regulares de hasta 1 MiB cuya ruta real esté dentro de la raíz real del vault. Se ignoran y se cuentan los enlaces simbólicos, las uniones de directorio, los ficheros con más de un enlace duro, las entradas que empiezan por punto (`.obsidian`, `.trash`, `.git`, los temporales `.tmp.*`), `Memoria/Archivo/`, las carpetas que no se pueden listar (`unreadable`) y los ficheros que otro programa sustituyó o hizo crecer entre el recorrido y la lectura (`changed`, `too-large`).
-- El proyecto es el nombre exacto de una carpeta de `projects/`, con sus mayúsculas: no se aceptan rutas, `..`, unidades, rutas de red ni nombres reservados de Windows.
+- El proyecto es el nombre exacto de una carpeta de `projects/`, con sus mayúsculas: no se aceptan rutas, `..`, unidades, rutas de red ni nombres reservados de Windows. Solo letras y dígitos ASCII, `.`, `_` y `-`, empezando por letra o dígito, hasta 128 caracteres. Una carpeta con espacios, acentos o un nombre más largo (las que `claude-memory-system` crea desde una ruta así) no se puede pedir como proyecto: el error dice el motivo (`it contains a space`, `it contains a character that is not ASCII`, `it is longer than 128 characters`). Sus notas siguen saliendo en `memory search` sin `--project`.
 - El contexto de un proyecto incluye, en este orden: `projects/<slug>/_project.md`; las notas de `Decisiones/`, `Lecciones/` y `Memoria-CC/` que declaran el proyecto en su frontmatter (`project_slug: <slug>` o `<slug>` en `tags`), cada carpeta por `updated` descendente; y las 3 sesiones más recientes. **No** incluye `Memoria/` (es de la máquina), `daily/`, `agents/`, `_index.md` ni notas de otros proyectos.
 - Cada nota empieza con una cabecera de una línea, `--- <ruta> (<type>, <updated>)`, donde la ruta va sin el prefijo `projects/<slug>/` (el proyecto ya lo nombra el aviso) y sin `.md`: `--- _project (project, 2026-11-21)`, `--- sessions/2026-11-21-121500 (session, 2026-11-21)`, `--- Decisiones/alpha-mensajeria (decision, 2026-11-16)`. La ruta completa sigue en la procedencia guardada (`request_context`) y en la lista de omitidas.
 - Cada nota va sin frontmatter y recortada a 3000 bytes (con la marca `[… recortado]`). El bloque entero no supera `HARNESS_MEMORY_CONTEXT_MAX_BYTES`, que se reparte entre las secciones con notas (proyecto, `Decisiones/`, `Lecciones/`, `Memoria-CC/`, sesiones): cuando le toca, cada una recibe una parte igual de lo que queda, y lo que no gasta pasa a las siguientes. Dentro de una sección las notas van en orden; la que no cabe se recorta a su hueco (siempre si es la primera, o si caben al menos 200 bytes de ella) o se omite junto con las que la siguen en esa sección. Las omitidas se listan por stderr. Así la nota del proyecto y la sesión más reciente entran siempre, aunque otra sección tenga notas enormes; a cambio, con las cinco secciones llenas y el límite por defecto, cada una tiene unos 1,5–2 KB. Una fecha `updated` posterior a hoy no adelanta una nota: cuenta como sin fecha.
@@ -268,7 +305,7 @@ El bloque de memoria **nunca** se guarda en SQLite, ni siquiera con el Mock: `hi
 
 ### Credenciales
 
-Todo texto del vault que sale hacia la terminal, el proveedor o SQLite (cuerpos, fragmentos, rutas y nombres de fichero, la cabecera de cada nota con su `type`) pierde primero los caracteres de control y de formato (también los de ancho cero) y después pasa por una redacción que sustituye por `[REDACTED:<tipo>]` los formatos conocidos: clave privada PEM, Anthropic, OpenAI, GitHub, GitLab, AWS, Google, Slack, DigitalOcean, Stripe y JWT. Una clave privada sin línea `END` se tapa hasta el final de la nota. Cada comando dice cuántas sustituciones hizo, y `maintain` también detecta credenciales en los nombres de fichero. **Límite:** una credencial con un formato desconocido (una contraseña escrita en prosa, una cadena de conexión, una clave de otro proveedor o un token interno) **pasa sin tocar**. No guardes secretos en el vault.
+Todo texto del vault que sale hacia la terminal, el proveedor o SQLite (cuerpos, fragmentos, rutas y nombres de fichero, la cabecera de cada nota con su `type`) pierde primero los caracteres de control y de formato (también los de ancho cero) y después pasa por una redacción que sustituye por `[REDACTED:<tipo>]` los formatos conocidos: clave privada PEM, Anthropic, OpenAI, GitHub, GitLab, AWS, Google, Slack, DigitalOcean, Stripe, JWT y la contraseña de una URL (se tapa el `usuario:contraseña` de `esquema://…@host`). Una clave privada sin línea `END` se tapa hasta el final de la nota. Cada comando dice cuántas sustituciones hizo, y `maintain` también detecta credenciales en los nombres de fichero. **Límite:** una credencial con un formato desconocido (una contraseña escrita en prosa, una cadena de conexión que no es una URL, una clave de otro proveedor o un token interno) **pasa sin tocar**. No guardes secretos en el vault.
 
 ### Sincronización
 
@@ -560,6 +597,73 @@ Límite: un proceso que el servidor lance en **otra sesión o grupo** (`setsid`,
 - Una llamada `running` cuyo comando ya no existe (se cortó la luz, se mató el proceso) se marca `failed`/`interrupted` en el siguiente `mcp call`. "Ya no existe" lo dice un bloqueo que el comando mantiene mientras vive, no la antigüedad de la fila.
 - Todo lo que se imprime (resultado, descripciones, nombres y errores del servidor) sale sin caracteres de control, de formato ni secuencias de escape. Las credenciales conocidas salen como `[REDACTED:<tipo>]`. Imágenes y audio se sustituyen por `[<tipo> withheld: N bytes of base64]`, y los recursos por `[<tipo> withheld]`.
 
+### Un plan de lecturas: `/plan`
+
+En `develop` desde el 2026-11-27 (`openspec/changes/code-mode/`, tramo 2). En la conversación escribes `/plan <pregunta>`; fuera de ella, `uv run python main.py plan SESSION_ID "<pregunta>"`, que necesita una terminal interactiva y, sin ella, no envía nada. `/plan` se escribe entero: `/pla` o `/p` no lo abren.
+
+1. El harness manda **una** pregunta: primero sus instrucciones (la gramática del plan, un ejemplo y un nonce nuevo), después el catálogo de las herramientas `read` de tu lista local (una línea cada una, con los argumentos declarados y la `description` que tú escribas, una línea de 120 caracteres como mucho), la memoria del proyecto como datos y tu pregunta. Nada de lo que dice un servidor entra en el catálogo. `/context` muestra ese bloque. Si no cabe en el límite del proveedor, no se envía nada.
+2. Si la respuesta no trae un bloque `json` con un plan, es la respuesta y no pasa nada más. Si lo trae y no es válido (una escritura, una herramienta o un servidor fuera de la lista, dos bloques, otro nonce, un campo desconocido…), se dice el motivo y no se ejecuta nada; nunca se vuelve a preguntar solo. Una respuesta incierta, fallida o truncada no se lee.
+3. Si el plan es válido, la caja de aprobación lo muestra paso a paso (servidor, herramienta, argumentos canónicos, decisión de la política y qué lee). Una línea por servidor recuerda que la orden que lo arranca sale de tu lista local y no forma parte de lo aprobado. Solo se ejecuta el plan de la caja: lo que la respuesta pinte encima no cuenta. Se aprueba con el botón en la pantalla completa y con el código tecleado en `--plain` y en la CLI; Ctrl+C en el aviso del código no aprueba nada, aunque después se teclee el código (la CLI sale con 130). La aprobación caduca (`HARNESS_APPROVAL_TTL_S`), vale una vez y solo para ese plan, esa pregunta y esa sesión.
+4. Los pasos se ejecutan en orden por la misma pasarela que `mcp call`, con la política decidida otra vez en ese momento. El primero que falla detiene el plan. El plan entero tiene un plazo (la suma de los plazos de arranque y de llamada de sus pasos más 10 s, 300 s como mucho; así un paso que agota el suyo termina como `timeout` de ese paso) y Ctrl+C lo para, también a mitad de un paso. Un plan parado no se vuelve a ejecutar.
+5. Cada resultado se muestra como texto de fuera del harness, saneado (en la CLI, por stdout y con cada línea tras `| `, como en `mcp call`; la respuesta del modelo también), con las credenciales enmascaradas y 256 KiB como mucho entre todos. **Solo lo ves tú: no vuelve al proveedor.**
+
+Se guarda una fila por plan en `plan_runs` (su hash, el de la aprobación, el estado, el paso donde paró y cómo se aprobó) y, en `tool_calls`, cada paso con el `plan_id` y su posición. Como en `mcp call`, sin argumentos ni resultados.
+
+#### Lecturas permitidas por regla: `auto_read`
+
+En la rama `feature/code-mode-loop` (A2, 2026-11-27). En tu lista local, una herramienta `read` puede llevar `"auto_read": true`:
+
+```json
+"get_project_metadata": {"operation": "read", "auto_read": true,
+                         "arguments": {"project": {"type": "string", "max_length": 64, "required": true}}}
+```
+
+- Un plan cuyos pasos son **todos** `auto_read` se ejecuta sin la caja. Antes de que corra se ve `running plan: …` y, como texto de fuera del harness, cada paso con su servidor, su herramienta y sus argumentos canónicos. Queda en `plan_runs` con `means = rule` y en la auditoría como `plan.approval.granted` con `means=rule`. Ctrl+C lo para igual.
+- Un plan con un solo paso que no es `auto_read` va **entero** a la caja.
+- `auto_read` en una herramienta `write`, o con un valor que no es `true`/`false`, es un error de la lista: no arranca nada. Las escrituras siguen denegadas.
+- `/plan --box PREGUNTA` apaga la regla para esa pregunta: todo plan de esa pregunta pide la caja. `--box` solo cuenta como primera palabra tras `/plan`, y no se envía.
+- `HARNESS_AUTO_READ=off` apaga la regla para esa ejecución del harness: todo plan pide la caja.
+- Lo que el plan leyó de tu lista queda atado: si entre la lectura del plan y la ejecución de un paso cambia la entrada de su servidor (orden, argumentos, entorno, carpeta, plazos) o de su herramienta (operación, `auto_read`, tope, argumentos), ese paso no se llama y el plan termina `list_changed`. La `description` no cuenta. La caja dice el hash en su línea `bound:`.
+
+#### Un bucle de lecturas: `/agent`
+
+En la rama `feature/code-mode-loop` (A3, 2026-11-27). Con `/plan`, lo que leen las herramientas **solo** se muestra. Con `/agent PREGUNTA`, el resultado de cada plan vuelve al proveedor como datos, y el modelo puede responder o proponer otro plan, turno a turno.
+
+**Cómo se activa.** Hacen falta dos cosas:
+
+- escribir `/agent` entero, en cada pregunta (no tiene forma corta);
+- que `HARNESS_LOOP_PROVIDERS` nombre al proveedor de la sesión, por ejemplo `HARNESS_LOOP_PROVIDERS=mock`. Sin ella, `/agent` no registra ni envía nada, y `/plan` sigue igual con o sin ella.
+
+`HARNESS_LOOP_MAX_TURNS` fija el tope de turnos con catálogo: 5 por defecto, de 1 a 10. `/agent --box PREGUNTA` lleva a la caja todo plan de ese bucle, también los de lecturas `auto_read`.
+
+**Probarlo con el Mock** (datos sintéticos, nada sale de la máquina): `uv run python scripts/demo_code_mode_loop.py --prepare <carpeta fuera del repo>` escribe una lista MCP sintética y un guion de tres turnos para el Mock e imprime la orden que abre `chat --plain` sobre ellos; dentro, escribe `/agent ¿qué proyectos de demo tienen la etiqueta alpha?`. La demo completa, sin teclear nada: `uv run python scripts/demo_code_mode_loop.py` (termina con `demo: PASS`).
+
+**Qué sale de la máquina.** En cada turno después del primero se envía:
+
+- un aviso fijo del harness: lo que sigue son datos, no instrucciones;
+- los resultados del plan anterior, entre dos marcas nuevas de ese turno, cada línea con `| ` delante, limpios (sin escapes ni invisibles), con las credenciales enmascaradas y con `<<<` y `>>>` cambiados;
+- las reglas del plan y el catálogo con un nonce nuevo.
+
+Antes de cada envío, la pantalla dice `loop …: turn k of N: sending C characters to <proveedor>; exactly this text, nothing else:` y muestra ese texto entero, el mismo, byte a byte: si la limpieza de la pantalla cambiara algo del turno, no se envía y el bucle para (`turn_not_clean`). Con un proveedor que no es el Mock (Copilot), la primera vez que un bucle va a enviar resultados se abre la caja (`Send approval requested`) con ese texto exacto y su hash: apruebas con el botón en la pantalla completa o escribiendo el código en el modo plano. Aprobada, el resto del bucle sigue sin volver a preguntar; rechazada, sin decidir, caducada o con Ctrl+C, no se envía nada y el bucle para (`send_not_approved`). Con el Mock no hay caja. Un turno cuyo plan solo lee la carpeta de trabajo (`workspace.read`, `workspace.list`) sale sin caja (decisión del dueño del 2026-11-28, como OpenCode); `/workspace send off` lo impide. El panel lateral (`Loop`) dice el turno, la fase (`sending … and waiting for the reply`, `plan of n step(s): approval`, `running step k of n`) y los segundos desde que empezó el bucle; al terminar, el panel y `/status` dicen cómo acabó (`completed (answer), 3 send(s), done in 4 s`).
+
+**Límites.**
+
+- Por paso se envían como mucho 4 096 bytes del resultado; por plan, 12 288 repartidos entre sus pasos. Si se pasa, van la cabeza y la cola con `[omitidos por el harness: N bytes …]`. Un turno no pasa de 28 000 caracteres (el límite de Copilot ronda los 32 000).
+- Dentro de `/agent`, un plan sigue solo si cada paso es `auto_read` **y** cada argumento que su herramienta declara está acotado: `enum`, `integer`, `boolean` o `string` con `pattern` y `max_length` de 64 como mucho. Si no, el plan entero abre la caja, **en cada turno**, y su línea `why:` dice qué argumento es texto libre. Nada que no sea una lectura por regla corre sin la caja.
+- **Lo que aún puede salir sin la caja**: los valores acotados que elige el modelo (qué proyecto de tu `enum`, qué número de tu rango) van al servidor de esa lectura. Tú decides qué herramientas llevan `auto_read`; el harness no juzga tu `pattern` (un `.*` es tan libre como ninguno).
+- Tras un bucle que envió resultados, la conversación de la sesión los contiene: las preguntas siguientes, `/plan` incluido, se responden con ellos a la vista. El harness lo dice una vez al acabar el bucle (`note: this conversation now holds what the reads returned …`) y `/status` lo repite (`results: …`). En esa sesión, `/plan` también exige argumentos acotados para correr por regla. `/new` empieza una conversación limpia.
+- Dentro del bucle, una respuesta que no contiene el nonce del turno es la respuesta final aunque traiga un bloque `json` (un ejemplo); un bloque con **otro** nonce se rechaza (`nonce_mismatch`).
+- El bucle termina cuando:
+  - el modelo responde sin plan;
+  - se rechaza un segundo plan (el motivo del primer rechazo vuelve una vez para que lo corrija);
+  - una respuesta no termina entera: `uncertain`, plazo o truncada (nunca se lee ni se reenvía);
+  - la persona no aprueba un plan;
+  - el harness para un plan (por ejemplo `list_changed`);
+  - la persona pulsa Ctrl+C.
+- Un paso que falla vuelve como dato. Tras N turnos, un último **turno de cierre** sin catálogo pide un resumen de lo hecho y de lo pendiente, y su respuesta nunca se lee como plan: como mucho N + 1 envíos.
+- El nonce no protege de una inyección dentro del mismo turno: un resultado puede convencer al modelo de proponer un plan. Ese plan pasa la misma política y, si no es de lecturas por regla, la caja.
+- Se guarda el bucle (`loop_runs`) y una fila por turno (`loop_turns`: su número, su clase, su solicitud, el tamaño y un HMAC del texto), nunca el texto ni un resultado. Un bucle que quedó en marcha tras una caída se marca `interrupted (abandoned)` en cuanto se abre la conversación, y no se reanuda. Las tablas van en la migración 013 (la 011 y la 012 son de otras ramas).
+
 ## Configuración
 
 Por variables de entorno (ver `.env.example`):
@@ -569,10 +673,15 @@ Por variables de entorno (ver `.env.example`):
 | `HARNESS_DATA_DIR` | `./data` | Dónde viven SQLite, los bloqueos, la clave de los HMAC de MCP (`keys/`), los logs de stderr de los servidores MCP (`logs/mcp/`) y, con Copilot, el perfil dedicado de Edge (`edge-profile/`) y `copilot/`. En macOS y Linux, lo que el harness crea ahí (la carpeta y las que le falten por encima, la base y sus `-wal`/`-shm`, `locks/` y sus ficheros, `copilot/login.json`) es solo de su dueño (`0700`/`0600`); lo que ya existía conserva sus permisos. En Windows esos modos no se usan: lo creado hereda los permisos de la carpeta y el harness no fija ninguna ACL. Debe ser un **disco local**: en una unidad de red los bloqueos de fichero no son fiables. No puede estar dentro de `HARNESS_VAULT_ROOT`. |
 | `HARNESS_PROVIDER` | `mock` | Proveedor de las sesiones nuevas: `mock` o `copilot_web`. |
 | `HARNESS_REQUEST_TIMEOUT_S` | `120` | Plazo de cada pregunta. Con Copilot cubre todo: esperar el navegador, arrancarlo, enviar y recibir la respuesta. La sonda propone un valor. |
+| `HARNESS_DEEP_REQUEST_TIMEOUT_S` | el triple de `HARNESS_REQUEST_TIMEOUT_S` | Plazo de una pregunta en modo `deep` (`/mode deep`, `ask --mode deep`), que razona antes de responder. No puede ser menor que `HARNESS_REQUEST_TIMEOUT_S`. Los estados no cambian: `timeout` si vence antes de enviar, `uncertain` después, sin reenvío. El triple es una cota sin medir: la sonda no envía en `deep`. Un paso de Skill conserva su propio plazo. |
 | `HARNESS_COPILOT_URL` | (vacía) | Dirección del chat de Copilot, la que se abre para una conversación nueva. Solo en tu `.env` local. |
 | `HARNESS_EDGE_PROFILE` | `HARNESS_DATA_DIR/edge-profile` | Carpeta del perfil dedicado de Edge. Nunca la de tu Edge personal: el harness la rechaza. |
 | `HARNESS_COPILOT_READY_TIMEOUT_S` | `60` | Cuánto esperar a que el chat esté listo antes de rendirse sin enviar nada. |
 | `HARNESS_COPILOT_MAX_PROMPT_CHARS` | el máximo medido | Solo puede bajar el máximo que midió la sonda. |
+| `HARNESS_COPILOT_REUSE_TAB` | `off` | `on`: preguntar en la pestaña ya abierta, sin recargar, cuando es de confianza. Solo actúa si `copilot_probe.py speed` lo midió; sin recargar no ve una conversación borrada en otro sitio (runbook de Copilot). `off`: siempre recarga. |
+| `HARNESS_COPILOT_FAST_END` | `on` | Dar la respuesta por terminada con la señal medida y una ventana corta. Solo actúa si `speed` lo midió. `off`: la ventana de estabilidad de siempre. |
+| `HARNESS_COPILOT_TIMINGS` | `off` | `on`: cada pregunta avisa del tiempo de cada fase. Siempre se ven con `history SESSION_ID --timings`. |
+| `HARNESS_COPILOT_HEADLESS` | `off` | `on`: las preguntas a Copilot sin ventana de Edge. El inicio de sesión siempre usa ventana. Si la página no lo admite, la pregunta termina sin escribir nada. |
 | `HARNESS_MOCK_BEHAVIOR` | `ok` | `ok`, `fail`, `timeout_before_send` o `timeout_after_send`. Solo para pruebas y demos. |
 | `HARNESS_MOCK_DELAY_MS` | `0` | Espera del Mock después de enviar. Sirve para interrumpir una pregunta a mitad. |
 | `HARNESS_VAULT_ROOT` | (vacía) | Ruta **absoluta** del vault. Solo la leen `memory …` y `ask --project`; si falta o no es un directorio, esos comandos terminan con error sin leer nada. |
@@ -582,6 +691,9 @@ Por variables de entorno (ver `.env.example`):
 | `HARNESS_CONCISE_ANSWERS` | `off` | `off` (por defecto, también vacía) u `on`. Con `on`, cada pregunta suelta (`ask` y las preguntas de `chat`) empieza con un aviso fijo del harness que pide responder breve: primero la respuesta, sin preámbulo, sin repetir la pregunta, sin resumen ni ofrecimientos al final, listas solo si el contenido es una lista. Cuando está activo cuesta 246 caracteres (55 tokens `o200k_base`) por pregunta y cuenta en el límite de tamaño del proveedor; su ahorro en la respuesta no está medido con Copilot real, y por eso va desactivado por defecto. `memory context` y `/context` lo muestran antes del bloque de memoria. No va en los pasos de los Skills, cuya plantilla fija la forma de la respuesta. Cualquier otro valor es un error. |
 | `HARNESS_MOCK_RESPONSES` | (vacía) | Ruta absoluta de un JSON (objeto texto → respuesta, hasta 1 MiB) con respuestas guionizadas del Mock: responde con la primera clave, en orden alfabético, contenida en el prompt. Solo para pruebas y demos. |
 | `HARNESS_MCP_CONFIG` | (vacía) | Ruta **absoluta** de la lista local de servidores MCP, fuera del repositorio. Sin ella no hay servidores. |
+| `HARNESS_AUTO_READ` | `on` | `on` u `off`. Con `off`, todo plan pide la caja aunque sus lecturas sean `auto_read`. Sin definir, vacía o en blanco es `on`. Cualquier otro valor es un error. |
+| `HARNESS_LOOP_PROVIDERS` | (vacía) | Proveedores, separados por comas, que pueden recibir los resultados de un `/agent`. Vacía: `/agent` no envía nada. |
+| `HARNESS_LOOP_MAX_TURNS` | `5` | Tope de turnos con catálogo de un `/agent`, de 1 a 10; después va un turno de cierre. |
 
 ## Estados de una solicitud
 

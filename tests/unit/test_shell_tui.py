@@ -182,6 +182,11 @@ async def test_ctrl_c_interrupts_the_question_not_the_screen(tmp_path):
         await tui.until(pilot, lambda: "thinking" in str(
             tui.app.query_one("#working", Static).render()))
         assert tui.app.focused is tui.app.query_one("#prompt")
+        # "thinking" is shown before the request is recorded and sent; a Ctrl+C then is told
+        # as "failed before the prompt was sent" (a loaded machine, 2026-11-28). Wait for the
+        # send itself (`on_sent`: running), the moment after which it is uncertain.
+        await tui.until(pilot, lambda: _query(tmp_path, "SELECT status FROM requests")
+                        == ["running"])
         await pilot.press("ctrl+c")
         await tui.until(pilot, lambda: any("is uncertain" in t for t in tui.blocks("harness")))
         await tui.ready(pilot)
@@ -347,7 +352,7 @@ def _skill_tui(tmp_path, provider=None, **options) -> tuple[Tui, WriteEffect]:
 
 async def _approval(tui, pilot) -> None:
     await tui.send(pilot, SKILL_LINE)
-    await tui.until(pilot, lambda: isinstance(tui.app.screen, ApprovalScreen))
+    await tui.approval_box(pilot)  # painted: its widgets exist (not just pushed)
     await pilot.pause(0.05)
 
 

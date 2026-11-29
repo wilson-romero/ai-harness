@@ -22,7 +22,15 @@ Decisiones posibles: **aceptado** (se convive con ello, escrito), **arreglar** (
 
 - **Qué:**
   - En un PC personal con Windows, sobre `develop` = `57c413d` (2026-11-27): la batería sin tests de navegador dio 1592 pasados, 17 omitidos y 1 fallo por carga (`tests/integration/test_mcp_cli.py::test_a_tool_that_never_ends` venció su plazo y pasó 5 de 5 solo); todas las demos, `demo: PASS`. Los tests con marca `edge` **no se ejecutaron** (NOT RUN, falta de disco), así que Copilot Web, el lanzador de Edge y su sandbox no se han probado en Windows.
-  - Lo que solo existe en `feature/hardening` (la comprobación de la matriz, los tests de la revisión independiente del 2026-11-25 y las correcciones de la revisión de seguridad del 2026-11-27) no se ha ejecutado en Windows (NOT RUN).
+  - Segunda ejecución, sobre `develop` = `79cde60` (2026-11-27, Windows 11, con Edge): 5 fallos sin navegador y 1 con Edge.
+    - Tres son del producto: `private_file` ante una carpeta (otro error que en POSIX), el armado de la caja de aprobación solo por reloj (unas teclas llegadas tras el plazo aprobaron en una máquina lenta) y el perfil de Edge en uso, que en Windows no se reconocía.
+    - Dos son tests que no esperaban a la caja montada.
+    - Las correcciones (`bugfix/windows-parity-2`) se sostienen en Windows en la tercera ejecución.
+  - Tercera ejecución, sobre `develop` = `a9c51fe` (2026-11-27, Windows 11, con Edge y con `feature/hardening` mergeado): 2321 pasados y 3 fallos sin navegador; 188 pasados y 1 fallo con Edge. `sec-matrix: PASS` y las 10 demos en `demo: PASS`.
+    - Uno es del producto: una recogida de `scripts/check_sec_matrix.py` fuera de plazo terminaba en `PermissionError` y dejaba su carpeta temporal, porque el lanzador de uv deja vivo unos milisegundos al intérprete real con el fichero abierto.
+    - Uno es un test que contaba todos los hilos del proceso, y otro un test de plazo del plan con un servidor sintético lento en arrancar (lo corrige otra rama).
+    - El de Edge (la página no estuvo lista a tiempo en la primera pregunta de un caso de `response-mode`) no se ha reproducido y su causa no está confirmada; el mensaje dice ahora qué mostraba la página y qué plazo cortó la espera.
+    - Las correcciones de esta ronda están en `bugfix/windows-parity-3`: su ejecución en Windows está **NOT RUN**.
   - El defecto de `v0.2.0` con la clave de los HMAC MCP está corregido en `0.2.1`. Para recuperar una instalación de `0.2.0` afectada, con ningún proceso del harness en marcha se borra `keys/mcp-args.key` y el siguiente `mcp call` crea otra; los HMAC guardados antes no se pueden comparar con los nuevos.
   - Probado solo en macOS, porque en Windows esos tests se omiten por capacidad: el rechazo de enlaces simbólicos, el informe de carpetas ilegibles y las comprobaciones de permisos (`0600`/`0700`, dueño de la lista MCP). Las uniones de directorio no las crea ningún test. **En Windows los modos `0600`/`0700` no se usan y el harness no fija ni comprueba ACL** (clave HMAC, logs, lista MCP, directorio de datos, base de datos, bloqueos y `copilot/login.json`): lo creado hereda los permisos de la carpeta padre.
   - Confirmaciones opcionales en Windows sin hacer: `mcp-gateway` 5.3, `skill-engine` 7.6, `architecture-skills-llm` 6.6 y 7.11 (vault en OneDrive), `copilot-web-provider` 7.4.
@@ -115,6 +123,58 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Qué:** la allowlist de URL compara solo el nombre del host (no el esquema ni el puerto); algunas opciones predeterminadas de Playwright siguen activas y conviene revisarlas; el cuerpo de una nota puede imitar la cabecera de nota del contexto de memoria; el listado de decisiones aplica su tope antes de filtrar y la deduplicación por hash de origen no se vuelve a comprobar bajo el bloqueo; una carrera en la recuperación puede pasar a `uncertain` una sesión ya cerrada; el guard de seguridad pública tiene huecos (ficheros en UTF-16, nombres de fichero de credenciales, cambios de tipo, y el hook es opcional); no hay una edad mínima para las dependencias nuevas; y varias asperezas menores (el entorno completo del proceso de sesión MCP, un doble Enter rápido en la pantalla completa, Ctrl+C durante la espera de un efecto ocupado).
 - **Riesgo:** cada uno debilita un control sin un camino de ataque demostrado en el modelo de amenaza del proyecto (una sola persona, su propia cuenta).
 - **Decisión:** pendiente de Wilson: cada uno, si se aborda, en un change propio.
+- **Dueño:** Wilson.
+
+## 15. Un motivo del proveedor anterior al envío se pierde si el plazo vence mientras Edge se cierra
+
+- **Qué:**
+  - Condición exacta: el proveedor de Copilot Web lanza, antes de enviar nada, `AuthenticationRequired` (`_sign_in_needed`: la página pide iniciar sesión) o el `ProviderError` de la página de invitado. Al salir, ese error atraviesa el cierre de Edge (`close_owned`), y el cierre dura más que lo que queda hasta el plazo de la pregunta, que es la reserva de `min(SHUTDOWN_S, 25 %)` de `HARNESS_REQUEST_TIMEOUT_S`, 2 s con 8 s.
+  - El plazo del servicio vence durante el cierre, y la pregunta termina en `timeout` con «the deadline expired before the prompt was sent» en vez de su motivo. Un `AuthenticationRequired` debería terminar en `authentication_required`, con la sesión en ese estado y el consejo de `copilot login`.
+  - Solo el «not ready in time» (`ProviderTimeout`) viaja con la cancelación desde `bugfix/windows-parity-3` (`copilot-web-provider` 10.3).
+- **Riesgo:** no se envía nada y no se reintenta solo, así que no hay duplicado ni pérdida de datos. La persona ve un plazo genérico en vez de «inicia sesión» o «la dirección es la página de invitado», y la sesión no queda marcada como `authentication_required`.
+- **Decisión:** pendiente de Wilson; fuera del alcance de la ronda de paridad con Windows, que solo cubre el motivo de `timeout`. El arreglo natural es llevar cualquier motivo previo al envío con la cancelación y que el servicio lo clasifique por su tipo.
+- **Dueño:** Wilson.
+
+## 16. Carpeta de trabajo: la carrera que queda abierta y Windows sin ejecutar (rama `feature/workspace-tools`)
+
+- **Qué:**
+  - **La carrera.** Entre el paseo componente a componente y la apertura de un fichero de la carpeta de trabajo, otro proceso con la cuenta de la persona puede cambiar una carpeta intermedia por un enlace. El harness detecta:
+    - el cambio del fichero mismo: la identidad sobre el descriptor, `O_NOFOLLOW` y la nueva resolución dentro de la carpeta;
+    - el de la carpeta raíz: su identidad se comprueba al principio de cada llamada (no durante ella).
+
+    Pero no puede cerrar la ventana de las carpetas intermedias: `os.open` no admite `dir_fd` en Windows, así que no hay `openat` portable.
+  - **Windows.** En Windows no se ha ejecutado nada de los tramos B1 y B2 (NOT RUN). Las uniones reales, `st_nlink` en NTFS, los nombres cortos 8.3, los flujos alternativos y las rutas largas se rechazan por regla y se prueban simulados en macOS.
+  - **El plazo de una llamada (revisión de `d0a65d8`, hallazgo 5).** Una llamada de `/plan` o `/agent` espera como mucho `call_timeout_s` (10 s) y Ctrl+C o el plazo del plan la cortan, pero lo que se acota es la **espera**: un `read` o un `list` sobre un disco de red que no contesta queda bloqueado dentro del sistema en un hilo aparte, que no se puede cancelar, hasta que el sistema responde (después su resultado se descarta). `main.py workspace` y la elección de la carpeta (`--root`, `/workspace`, con su búsqueda de un segundo camino) no tienen plazo: sobre un disco así, se quedan esperando.
+  - **El segundo camino a una carpeta protegida (hallazgo 1).** Se listan tres niveles de carpetas (la elegida, sus subcarpetas y las de estas); un segundo camino más profundo no se ve. Desde `bugfix/windows-parity-5` la búsqueda tiene tope de entradas y de tiempo, y al alcanzarlo **rechaza** la carpeta (`too_large_to_check`); antes paraba a las 2 000 carpetas y aceptaba sin decir nada. Desde `bugfix/workspace-root-bound` el tope es de 1 000 000 de entradas (antes 100 000, que rechazaba un `node_modules` de 1 200 paquetes de 90 entradas; ese se acepta ahora en 0,066 a 0,074 s en macOS, Apple M5) y sigue en 5 s. Una carpeta con más entradas en esos tres niveles se rechaza aunque sea un proyecto legítimo. El tope de tiempo depende de la carga de la máquina: en una máquina muy cargada, una carpeta grande puede rechazarse una vez y aceptarse la siguiente. Los puntos de montaje **dentro** de la carpeta se atraviesan sin aviso. Las rutas de red y de dispositivo de Windows (`\\?\GLOBALROOT\…`, `\\localhost\C$\…`) se rechazan por su forma; que no haya otra en Windows no se ha comprobado (NOT RUN).
+  - **Lo que vuelve al proveedor (tramo B2; sin paso de consentimiento desde B2-12, decisión del dueño del 2026-11-28).** Dentro de `/agent`, un fichero hostil de la carpeta puede convencer al modelo de leer otro fichero normal de ella y de mandar su contenido en la vuelta siguiente, sin caja. Lo acotan las reglas fijas, el tope de 4 KiB por paso, que cada vuelta se muestra antes de salir y `/workspace send off`, pero no se impide.
+- **Riesgo:**
+  - un proceso local que ya tiene la cuenta de la persona podría hacer leer al harness un fichero de fuera de la carpeta. Ese proceso podría leerlo igualmente sin el harness;
+  - con el envío encendido por defecto, el texto de un fichero normal de la carpeta puede llegar al proveedor sin que la persona lo pidiera expresamente;
+  - una diferencia de conducta del sistema en Windows que la simulación no reproduzca.
+- **Decisión:** aceptado. El atacante de este diseño es el contenido de la carpeta, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-tools/tasks.md` 8.1 y 8.2.
+- **Dueño:** Wilson.
+
+## 17. La batería de Edge en Windows: temporales que se acumulan y un coste que se dobló
+
+- **Qué** (medido por Wilson en Windows sobre `develop` = `1f8b275`, 2026-11-28; anotado en `bugfix/windows-parity-5`, sin arreglar):
+  - Edge deja sus propias carpetas temporales (`edge_DO_*`, `msedge_*`, `Importer_*`) en el temporal del sistema y se acumulan entre ejecuciones: 317 carpetas, 0,26 GB;
+  - la batería de Edge tardó en Windows el doble tras `tests/integration/test_copilot_turn_speed.py`: 3 781 s frente a 1 904 s, con un `basetemp` de 7,7 GB frente a 3,7 GB. No se ha medido qué tests se llevan el aumento.
+- **Riesgo:** disco que se llena en el PC de pruebas y una batería de Edge que tarda más de una hora; ninguno toca la seguridad del producto.
+- **Decisión:** pendiente de Wilson. Primero medir (`--durations` y el tamaño de cada carpeta de `basetemp`) antes de cambiar nada.
+- **Dueño:** Wilson.
+
+## 18. Escribir en la carpeta de trabajo: la ventana antes de publicar, sin cerrojo y Windows sin ejecutar (rama `feature/workspace-write`)
+
+- **Qué:**
+  - **La ventana.** Justo antes de publicar se comprueba otra vez la identidad de la carpeta y del fichero (y, en una edición, su SHA-256), pero entre esa comprobación y `os.link`/`os.replace` quedan milisegundos en los que otro proceso con la cuenta de la persona puede cambiar la carpeta por un enlace. Lo mismo que en la deuda 16: no hay `openat` portable.
+  - **Sin cerrojo entre procesos.** Dos harness que escriban el mismo fichero se detectan por hash (`changed_since_prepare`), no se excluyen.
+  - **Windows.** NOT RUN: `os.replace` sobre un fichero abierto por otro programa (`target_busy`), `os.link` en NTFS y FAT (en un sistema sin enlaces duros, `write` falla con `write_failed`), los bits de permiso y la copia previa con los permisos heredados.
+  - **El contenido aprobado.** Lo que la persona aprueba puede ser ejecutado después por otra herramienta; el harness no lo examina más allá de credenciales e invisibles, y solo rechaza los ficheros que Python ejecuta por sí solo (`*.pth`, `sitecustomize.py`, `usercustomize.py`, `site-packages/`).
+  - **`--read-sha256` es un bloqueo optimista.** En la CLI, citar el hash prueba que el fichero no cambió desde ese hash, no que la persona lo leyera.
+  - **La copia previa de una escritura rechazada.** Se guarda antes de publicar, así que también existe para una publicación que luego se rechaza; `/undo` (`workspace-undo`) solo usa la de una fila `applied` (`tests/unit/test_workspace_undo.py::test_an_uncertain_last_write_is_not_undone`). La misma ventana de milisegundos vale para `/undo`, que publica por el mismo camino.
+  - **Temporales de un proceso matado.** Si el harness muere entre crear el temporal y publicar, `.<nombre>.ai-harness-<hex>.tmp` queda en la carpeta y `list`/`read` lo muestran hasta la siguiente escritura de ese fichero, que lo borra si tiene más de 60 s.
+- **Riesgo:** un proceso local con la cuenta de la persona podría hacer que el harness publique en otra carpeta durante esos milisegundos; ese proceso podría escribir ahí igualmente sin el harness.
+- **Decisión:** aceptado, como la deuda 16: el atacante del diseño es el contenido de la carpeta y lo que propone el modelo, no un proceso concurrente. Las órdenes para el PC de pruebas están en `docs/runbook/workspace-tools.md` («Windows») y en `openspec/changes/workspace-write/tasks.md` 7.5.
 - **Dueño:** Wilson.
 
 ## Fuera del alcance: aplazado (proyecto educativo)

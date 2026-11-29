@@ -7,6 +7,7 @@ import inspect
 import re
 import sqlite3
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid7
@@ -31,15 +32,17 @@ from harness.core.errors import (
 )
 from harness.memory.context import ProjectContext, compose_prompt
 from harness.memory.paths import validate_project_slug
+from harness.core.response_mode import ResponseMode, parse_mode
 from harness.text.safe_text import safe_foreign_line
 from harness.providers.base import (
     AuthenticationRequired,
     LLMProvider,
+    ModeUnavailable,
     PromptTooLong,
-    ProviderError,
     ProviderUncertain,
     RemoteConversationLost,
     RemoteConversationTaken,
+    timeout_on_its_way,
 )
 from harness.providers.registry import ProviderFactory
 from harness.storage import repositories as repo
@@ -62,25 +65,52 @@ def is_valid_unicode(text: str) -> bool:
 REMOTE_REF = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
+CONCISE_NOTICE_NAME = "the concise-answer notice"
+PLAN_NOTICE_NAME = "the plan instructions and catalogue"  # code-mode D8
+# What a caller records about a request in the very transaction that records it (code-mode
+# A3: the turn of a loop). It gets the connection and the new request's id.
+RequestLink = Callable[[sqlite3.Connection, UUID], None]
+
+
 def _own_share(sent_text: str, prompt: str, context: ProjectContext | None,
-               notice: str | None) -> str:
+               notice: str | None, notice_name: str = CONCISE_NOTICE_NAME) -> str:
     """How much of an over-long prompt is the person's and how much the harness's own, so the
     size error does not blame the question for the notice and the memory block."""
-    own = [name for name, present in (("the concise-answer notice", notice is not None),
+    own = [name for name, present in ((notice_name, notice is not None),
                                       ("the project memory", context is not None)) if present]
     if not own:
         return f"All {len(sent_text)} characters are your text"
-    hint = " (HARNESS_CONCISE_ANSWERS=off removes the notice)" if notice is not None else ""
+    hint = (" (HARNESS_CONCISE_ANSWERS=off removes the notice)"
+            if notice is not None and notice_name == CONCISE_NOTICE_NAME else "")
+    if notice is not None and notice_name == PLAN_NOTICE_NAME:
+        hint = f" ({notice_name}: {len(notice)} characters)"
     return (f"Your text is {len(prompt)} characters; the other {len(sent_text) - len(prompt)} "
             f"are the harness's own: {' and '.join(own)}{hint}")
 
 
 def accepts_events(provider: LLMProvider) -> bool:
     """Whether the provider's `ask` takes the optional `events` argument (design D5)."""
+    return _accepts(provider, "events")
+
+
+def _accepts(provider: LLMProvider, keyword: str) -> bool:
     try:
-        return "events" in inspect.signature(provider.ask).parameters
+        return keyword in inspect.signature(provider.ask).parameters
     except TypeError, ValueError:
         return False
+
+
+def check_mode(provider: LLMProvider, mode: ResponseMode) -> None:
+    """Whether the provider can set `mode`, without effects (response-mode D1): `auto` always;
+    the others only through the provider's own `check_mode`."""
+    if mode is ResponseMode.AUTO:
+        return
+    check = getattr(provider, "check_mode", None)
+    if check is None:
+        raise ModeUnavailable(
+            f"provider {provider.name!r} has only the automatic mode; it cannot set {mode}"
+        )
+    check(mode)
 
 
 def parse_session_id(raw: str) -> UUID:
@@ -104,8 +134,12 @@ class SessionService:
         timeout_s: float,
         *,
         answer_notice: str | None = None,
+        deep_timeout_s: float | None = None,
     ) -> None:
         self._conn = conn
+        # The deadline of a question in `deep` mode without one of its own (response-mode D6).
+        self._deep_timeout_s = timeout_s if deep_timeout_s is None else max(deep_timeout_s,
+                                                                            timeout_s)
         # Sent first with every plain question (`ask`, `ask_taken`), never with a Skill step
         # (prompt-economy D3). None: no notice.
         self._answer_notice = answer_notice
@@ -183,6 +217,9 @@ class SessionService:
     def list_sessions(self) -> list[Session]:
         return repo.list_sessions(self._conn)
 
+    def recent_sessions(self, limit: int) -> list[Session]:
+        return repo.recent_sessions(self._conn, limit)
+
     def history(self, raw_session_id: str) -> list[HistoryEntry]:
         session = self._require_session(raw_session_id)
         return repo.history(self._conn, session.session_id)
@@ -244,10 +281,17 @@ class SessionService:
         )
 
     async def ask(
-        self, raw_session_id: str, prompt: str, context: ProjectContext | None = None
+        self,
+        raw_session_id: str,
+        prompt: str,
+        context: ProjectContext | None = None,
+        *,
+        mode: str | None = None,
     ) -> LLMResponse:
-        """Ask a question. With `context`, the memory block goes before it but is never stored."""
+        """Ask a question. With `context`, the memory block goes before it but is never stored.
+        With `mode`, the session's response mode is set first and kept (response-mode D10)."""
         session = self._require_session(raw_session_id)
+        chosen = parse_mode(mode) if mode is not None else None
         if not prompt.strip():
             raise InvalidInput("the prompt must not be empty")
         if not is_valid_unicode(prompt):
@@ -261,13 +305,53 @@ class SessionService:
             raise SessionBusy(f"session {session.session_id} already has a question in progress")
         try:
             return await self._ask_locked(session.session_id, provider, prompt, context,
-                                          notice=self._answer_notice)
+                                          notice=self._answer_notice, set_mode=chosen)
         finally:
             lock.release()
 
     @property
     def timeout_s(self) -> float:
         return self._timeout_s
+
+    @property
+    def longest_timeout_s(self) -> float:
+        """The longest deadline a question may get: the one of `deep` (response-mode D6)."""
+        return max(self._timeout_s, self._deep_timeout_s)
+
+    def set_mode(
+        self, session_id: UUID, provider: LLMProvider, raw_mode: str | ResponseMode
+    ) -> ResponseMode:
+        """Set the session's response mode, for a caller that holds the session or is about to
+        ask in it (response-mode D1, D5). It only writes the session row and an audit event:
+        nothing is sent and the provider opens nothing. A mode the provider cannot set is
+        refused and nothing changes."""
+        mode = raw_mode if isinstance(raw_mode, ResponseMode) else parse_mode(raw_mode)
+        session = self._require_session(str(session_id))
+        check_mode(provider, mode)
+        with transaction(self._conn):
+            repo.set_session_mode(self._conn, session.session_id, mode)
+            repo.insert_audit(
+                self._conn,
+                event_type="session.mode",
+                outcome=mode.value,
+                actor="cli",
+                session_id=session.session_id,
+            )
+        return mode
+
+    def last_request_modes(
+        self, session_id: UUID
+    ) -> tuple[ResponseMode | None, ResponseMode | None] | None:
+        """(requested, confirmed) mode of the session's last request, or None without one."""
+        requests = repo.session_requests(self._conn, session_id)
+        if not requests:
+            return None
+        return repo.request_modes(self._conn, session_id).get(requests[-1][0])
+
+    def request_modes(
+        self, session: Session
+    ) -> dict[str, tuple[ResponseMode | None, ResponseMode | None]]:
+        return repo.request_modes(self._conn, session.session_id)
 
     def requests(self, session: Session) -> list[tuple[str, str, str]]:
         return repo.session_requests(self._conn, session.session_id)
@@ -310,6 +394,58 @@ class SessionService:
         return await self._ask_locked(session.session_id, provider, sent, context,
                                       stored_text=prompt, notice=self._answer_notice)
 
+    async def ask_plan(
+        self,
+        session_id: UUID,
+        provider: LLMProvider,
+        question: str,
+        instructions: str,
+        context: ProjectContext | None = None,
+        *,
+        attachment: str | None = None,
+        stored_text: str,
+        link: RequestLink | None = None,
+    ) -> LLMResponse:
+        """A `/plan` question (code-mode D8) from a caller that holds the session: `ask_taken`
+        with the harness's plan instructions in the place of the answer notice (the answer
+        style never applies to a plan). Same checks, states, deadline, size check of the whole
+        text before anything is recorded, and no resend. Only `stored_text` is ever stored,
+        and only when the provider's content is synthetic."""
+        session = self._require_session(str(session_id))
+        if not question.strip():
+            raise InvalidInput("the question of /plan must not be empty")
+        if not is_valid_unicode(question) or (
+            attachment is not None and not is_valid_unicode(attachment)
+        ):
+            raise InvalidInput("the prompt is not valid Unicode text (it has a lone surrogate)")
+        if context is not None:
+            self._check_project(session, context.project)
+        sent = question if attachment is None else f"{attachment}\n\n{question}"
+        return await self._ask_locked(session.session_id, provider, sent, context,
+                                      stored_text=stored_text, notice=instructions,
+                                      notice_name=PLAN_NOTICE_NAME, link=link)
+
+    async def ask_loop_turn(
+        self,
+        session_id: UUID,
+        provider: LLMProvider,
+        text: str,
+        *,
+        stored_text: str,
+        link: RequestLink,
+    ) -> LLMResponse:
+        """A turn after the first of an `/agent` loop (code-mode A3), from a caller that holds
+        the session: `text` is the whole of what is sent, composed and shown by the loop (the
+        harness's notice, the data block, the grammar), with no answer notice and no memory
+        block. Same states, deadline (the session's mode), size check before anything is
+        recorded, and no resend. `stored_text` is a short label, never the results; `link`
+        records the turn in the transaction that records the request."""
+        self._require_session(str(session_id))
+        if not text.strip() or not is_valid_unicode(text):
+            raise InvalidInput("a loop turn must be non-empty, valid Unicode text")
+        return await self._ask_locked(session_id, provider, text, None,
+                                      stored_text=stored_text, link=link)
+
     def require_session(self, raw_session_id: str) -> Session:
         return self._require_session(raw_session_id)
 
@@ -347,8 +483,10 @@ class SessionService:
         stored_text: str | None = None,
         timeout_s: float | None = None,
         notice: str | None = None,
+        notice_name: str = CONCISE_NOTICE_NAME,
+        set_mode: ResponseMode | None = None,
+        link: RequestLink | None = None,
     ) -> LLMResponse:
-        deadline_s = self._timeout_s if timeout_s is None else timeout_s
         # Read under the session lock: nobody else can change the session until it is released.
         session = repo.get_session(self._conn, session_id)
         assert session is not None
@@ -357,6 +495,13 @@ class SessionService:
                 f"session {session_id} is closed: its remote conversation could not be found "
                 "again. Create a new session"
             )
+        # `ask --mode`: kept only once nothing below refuses the question before recording it
+        # (review 2026-11-27, finding 7).
+        mode = set_mode if set_mode is not None else session.response_mode
+        if timeout_s is not None:
+            deadline_s = timeout_s  # a skill step keeps its own (response-mode D6)
+        else:
+            deadline_s = self._deep_timeout_s if mode is ResponseMode.DEEP else self._timeout_s
         # The provider receives the answer notice, the memory block and the question; only the
         # question is ever stored, and only when the provider's content is synthetic (D7). The
         # notice is inside the request's prompt, so the provider's size check counts it.
@@ -367,8 +512,14 @@ class SessionService:
             try:
                 check(sent_text)  # configuration, measurement, size: before anything is recorded
             except PromptTooLong as exc:
-                raise PromptTooLong(f"{exc}. {_own_share(sent_text, prompt, context, notice)}") from None
+                raise PromptTooLong(f"{exc}. "
+                                    f"{_own_share(sent_text, prompt, context, notice, notice_name)}"
+                                    ) from None
+        check_mode(provider, mode)  # a mode the provider cannot set: refused, nothing recorded
+        if set_mode is not None:
+            self.set_mode(session_id, provider, set_mode)
         with_events = accepts_events(provider)
+        with_modes = _accepts(provider, "on_mode")
         warnings: list[str] = []
         cut: list[bool] = []
         if session.status is SessionStatus.UNCERTAIN:
@@ -388,6 +539,7 @@ class SessionService:
             prompt=sent_text,
             timeout_s=deadline_s,
             remote_ref=session.remote_ref,
+            mode=mode,
             # Turns the remote conversation must show: those completed in it (none without one).
             completed_turns=(repo.completed_in_remote(self._conn, session_id)
                              if session.remote_ref is not None
@@ -396,7 +548,7 @@ class SessionService:
         store_content = provider.synthetic_content
         question = prompt if stored_text is None else stored_text
         with transaction(self._conn):
-            repo.insert_request(self._conn, request.request_id, session_id)
+            repo.insert_request(self._conn, request.request_id, session_id, mode)
             repo.insert_message(
                 self._conn,
                 session_id=session_id,
@@ -422,6 +574,8 @@ class SessionService:
                     session_id=session_id,
                     request_id=request.request_id,
                 )
+            if link is not None:
+                link(self._conn, request.request_id)  # in this transaction: both or neither
             self._audit(request, RequestStatus.PENDING)
 
         sent = False
@@ -436,6 +590,26 @@ class SessionService:
                 self._audit(request, RequestStatus.RUNNING)
 
         provider_name = provider.name
+        confirmed: list[ResponseMode] = []
+
+        def on_mode(reported: object) -> None:
+            """The mode the provider confirmed, stored at once (response-mode D5). A later
+            report is the page changing mode during the answer (D4)."""
+            try:
+                value = ResponseMode(reported)
+            except ValueError:
+                warnings.append(
+                    "the provider reported a response mode of an unexpected shape; it was not stored"
+                )
+                return
+            if confirmed and value is not confirmed[-1]:
+                warnings.append(
+                    f"the page switched the response mode to {value} during the answer (this "
+                    f"session asked for {mode}); the record says {value}"
+                )
+            confirmed.append(value)
+            with transaction(self._conn):
+                repo.set_confirmed_mode(self._conn, request.request_id, value)
 
         class Events:
             """What the provider reports while it works, stored at once in its own transaction."""
@@ -537,10 +711,12 @@ class SessionService:
 
         try:
             async with asyncio.timeout(deadline_s):
+                extra: dict[str, object] = {}
                 if with_events:
-                    text = await provider.ask(request, on_sent, events=Events())  # type: ignore[call-arg]
-                else:
-                    text = await provider.ask(request, on_sent)
+                    extra["events"] = Events()
+                if with_modes:
+                    extra["on_mode"] = on_mode
+                text = await provider.ask(request, on_sent, **extra)  # type: ignore[call-arg]
         except TimeoutError as exc:
             if sent:
                 return finish(
@@ -552,8 +728,8 @@ class SessionService:
             return finish(
                 RequestStatus.TIMEOUT,
                 error_code="timeout_before_send",
-                detail=str(exc)
-                if isinstance(exc, ProviderError)
+                detail=str(reason)
+                if (reason := timeout_on_its_way(exc)) is not None
                 else "the deadline expired before the prompt was sent",
             )
         except asyncio.CancelledError:
@@ -597,6 +773,8 @@ class SessionService:
                 error_code="invalid_text",
                 detail="the provider's answer is not valid Unicode text; it was not kept",
             )
+        if with_modes and mode is not ResponseMode.AUTO and not confirmed:
+            warnings.append(f"the provider did not confirm the response mode {mode}")
         return finish(RequestStatus.COMPLETED, text=text)
 
     def _audit(self, request: LLMRequest, status: RequestStatus) -> None:

@@ -4,6 +4,11 @@ HOSTILE = "x'); DROP TABLE sessions; --"
 TABLES = {
     "schema_migrations", "sessions", "requests", "messages", "audit_events", "request_context",
     "skill_runs", "skill_steps", "approvals", "tool_calls", "effect_sources",
+    "plan_runs",  # code-mode slice 2
+    "loop_runs", "loop_turns",  # code-mode A3
+    "workspace_events", "workspace_consents",  # workspace-tools B1 and B2 (migration 011)
+    "workspace_writes",  # workspace-write (migration 012)
+    "workspace_undos",  # workspace-undo (migration 015)
 }
 
 
