@@ -454,6 +454,9 @@ def test_no_absolute_path_reaches_the_provider_on_an_error(conn, data_dir, folde
         assert str(folder.root) not in prompt
     said = "incierto" if fault == "read_back" else "target_busy"
     assert said in provider.prompts[2]
+    if fault == "read_back":  # the source says the kind only; the scrub is the second layer
+        assert "the written file cannot be read back (PermissionError, errno 13)" \
+            in provider.prompts[2]
 
 
 def test_plan_mode_is_given_no_writer_and_a_message_is(conn, data_dir, folder, monkeypatch):
