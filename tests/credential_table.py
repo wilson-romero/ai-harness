@@ -100,6 +100,8 @@ MUST_PASS = [
     ("a password from stdin", "docker login --password-stdin --username demo"),
     ("a help line with a placeholder", "  --password PASSWORD   the password to use"),
     ("a short cookie", "Cookie: theme=dark"),
+    ("a cookie's attributes", "Set-Cookie: lang=en; Max-Age=86400; Path=/"),
+    ("a bypass list", "  bypass_list: proxy-1.example.test"),
     ("an Authorization placeholder", "Authorization: Bearer <token>"),
     ("an Authorization from a variable", "Authorization: Bearer $TOKEN"),
     ("a coloured help text", E + "[1m--password" + E + "[0m=PASSWORD"),
