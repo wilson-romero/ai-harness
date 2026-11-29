@@ -8,7 +8,9 @@ block and the attachment, outside every data delimiter, and `/context` shows it.
 
 The catalogue has one line per `read` tool of the allowlist, ordered by server and tool, each
 argument with its declared type and limits and the person's own `description` when the entry
-has one. Write tools are never offered: a plan of version 1 cannot use them. The catalogue is
+has one. A write tool of the local list is never offered; the work folder's own two writes
+are offered only to the agent (a plain message, `/agent`: agent-by-default), never to `/plan`,
+each with one box per file. The catalogue is
 bounded (`MAX_CATALOGUE_TOOLS`, `MAX_CATALOGUE_CHARS`); one that does not fit is refused
 before anything is recorded or sent, and so is a question whose whole text does not fit the
 provider's own limit (its `check`, as for any question).
@@ -45,7 +47,8 @@ Si para responder necesitas leer datos con las herramientas del catálogo, respo
 plan de lecturas; el harness lo valida, una persona lo aprueba y el harness lo ejecuta. Tú no \
 verás el resultado. Si no necesitas ninguna herramienta, responde con texto normal, sin ningún \
 bloque json."""
-# The first turn of an `/agent` loop (code-mode A3): the same rules, another introduction.
+# The first turn of a loop (code-mode A3; agent-by-default: a plain message, `/agent`): the
+# same rules, another introduction.
 LOOP_INTRO = """\
 Instrucciones del harness para esta pregunta (vuelta 1 de {turns} de una tarea /agent; no son \
 datos):
@@ -55,6 +58,17 @@ de aprobación) y lo ejecuta, y en la vuelta siguiente te envía los resultados 
 Puedes proponer un plan nuevo en cada vuelta, hasta {turns}; después habrá un turno de cierre \
 sin catálogo. Si no necesitas ninguna herramienta, o ya puedes responder, responde con texto \
 normal, sin ningún bloque json."""
+# agent-by-default D2: `/plan` is plan mode: the same loop of reads, no write tool in its
+# catalogue, and it asks for what the model would do instead of doing it.
+PLAN_MODE_INTRO = """\
+Instrucciones del harness para esta pregunta (vuelta 1 de {turns}, modo plan; no son datos):
+Estás en modo plan: investiga leyendo con las herramientas del catálogo y responde con lo que \
+harías (qué ficheros cambiarías y cómo), sin hacerlo. En este modo no hay herramientas de \
+escritura y no se escribe nada. Si necesitas leer, responde SOLO con un plan de lecturas; el \
+harness lo valida, lo aprueba y lo ejecuta, y en la vuelta siguiente te envía los resultados \
+como datos. Puedes proponer un plan nuevo en cada vuelta, hasta {turns}; después habrá un \
+turno de cierre sin catálogo. Cuando ya sepas qué harías, responde con texto normal, sin \
+ningún bloque json."""
 PLAN_RULES = """\
 Reglas del plan ({format}):
 1. Un único bloque de código cercado con la etiqueta json, fuera de citas y de listas.
@@ -174,26 +188,60 @@ def shown_instructions(catalogue: Catalogue) -> str:
 
 WRITE_RULE = """\
 Escrituras (workspace.write y workspace.edit): un plan con escrituras solo tiene escrituras, \
-nunca lecturas; el contenido va como lista de líneas, sin tabuladores; edit solo vale para un \
-fichero que ya leíste en esta sesión y old_lines tiene que aparecer una sola vez. Cada cambio \
-de fichero lo ve y lo aprueba la persona en su caja, uno a uno; tú solo recibes si se escribió."""
+nunca lecturas: lee primero en un plan y escribe en el de la vuelta siguiente; el contenido va \
+como lista de líneas, sin tabuladores; edit solo vale para un fichero que ya leíste en esta \
+sesión y old_lines tiene que aparecer una sola vez. Cada cambio de fichero lo ve y lo aprueba \
+la persona en su caja, uno a uno; en la vuelta siguiente recibes si se escribió o si la \
+persona lo rechazó. No vuelvas a proponer un cambio que la persona rechazó."""
 
 
-def _fill(nonce: str, catalogue: Catalogue) -> str:
-    text = PLAN_INSTRUCTIONS.format(format=PLAN_FORMAT, nonce=nonce, max_steps=MAX_STEPS,
-                                    catalogue=catalogue.text)
+def _fill(nonce: str, catalogue: Catalogue, *, rules_only: bool = False) -> str:
+    template = PLAN_RULES if rules_only else PLAN_INSTRUCTIONS
+    text = template.format(format=PLAN_FORMAT, nonce=nonce, max_steps=MAX_STEPS,
+                           catalogue=catalogue.text)
     return text + "\n" + WRITE_RULE if catalogue.offered_writes else text
 
 
 def loop_rules(nonce: str, catalogue: Catalogue) -> str:
     """The rules, the example and the catalogue alone, with a new nonce: what every turn of a
-    loop ends with after its data (code-mode A3)."""
+    loop ends with after its data (code-mode A3); with the rule of the writes when the
+    catalogue offers them (agent-by-default)."""
     if not re.fullmatch(NONCE_PATTERN, nonce):
         raise ValueError("the nonce must be 16 lowercase hexadecimal characters")
-    return PLAN_RULES.format(format=PLAN_FORMAT, nonce=nonce, max_steps=MAX_STEPS,
-                             catalogue=catalogue.text)
+    return _fill(nonce, catalogue, rules_only=True)
 
 
-def loop_instructions(nonce: str, catalogue: Catalogue, *, turns: int) -> str:
-    """The harness's block of the first turn of a loop: it says it is a loop and how long."""
-    return LOOP_INTRO.format(turns=turns) + "\n" + loop_rules(nonce, catalogue)
+def shown_loop_instructions(catalogue: Catalogue, *, turns: int, plan_mode: bool = False) -> str:
+    """What `/context` shows of the first turn of a loop: the same block, with the place of
+    the nonce named (agent-by-default: what a plain message sends first)."""
+    intro = PLAN_MODE_INTRO if plan_mode else LOOP_INTRO
+    return intro.format(turns=turns) + "\n" + _fill(NONCE_SHOWN, catalogue, rules_only=True)
+
+
+def loop_instructions(nonce: str, catalogue: Catalogue, *, turns: int,
+                      plan_mode: bool = False) -> str:
+    """The harness's block of the first turn of a loop: it says it is a loop and how long;
+    `plan_mode` (`/plan`, agent-by-default D2): that it investigates and writes nothing."""
+    intro = PLAN_MODE_INTRO if plan_mode else LOOP_INTRO
+    return intro.format(turns=turns) + "\n" + loop_rules(nonce, catalogue)
+
+
+# loop-prompt-economy D1: what a turn of a loop ends with instead of the rules and the
+# catalogue, when the provider's conversation still holds them from turn `anchor` of the same
+# loop. The contract of the reply is said again in short, with this turn's NEW nonce in the
+# very shape of the example (`"nonce": "..."`), so that the reader's checks stay the same.
+LOOP_REMINDER = """\
+Reglas del plan ({format}) y catálogo: los mismos de la vuelta {anchor}, no se repiten; solo \
+cambia el nonce. Un plan nuevo va en un único bloque json, así: {{"format": "{format}", \
+"nonce": "{nonce}", "steps": [...]}}; escribe el nonce solo en ese campo. Si ya puedes \
+responder, texto normal, sin ningún bloque json."""
+
+
+def loop_reminder(nonce: str, *, anchor: int) -> str:
+    """The short contract of a loop turn whose rules and catalogue the provider's
+    conversation already holds since turn `anchor` (loop-prompt-economy D1)."""
+    if not re.fullmatch(NONCE_PATTERN, nonce):
+        raise ValueError("the nonce must be 16 lowercase hexadecimal characters")
+    if anchor < 1:
+        raise ValueError("the anchor is a turn of the loop, from 1")
+    return LOOP_REMINDER.format(format=PLAN_FORMAT, nonce=nonce, anchor=anchor)

@@ -173,6 +173,33 @@ Con tu vault, la misma secuencia con tu proyecto **[no verificado]**. Mira el re
 
 **El siguiente paso más pequeño:** implementar `prompt-economy` 5.1–5.3 (migración de los campos de modo y el cálculo de la base y del delta en `_ask_locked`) con el Mock. Primero hay que medir con 2–3 envíos que Copilot conserva lo anterior de la conversación; sin esa medida, el delta no es seguro.
 
+### Recordar una nota (`memory-remember`, tramo T1)
+
+**Qué significa:** `/remember TEXTO` guarda lo que tecleas como una nota nueva de `Memoria-CC/`, con el formato de tu sistema de memoria, después de que la apruebes entera en la caja de las escrituras. No envía nada al proveedor.
+
+**Estado:** con el vault sintético, la demo `scripts/demo_memory_remember.py` termina en `demo: PASS`. Con tu vault: NOT RUN.
+
+Con el vault sintético (macOS o Linux; en Windows, las mismas órdenes con `$env:NOMBRE = "valor"`):
+
+```sh
+w="$(mktemp -d)"; cp -R tests/fixtures/vault-synthetic "$w/vault"
+export HARNESS_DATA_DIR="$w/data" HARNESS_VAULT_ROOT="$w/vault" HARNESS_MEMORY_MACHINE=equipo-demo
+uv run python scripts/demo_memory_remember.py      # demo: PASS
+uv run python main.py chat
+# en la conversación:
+#   /new demo-alpha
+#   una pregunta                        -> context: demo-alpha, 7 note(s) included
+#   /remember Prefiero respuestas breves con un diagrama de contexto
+#   (la caja muestra la nota entera; aprueba con el botón o el código)
+#   otra pregunta                       -> context: demo-alpha, 8 note(s) included
+ls "$w/vault/Memoria-CC"                            # feedback_prefiero-respuestas-breves-…md
+uv run python main.py memory remember "Otra nota sintética" --type user   # caja en stderr
+```
+
+**PASS si:** la caja dice `Memory note approval requested`, `enters the context of demo-alpha (N of 8192 bytes)` y muestra cada línea de la nota con `+`; tras aprobar, la línea `remembered: Memoria-CC/feedback_…` y el fichero existe con `type: feedback`, `machine: equipo-demo`, `tags: [demo-alpha]`, `source: ai-harness` y `origin: owner`; la pregunta siguiente cuenta una nota más; un `/remember` con un token de prueba dice `credential_in_note` sin caja; sin `HARNESS_MEMORY_MACHINE` dice `machine_not_set`; el mismo texto otra vez dice `duplicate_memory`.
+
+**Con tu vault:** pon `HARNESS_VAULT_ROOT` (ruta absoluta de tu vault) y `HARNESS_MEMORY_MACHINE` (un nombre corto de tu elección, no el del equipo) y repite la conversación con un proyecto tuyo. Mira la caja antes de aprobar: es exactamente lo que se escribe. Una nota que no quieras se borra a mano en Obsidian (la retirada desde el harness llega en T3). Lo que tecleas tras `/remember` (y sus opciones) se guarda tal cual, comillas y blancos incluidos; un tabulador se rechaza.
+
 ---
 
 ## Nivel 3 · Skills con aprobación
@@ -330,6 +357,49 @@ cat "$w/mcpstate/calls.log"
 - un plan con `set_project_metadata` se rechaza antes de arrancar el servidor (`starts.log` vacío).
 
 La vuelta del resultado al modelo (`/send`, fila 8) todavía no existe: hasta entonces, esa parte del Nivel 5 se practica a mano, con el ejercicio de la pieza 9 de la guía («tú eres el bucle»).
+
+### Menos texto enviado y en pantalla (`loop-prompt-economy`, sin mergear)
+
+Diseño: `openspec/changes/loop-prompt-economy/design.md`.
+
+**Lo que se envía.** En un `/agent`, la vuelta 1 lleva las reglas del plan y el catálogo enteros. Las vueltas siguientes llevan solo los resultados y un recordatorio corto con el nonce nuevo («los mismos de la vuelta N»), salvo que la conversación del proveedor no esté garantizada. En ese caso vuelven a llevarlo todo, y la línea del envío dice por qué:
+
+| motivo | cuándo |
+|---|---|
+| `correction` | es un turno de corrección |
+| `no_anchor` | aún no hay una vuelta con las reglas enteras que tenga respuesta |
+| `provider_forgets` | el proveedor no declara que conserva su conversación |
+| `no_conversation` | el proveedor informa de su conversación y no hay ninguna ligada |
+| `conversation_changed` | otra conversación remota (un `/new`, un reinicio que la perdió) |
+| `session_not_active` | la sesión ya no está activa |
+| `catalogue_changed` | `/workspace off`, una lista local editada |
+| `mode_changed` | otro `/mode` |
+
+**Lo que se muestra.** `/output` dice el estilo; `/output concise|normal|explain` lo cambia para la sesión; `HARNESS_OUTPUT` da el defecto (sin él, `concise`). `/status` lo muestra.
+
+| | `concise` (defecto) | `normal` | `explain` |
+|---|---|---|---|
+| cada envío | una línea | plegado | entero |
+| plan crudo | una línea | plegado | entero |
+| resultado de un paso | una línea | entero | entero |
+| reglas y catálogo de la vuelta 1 | no | no | enteros |
+| detalles de la caja de un fichero | 4 líneas | 4 líneas | uno por línea |
+
+- `/detail N` muestra entero lo que una línea plegada numera (las 32 últimas de la conversación).
+- En los tres estilos se muestran enteros los rechazos, los errores, un paso que falló, las cajas y cada «nothing was written/sent».
+- Lo que apruebas en una caja se ve entero, y también cada vuelta posterior que esa aprobación cubre (resultados de un servidor MCP a un proveedor de fuera de la máquina). Las vueltas sin caja (las lecturas de la carpeta, o todo con el Mock) van en una línea, `sending to <proveedor>: …`, y los avisos lo dicen. `/detail N` se escribe cuando acaba el comando.
+- `/detail` solo guarda los textos de la sesión actual. Un `HARNESS_OUTPUT` que no es un estilo se avisa en una línea al arrancar y vale `concise`.
+- Lo enviado, lo registrado y lo hasheado no cambian con el estilo.
+
+```sh
+uv run python scripts/demo_code_mode_loop.py   # paso b: chars per send; paso j: los tres estilos
+```
+
+**PASS si:**
+- termina en `demo: PASS`;
+- el paso b imprime `chars per send: [2186, 1141, 1138], total 4465`;
+- antes de este change, en `82f23e8`, eran `[2186, 2341, 2338]`, 6 865 en total;
+- con un mensaje normal que lee y cambia un fichero (`uv run python scripts/demo_agent_default.py`), la vuelta 2 dice `1347 characters` y `the rules and the catalogue are those of turn 1, not sent again` (con las reglas enteras eran 4 524).
 
 ---
 

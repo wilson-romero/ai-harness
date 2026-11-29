@@ -50,8 +50,11 @@ def converse(data: Path, mcp: McpList, reply: str, approvals: list, *,
         provider = MockProvider(responses={KEY: reply})
         terminal = ScriptedTerminal(lines or [f"/plan {QUESTION}"], approvals,
                                     interactive=interactive)
+        # agent-by-default D2: with the agent on, `/plan` is plan mode (a loop); this demo is
+        # the one question of slice 2, so the agent is off here.
         conversation, _, _ = make_conversation(conn, data, terminal, provider,
-                                               mcp_config=mcp.load, columns=100)
+                                               mcp_config=mcp.load, columns=100,
+                                               environ={"HARNESS_LOOP_PROVIDERS": "none"})
         asyncio.run(conversation.run())
     finally:
         conn.close()
@@ -93,7 +96,10 @@ def demo() -> list[str]:
               "/pla should be refused as a command, with nothing sent")
 
         step("(d) scripted terminal types the code: the two reads run, once, shown here only")
-        text, calls = converse(data, mcp, plan_reply(ALPHA, BETA), [CODE])
+        # The output style `concise` (the default, loop-prompt-economy) shows each result as
+        # one line; `/detail N` shows it whole.
+        text, calls = converse(data, mcp, plan_reply(ALPHA, BETA), [CODE],
+                               lines=[f"/plan {QUESTION}", "/detail 2", "/detail 3"])
         check(calls == 1, f"exactly one question should reach the provider, not {calls}")
         check(mcp.calls() == ["call get_project_metadata"] * 2, "both steps should run once")
         check("Demo Alpha" in text and "Demo Beta" in text, "both results should be shown")

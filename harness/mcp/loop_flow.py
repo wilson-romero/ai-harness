@@ -1,4 +1,14 @@
-"""`/agent`: a question, a plan, its results back to the model, and again (code-mode A3).
+"""The agent: a question, a plan, its results back to the model, and again (code-mode A3).
+
+Since agent-by-default (owner decision of 2026-11-29) this is what a plain message does when
+the agent applies, `/agent` is its alias, and `/plan` runs it as plan mode (reads only). A
+turn's plan of writes of the work folder goes to the writer the caller gave (one box per
+file, `write_flow.run_write_plan`); what became of each change goes back in the next turn
+(`loop.write_state`), and the bounds of D5 hold: at most `MAX_LOOP_WRITES` changes per loop;
+a change the person rejected is never asked again in the same loop, known by its effect (the
+file and the bytes it would leave, `write_flow.WriteGuard`), and proposing it again stops the
+loop; the rejection after `MAX_LOOP_REJECTIONS` stops the loop too; and a box not answered
+(expired, undecided, Ctrl+C) stops the loop.
 
 The loop, turn by turn (a turn is exactly one question to the provider):
 
@@ -21,8 +31,8 @@ The loop, turn by turn (a turn is exactly one question to the provider):
    each one is a row of `loop_turns` with its turn number and the request it made.
 7. Ctrl+C stops the question or the step in course and the loop: nothing more is sent.
 
-Nothing leaves the machine unless the person typed `/agent` and the provider is named in
-`HARNESS_LOOP_PROVIDERS` (checked by the caller, before anything is recorded). With a
+A loop runs only for a provider `HARNESS_LOOP_PROVIDERS` allows (every provider when it is
+unset, agent-by-default D1; checked by the caller, before anything is recorded). With a
 provider whose content is not synthetic, the first turn of a loop that carries results asks
 the person first (A3-14, owner decision of 2026-11-28): the approval box (buttons on the full
 screen, the typed code elsewhere) shows that turn's exact text, bound to its hash; approved,
@@ -54,13 +64,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid7
 
-from harness.core.contracts import LLMResponse, RequestStatus
+from harness.core.contracts import LLMResponse, RequestStatus, SessionStatus
 from harness.core.errors import HarnessError
-from harness.core.service import SessionService
+from harness.core.service import SessionService, accepts_events
 from harness.mcp import plan_flow
 from harness.mcp.audit import args_key
 from harness.mcp.loop import (
     CORRECTIONS,
+    MAX_LOOP_REJECTIONS,
+    MAX_LOOP_WRITES,
     LoopSettings,
     TurnNotClean,
     TurnTooLarge,
@@ -70,7 +82,15 @@ from harness.mcp.loop import (
     results_turn,
 )
 from harness.mcp.plan import NoPlan, Refusal, read_plan_reply
-from harness.mcp.plan_flow import PlanRequest, PlanSetting, PlanView, withdraw_pending_interrupt
+from harness.mcp.plan_flow import (
+    INSTRUCTIONS,
+    SENT,
+    PlanRequest,
+    PlanSetting,
+    PlanView,
+    show_reply,
+    withdraw_pending_interrupt,
+)
 from harness.mcp.plan_prompt import build_catalogue, loop_instructions
 from harness.memory.context import new_nonce
 from harness.mcp.plan_run import PLAN_SKILL_NAME
@@ -79,6 +99,7 @@ from harness.storage import repositories as repo
 from harness.storage.database import transaction
 from harness.storage.locks import NamedLock
 from harness.text.safe_text import safe_line
+from harness.workspace.write_flow import ALREADY_REJECTED, WriteGuard
 
 AGENT_COMMAND = "/agent"
 # A plan that ended so is the harness stopping itself, not something the model can act on:
@@ -117,6 +138,59 @@ class _Turn:
     kind: str  # question, results, correction, closing
     nonce: str | None  # None: the closing turn, never read for a plan
     plan_id: str | None = None  # the plan whose results this turn carries
+
+
+@dataclass(frozen=True)
+class Anchor:
+    """The last turn of this loop that sent the rules and the catalogue whole, as the session
+    was once its reply completed (loop-prompt-economy D2): what a later turn compares with to
+    know whether the provider's conversation still holds them."""
+
+    turn: int
+    conversation: str | None  # the session's remote reference then (None: provider has none)
+    catalogue: str  # the catalogue's text that turn sent
+    mode: str  # the session's response mode then
+
+
+# Why a turn sends the rules and the catalogue whole (loop-prompt-economy D2), in the order
+# they are checked. None from `rules_needed`: the turn goes as a delta.
+FULL_REASONS = ("correction", "no_anchor", "provider_forgets", "no_conversation",
+                "conversation_changed", "session_not_active", "catalogue_changed",
+                "mode_changed")
+KEEPS_CONVERSATION = "keeps_conversation"  # the provider's attribute that declares it
+# What the first turn without a box says of the later ones (finding 3 of the review of #62):
+# true for the active output style.
+EACH_TURN_WHOLE = "each turn is shown here exactly as it is sent, before it goes"
+EACH_TURN_LINE = ("each turn is one line here, with its size, when it goes; /detail N shows "
+                  "its exact text once the loop ends (/output explain shows each one whole "
+                  "before it goes)")
+
+
+def rules_needed(anchor: Anchor | None, *, kind: str, keeps: bool, reports_ref: bool,
+                 conversation: str | None, active: bool, catalogue: str,
+                 mode: str) -> str | None:
+    """Whether a turn of `kind` must send the rules and the catalogue whole, and why (a word
+    of FULL_REASONS), or None when the provider's conversation is known to hold them since
+    `anchor.turn` of this same loop (loop-prompt-economy D2). Fail closed: any doubt sends
+    them whole. Only a `results` turn can be a delta; a correction always resends them (the
+    closing turn has none to send and never asks)."""
+    if kind != "results":
+        return "correction"
+    if anchor is None:
+        return "no_anchor"
+    if not keeps:
+        return "provider_forgets"  # a provider that does not declare it keeps the thread
+    if reports_ref and conversation is None:
+        return "no_conversation"  # a provider of remote conversations, with none bound
+    if conversation != anchor.conversation:
+        return "conversation_changed"
+    if not active:
+        return "session_not_active"
+    if catalogue != anchor.catalogue:
+        return "catalogue_changed"  # the list changed (/workspace off, an edited list)
+    if mode != anchor.mode:
+        return "mode_changed"
+    return None
 
 
 class _Stop(Exception):  # noqa: N818 - a way out of the loop, not an error
@@ -238,11 +312,14 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
                    terminal: Terminal, setting: PlanSetting, loop: LoopSettings,
                    provider_name: str, synthetic: bool,
                    state: Callable[[str], None] = lambda _: None,
-                   monotonic: Callable[[], float] = time.monotonic) -> LoopOutcome:
-    """The whole of one `/agent` (see the module docstring). `state` gets what the side
+                   monotonic: Callable[[], float] = time.monotonic,
+                   command: str = AGENT_COMMAND) -> LoopOutcome:
+    """The whole of one loop (see the module docstring). `state` gets what the side
     panel shows whenever it changes: the turn and its phase with the loop's elapsed seconds
-    (`turn 2 of 5: running step 1 of 2 (3 s)`), and "-" when the loop ends."""
+    (`turn 2 of 5: running step 1 of 2 (3 s)`), and "-" when the loop ends. `command` is what
+    the history keeps before the question: `/agent`, `/plan`, or "" for a plain message."""
     recover_loops(conn, setting.data_dir, setting.clock)
+    held = holds_results(conn, request.session_id)
     loop_id = str(uuid7())
     lock = NamedLock(setting.data_dir, f"loop-{loop_id}")
     if not lock.acquire():  # never: the id is new; fail closed rather than run unlocked
@@ -252,7 +329,7 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
                          loop.max_turns, setting.clock)
         try:
             await _Loop(request, service, conn, view, terminal, setting, loop, provider_name,
-                        synthetic, state, record, monotonic).run()
+                        synthetic, state, record, monotonic, command).run()
         except _Stop as stop:
             status, reason = stop.status, stop.reason
         except Exception:
@@ -267,7 +344,7 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
         state("-")
         view.say(f"loop {loop_id}: {status} ({reason}) after {turns} send(s) to "
                  f"{provider_name}")
-        if record.sent_results():
+        if record.sent_results() and not held:  # once per session (A3-13)
             view.say(f"note: {HOLDS_RESULTS}")
         return LoopOutcome(loop_id, status, reason, turns)
     finally:
@@ -284,22 +361,37 @@ class _Loop:
     def __init__(self, request: PlanRequest, service: SessionService, conn, view: PlanView,
                  terminal: Terminal, setting: PlanSetting, loop: LoopSettings,
                  provider_name: str, synthetic: bool, state: Callable[[str], None],
-                 record: _Record, monotonic: Callable[[], float] = time.monotonic) -> None:
+                 record: _Record, monotonic: Callable[[], float] = time.monotonic,
+                 command: str = AGENT_COMMAND) -> None:
         self.request, self.service, self.conn, self.view = request, service, conn, view
         self.terminal, self.loop = terminal, loop
         self.monotonic, self.started = monotonic, monotonic()
         self.turn: _Turn | None = None
         # Each step of a plan says it starts (from the executor's thread, through the
         # conversation's loop): the panel shows `running step k of n`.
-        self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP)
+        self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP,
+                                           outside=not synthetic,
+                                           write_guard=WriteGuard())
         self.provider_name, self.state, self.record = provider_name, state, record
         # A synthetic provider's content never leaves the machine: it gets the line only. Any
         # other is asked once, in the box, before the first turn that carries results (A3-14).
         self.synthetic, self.consented = synthetic, False
         self.warned = False
         self.corrections = 0
+        self.command = command
+        # agent-by-default D3, D5: the writes are offered only with a writer; each box asked
+        # counts against MAX_LOOP_WRITES, and a change the person rejected is not asked again.
+        self.writes = setting.run_writes is not None
+        self.writes_asked = 0
+        self.rejections = 0
+        self.rejected: set[tuple[str, bytes]] = set()
         self.config = setting.load_config()
-        self.catalogue = build_catalogue(self.config)
+        self.catalogue = build_catalogue(self.config, writes=self.writes)
+        # loop-prompt-economy D2: the turn in flight that sent the rules whole (its number and
+        # the catalogue it sent), and the last such turn whose reply completed.
+        self.full_sent: tuple[int, str] | None = None
+        self.anchor: Anchor | None = None
+        self.rules_note = ""
 
     def _phase(self, turn: _Turn, what: str) -> None:
         """The side panel's line: the turn, what is happening, and the loop's seconds."""
@@ -318,12 +410,24 @@ class _Loop:
     async def run(self) -> None:
         turn = _Turn(1, "question", new_nonce())
         assert turn.nonce is not None
-        instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns)
-        self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: the question, with the "
-                      f"catalogue of {len(self.catalogue.lines)} read tool(s); at most "
+        instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns,
+                                         plan_mode=self.setting.plan_mode)
+        reads = len(self.catalogue.lines) - self.catalogue.offered_writes
+        writes = (f" and {self.catalogue.offered_writes} write tool(s) of the work folder "
+                  "(each change asks you in its own box)" if self.catalogue.offered_writes
+                  else "")
+        mode = "plan mode, nothing is written; " if self.setting.plan_mode else ""
+        self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
+                      f"catalogue of {reads} read tool(s){writes}; at most "
                       f"{self.loop.max_turns} turns and one closing turn "
                       "(HARNESS_LOOP_MAX_TURNS). Ctrl+C stops the loop")
+        self.view.detail(
+            f"{self.tag}: {_counter(turn, self.loop)}: the harness's instructions, sent "
+            "before the question (the memory block, if any, and the question follow; /context "
+            "shows them)", f"instructions: {len(instructions)} characters, with the rules and "
+            "the catalogue", instructions, kind=INSTRUCTIONS)
         text = instructions
+        self.full_sent = (turn.number, self.catalogue.text)
         while True:
             response = await self._ask(turn, text)
             nxt = await self._next(turn, response)
@@ -334,13 +438,31 @@ class _Loop:
                 self._consent(nxt[0], text)  # a `_Stop` when not approved: nothing is sent
             elif not self.warned and not self.synthetic:
                 self.view.say(f"{self.tag}: from here on, what the reads return goes to "
-                              f"{self.provider_name}, a provider outside this machine; each "
-                              "turn is shown here exactly as it is sent, before it goes")
+                              f"{self.provider_name}, a provider outside this machine; "
+                              + (EACH_TURN_WHOLE if self.setting.sends_whole
+                                 else EACH_TURN_LINE))
             self.warned = True
-            self.view.result(f"{self.tag}: {_counter(nxt[0], self.loop)}: sending "
-                             f"{len(text)} characters to {self.provider_name}; exactly this "
-                             "text, nothing else:", text)
+            self._show_sent(nxt[0], nxt[1], text)
             turn = nxt[0]
+
+    def _show_sent(self, turn: _Turn, report, text: str) -> None:
+        """loop-prompt-economy D3, D6 and finding 3 of the review of #62. A turn is shown
+        whole before it goes when the style shows every send whole, or when the person
+        consented to it in the send box (results of a server other than the work folder, to
+        a provider outside this machine): a style never reduces what a consent covers. Any
+        other turn is one line that says where it goes, its size and how to see it; the exact
+        text is what is sent either way."""
+        counter = _counter(turn, self.loop)
+        consented = report is not None and not self.synthetic and self._asks_the_box(report)
+        header = (f"{self.tag}: {counter}: sending {len(text)} characters to "
+                  f"{self.provider_name}{self.rules_note}; exactly this text, nothing else:")
+        if consented or self.setting.sends_whole:
+            self.view.result(header, text)
+            return
+        results = len(report.steps) if report is not None else 0
+        self.view.detail(
+            None, f"sending to {self.provider_name}: {counter}, {len(text)} characters, "
+            f"{results} result(s){self.rules_note}", text, kind=SENT)
 
     def _asks_the_box(self, report) -> bool:
         """Whether this turn's results need the send box (A3-14): yes unless every step of
@@ -381,8 +503,11 @@ class _Loop:
             f"  to:       {self.provider_name}, a provider outside this machine",
             f"  sends:    exactly the text below ({len(text)} characters), with what the "
             "reads returned as data",
-            "  after:    approved once, the later turns of this loop are shown and sent "
-            "without asking again",
+            "  after:    approved once, the later turns of this loop are sent without asking "
+            "again; each one is shown whole before it goes" + (
+                "" if self.setting.sends_whole else
+                " when it carries results of a server other than the work folder (one line "
+                "otherwise, /detail N once the loop ends)"),
             f"  hash:     {approval_hash}",
             f"  expires:  {expires} (UTC)",
         ]
@@ -405,8 +530,8 @@ class _Loop:
                           "nothing was sent and the loop stops")
             raise _Stop("stopped", "send_not_approved")
         self.consented = True
-        self.view.say(f"{self.tag}: approved; this turn and the later ones of this loop go to "
-                      f"{self.provider_name} as shown, without asking again")
+        self.view.say(f"{self.tag}: approved; this turn goes to {self.provider_name} as shown, "
+                      "and the later ones of this loop without asking again")
 
     async def _ask(self, turn: _Turn, text: str) -> LLMResponse:
         counter = _counter(turn, self.loop)
@@ -417,11 +542,12 @@ class _Loop:
                 return await self.service.ask_plan(
                     request.session_id, request.provider, request.question, text,
                     request.context, attachment=request.attachment,
-                    stored_text=f"{AGENT_COMMAND} {request.question}",
+                    stored_text=f"{self.command} {request.question}".lstrip(),
                     link=self.record.link(turn, text))
             return await self.service.ask_loop_turn(
                 request.session_id, request.provider, text,
-                stored_text=f"{AGENT_COMMAND} {self.tag}: {counter} ({turn.kind})",
+                stored_text=f"{self.command or AGENT_COMMAND} {self.tag}: {counter} "
+                            f"({turn.kind})",
                 link=self.record.link(turn, text))
 
     async def _next(self, turn: _Turn, response: LLMResponse):
@@ -434,7 +560,9 @@ class _Loop:
             view.say(f"error: request {response.request_id} ended as {response.status}: "
                      f"{detail}; it is never read or resent, and the loop stops")
             raise _Stop("stopped", "reply_not_completed")
-        view.reply(response.text)
+        self._anchored(turn)
+        if response.truncated or turn.kind == "closing":
+            view.reply(response.text)  # never read for a plan: shown whole
         if response.truncated:
             view.say("warning: the reply was read only in part; it is never read for a plan, "
                      "and the loop stops")
@@ -452,6 +580,9 @@ class _Loop:
             # as an answer instead of sending a correction. A block that names another nonce
             # (`nonce_mismatch`: a stale plan, or one a result tried to forge) stays a refusal.
             reading = NoPlan()
+        # loop-prompt-economy D4: a valid plan's reply is folded under its one-line summary;
+        # anything else (an answer, a refused plan) is shown whole, as before.
+        show_reply(view, response.text, reading)
         last = turn.number >= self.loop.max_turns
         if isinstance(reading, NoPlan):
             view.say(f"{self.tag}: the reply holds no plan; it is the answer")
@@ -472,6 +603,8 @@ class _Loop:
                      "plan; another refusal stops the loop")
             return _Turn(turn.number + 1, "correction", new_nonce()), None, None, reading
         self._phase(turn, f"plan of {len(reading.steps)} step(s): approval")
+        if reading.writes:
+            self._check_writes(reading)  # a `_Stop` past the bound or on a repeat: no box
         outcome = await plan_flow.approve_and_run(
             reading, self.request, response.request_id, self.config, self.conn, view,
             self.terminal, self.setting)
@@ -489,17 +622,86 @@ class _Loop:
                      f"({report.error_code or report.status}); the loop stops and nothing "
                      "more is sent")
             raise _Stop("stopped", "plan_stopped")
+        if reading.writes:
+            self._written(reading, report)  # a `_Stop` when a box was not answered
         kind = "closing" if last else "results"
         nonce = None if last else new_nonce()
         return _Turn(turn.number + 1, kind, nonce, report.plan_id), report, reading, None
 
+    def _anchored(self, turn: _Turn) -> None:
+        """The reply of `turn` completed: if that turn sent the rules whole, it is the anchor
+        now, with the session as it is after its reply (loop-prompt-economy D2)."""
+        if self.full_sent is None or self.full_sent[0] != turn.number:
+            return
+        session = repo.get_session(self.conn, self.request.session_id)
+        assert session is not None
+        self.anchor = Anchor(turn.number, session.remote_ref, self.full_sent[1],
+                             str(session.response_mode))
+        self.full_sent = None
+
+    def _rules_reason(self, kind: str) -> str | None:
+        """`rules_needed` for the next turn, with the session and the provider as they are."""
+        session = repo.get_session(self.conn, self.request.session_id)
+        assert session is not None
+        provider = self.request.provider
+        return rules_needed(
+            self.anchor, kind=kind, keeps=getattr(provider, KEEPS_CONVERSATION, False) is True,
+            reports_ref=accepts_events(provider), conversation=session.remote_ref,
+            active=session.status is SessionStatus.ACTIVE, catalogue=self.catalogue.text,
+            mode=str(session.response_mode))
+
+    def _check_writes(self, plan) -> None:
+        """agent-by-default D5, before any box of a plan of writes opens: the loop's bound of
+        boxes, and no second box for a change the person already rejected in this loop."""
+        if self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
+            self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more file "
+                          f"change(s) and a loop asks at most {MAX_LOOP_WRITES}; nothing was "
+                          "asked or written, and the loop stops")
+            raise _Stop("stopped", "plan_stopped")
+        if any((step.tool, step.canonical_arguments) in self.rejected for step in plan.steps):
+            self.view.say(f"{self.tag}: the model proposed again a change you rejected in this "
+                          "loop; it is not asked again, nothing was written, and the loop stops")
+            raise _Stop("stopped", "not_approved")
+
+    def _written(self, plan, report) -> None:
+        """After a plan of writes: count its changes, keep what the person rejected, and stop
+        the loop when a box was not answered (expired, undecided): only a person's answer
+        goes back to the model."""
+        by_position = {result.position: result for result in report.steps}
+        for position, step in enumerate(plan.steps, start=1):
+            result = by_position.get(position)
+            if result is None or result.status == "not_run":
+                continue
+            self.writes_asked += 1  # every change tried counts, asked or refused before
+            if result.status == "denied" and result.error_code == ALREADY_REJECTED:
+                self.view.say(f"{self.tag}: the model proposed again a change you rejected in "
+                              "this loop (the same file with the same result); it is not asked "
+                              "again, nothing was written, and the loop stops")
+                raise _Stop("stopped", "not_approved")
+            if result.status == "denied" and result.error_code == "rejected":
+                self.rejected.add((step.tool, step.canonical_arguments))
+                self.rejections += 1
+                if self.rejections > MAX_LOOP_REJECTIONS:
+                    self.view.say(f"{self.tag}: you rejected {self.rejections} changes in this "
+                                  f"loop; after {MAX_LOOP_REJECTIONS} the next rejection ends "
+                                  "it: nothing more is asked or sent, and the loop stops")
+                    raise _Stop("stopped", "not_approved")
+            elif result.status == "denied":
+                self.view.say(f"{self.tag}: the change was not answered ({result.error_code}); "
+                              "nothing was written, and the loop stops")
+                raise _Stop("stopped", "not_approved")
+
     def _compose(self, nxt) -> str:
         turn, report, plan, refusal = nxt
+        self.rules_note = ""
+        self.full_sent = None
         try:
             if turn.kind != "closing":
                 self.config = self.setting.load_config()  # the catalogue as the list is now
-                self.catalogue = build_catalogue(self.config)
+                self.catalogue = build_catalogue(self.config, writes=self.writes)
             if turn.kind == "correction":
+                self.full_sent = (turn.number, self.catalogue.text)
+                self.rules_note = " with the rules and the catalogue whole (correction)"
                 return correction_turn(refusal, turn=turn.number, turns=self.loop.max_turns,
                                        nonce=turn.nonce, catalogue=self.catalogue)
             block = results_block(report, plan) if report is not None else None
@@ -509,8 +711,19 @@ class _Loop:
             if turn.kind == "closing":
                 return closing_turn(turns=self.loop.max_turns, marker=marker, block=block,
                                     refusal=refusal)
+            why = self._rules_reason(turn.kind)
+            anchor = None
+            if why is None:
+                assert self.anchor is not None
+                anchor = self.anchor.turn
+                self.rules_note = (f"; the rules and the catalogue are those of turn {anchor}, "
+                                   "not sent again")
+            else:
+                self.full_sent = (turn.number, self.catalogue.text)
+                self.rules_note = f" with the rules and the catalogue whole ({why})"
             return results_turn(block, turn=turn.number, turns=self.loop.max_turns,
-                                marker=marker, nonce=turn.nonce, catalogue=self.catalogue)
+                                marker=marker, nonce=turn.nonce, catalogue=self.catalogue,
+                                anchor=anchor)
         except TurnTooLarge as exc:
             self.view.say(f"error: {exc}")
             raise _Stop("stopped", "turn_too_large") from None

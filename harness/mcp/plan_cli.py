@@ -25,7 +25,14 @@ from harness.core.service import SessionService
 from harness.mcp.commands import prefixed
 from harness.mcp.config import load_config
 from harness.mcp.loop_flow import IN_THIS_SESSION, holds_results
-from harness.mcp.plan_flow import PlanRequest, PlanSetting, auto_read_setting, run_plan
+from harness.mcp.plan_flow import (
+    INSTRUCTIONS,
+    PLAN,
+    PlanRequest,
+    PlanSetting,
+    auto_read_setting,
+    run_plan,
+)
 from harness.mcp.plan_prompt import build_catalogue
 from harness.providers.base import close_resources, open_resources
 from harness.providers.registry import provider_factory
@@ -65,9 +72,22 @@ class _Stdio:
         self.say(header)
         print(prefixed(safe_foreign_text(text).text), flush=True)
 
-    def approval(self, header: list[str], content: list[str]) -> str:
+    def detail(self, header: str | None, summary: str, text: str, *, kind: str,
+               excerpt: str = "", markdown: bool = False) -> None:
+        """One command, with no later one to unfold with: as before this change, the text
+        whole (a plan's reply under its summary), and the instructions not at all."""
+        if kind == INSTRUCTIONS:
+            return
+        if header is not None:
+            self.say(header)
+        if kind == PLAN:
+            self.say(f"{summary}: {excerpt}" if excerpt else summary)
+        print(prefixed(safe_foreign_text(text).text), flush=True)
+
+    def approval(self, header: list[str], content: list[str],
+                 details: list[str] | tuple[str, ...] = ()) -> str:
         return "\n".join([*header, APPROVAL_RULE, *(FOREIGN_PREFIX + line for line in content),
-                          APPROVAL_RULE])
+                          APPROVAL_RULE, *details])
 
     @asynccontextmanager
     async def waiting(self) -> AsyncIterator[None]:

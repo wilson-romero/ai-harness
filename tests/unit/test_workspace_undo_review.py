@@ -94,7 +94,7 @@ def test_an_unexpected_error_before_writing_says_nothing_was_written_once(conn, 
     def broken(*_a, **_k):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(undo_flow, "last_write", broken)
+    monkeypatch.setattr(undo_flow, "pick", broken)
     text = _converse(conn, data_dir, folder.root, ["/undo"], [CODE], session=session)
     assert "refused: undo: write_failed" in text and _app(folder) == APP_AFTER
     assert text.count("nothing was written") == text.count("refused: undo: write_failed")

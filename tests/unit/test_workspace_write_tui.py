@@ -28,7 +28,7 @@ async def test_a_long_diff_arms_late_and_approves_only_once_its_end_is_shown(tmp
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.send(pilot, f"/workspace {built.root}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
-        await tui.send(pilot, f"/plan {ASK}")
+        await tui.send(pilot, ASK)
         await tui.approval_box(pilot)
         assert _button(tui, "approve").disabled and _button(tui, "reject").disabled  # arming
         await _enabled(tui, pilot, "reject")  # armed

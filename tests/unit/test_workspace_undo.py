@@ -1,4 +1,4 @@
-"""`/undo` of the last write `/plan` applied in this session (workspace-undo D1-D6).
+"""`/undo` of the last write the agent applied in this session (workspace-undo D1-D6).
 
 The oracles: the bytes of the synthetic work folder (built in `tmp_path`), what the screen
 showed (the box and its diff), and the rows of `workspace_writes` and `workspace_undos`. The
@@ -47,7 +47,7 @@ EDIT_AGAIN = {"id": "f", "server": "workspace", "tool": "edit",
                        "new_lines": ['    return f"buenas, {name}"']}}
 RESPONSES = {ASK_READ: plan_reply(READ_APP), ASK_EDIT: plan_reply(EDIT_APP),
              ASK_WRITE: plan_reply(WRITE_TODO), ASK_EDIT_AGAIN: plan_reply(EDIT_AGAIN)}
-READ_AND_EDIT = [f"/plan {ASK_READ}", f"/plan {ASK_EDIT}"]
+READ_AND_EDIT = [ASK_READ, ASK_EDIT]
 
 
 @pytest.fixture
@@ -112,14 +112,14 @@ def test_an_approved_edit_is_undone_with_its_own_box(conn, data_dir, folder):
 
 
 def test_only_the_last_file_written_is_undone(conn, data_dir, folder):
-    _converse(conn, data_dir, folder.root, [f"/plan {ASK_WRITE}", *READ_AND_EDIT, "/undo"],
+    _converse(conn, data_dir, folder.root, [ASK_WRITE, *READ_AND_EDIT, "/undo"],
               [CODE, CODE, CODE])
     assert _app(folder) == APP_BEFORE
     assert (folder.root / "docs" / "todo.md").read_bytes() == b"# Pendiente\n\n- probar\n"
 
 
 def test_nothing_to_undo_without_an_applied_write(conn, data_dir, folder):
-    text = _converse(conn, data_dir, folder.root, [f"/plan {ASK_WRITE}", "/undo"],
+    text = _converse(conn, data_dir, folder.root, [ASK_WRITE, "/undo"],
                      ["n", "reject"])
     assert "refused: undo: nothing_to_undo" in text and "Undo approval requested" not in text
     assert _undos(conn) == [("nothing_to_undo", "not_asked", "refused")]
@@ -328,7 +328,7 @@ def test_a_folder_that_check_root_now_refuses_is_not_undone(conn, data_dir, fold
         raise WorkspaceRefused("home", "the home folder is not a work folder")
 
     terminal = ScriptedTerminal([], [CODE])
-    asker = Asker(terminal=terminal, show=lambda h, c: "\n".join(h + c), say=lambda _: None,
+    asker = Asker(terminal=terminal, show=lambda h, c, d: "\n".join(h + c + d), say=lambda _: None,
                   ttl_s=900)
     outcome = undo_flow.run_undo(conn, key=args_key(data_dir), data_dir=data_dir,
                                  session_id=session, folder=Folder(root), recheck=refuse,
@@ -386,7 +386,7 @@ def test_a_path_the_write_rules_refuse_is_not_undone(conn, data_dir, folder):
 
 
 def test_a_created_file_is_never_deleted(conn, data_dir, folder):
-    text = _converse(conn, data_dir, folder.root, [f"/plan {ASK_WRITE}", "/undo"], [CODE])
+    text = _converse(conn, data_dir, folder.root, [ASK_WRITE, "/undo"], [CODE])
     todo = folder.root / "docs" / "todo.md"
     assert todo.read_bytes() == b"# Pendiente\n\n- probar\n"
     assert "refused: undo: created_file" in text and "never deletes files" in text
@@ -406,7 +406,7 @@ def test_a_second_undo_has_nothing_to_undo(conn, data_dir, folder):
 
 def test_after_a_new_write_the_new_one_is_undone(conn, data_dir, folder):
     text = _converse(conn, data_dir, folder.root,
-                     [*READ_AND_EDIT, "/undo", f"/plan {ASK_EDIT}", f"/plan {ASK_EDIT_AGAIN}",
+                     [*READ_AND_EDIT, "/undo", ASK_EDIT, ASK_EDIT_AGAIN,
                       "/undo"], [CODE, CODE, CODE, CODE, CODE])
     assert text.count("undone: src/app.py") == 2
     assert _app(folder) == APP_AFTER  # the second undo took back only "buenas"
@@ -414,6 +414,6 @@ def test_after_a_new_write_the_new_one_is_undone(conn, data_dir, folder):
 
 
 def test_an_undone_file_can_be_edited_again_without_reading_it(conn, data_dir, folder):
-    _converse(conn, data_dir, folder.root, [*READ_AND_EDIT, "/undo", f"/plan {ASK_EDIT}"],
+    _converse(conn, data_dir, folder.root, [*READ_AND_EDIT, "/undo", ASK_EDIT],
               [CODE, CODE, CODE])
     assert _app(folder) == APP_AFTER

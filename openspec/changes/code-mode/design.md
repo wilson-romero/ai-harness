@@ -589,6 +589,8 @@ Construido en `feature/code-mode-loop`, sobre A2. Cumple los cinco requisitos de
 
 ### A3-1. Cómo se pide un bucle: `/agent PREGUNTA`, y solo con consentimiento
 
+> **Sustituida en parte (2026-11-29, decisión del dueño; change `agent-by-default`, D1):** `HARNESS_LOOP_PROVIDERS` sin definir permite todos los proveedores y `none` ninguno; un mensaje normal corre el bucle (con escrituras, una caja por fichero) y `/plan` lo corre en modo plan. `/agent` sigue escribiéndose entero.
+
 - **Qué.** Una orden nueva, `/agent PREGUNTA`, que se escribe entera (`full_name_only`, como `/plan`). Además, `HARNESS_LOOP_PROVIDERS` tiene que nombrar al proveedor (lista separada por comas; vacía por defecto). Sin las dos cosas no se registra ni se envía nada: el mensaje dice qué variable poner o que se use `/plan`. `/plan` no cambia: sigue sin enviar nada de vuelta, con o sin la variable.
 - **Por qué.** Invierte «nada sale de la máquina». Son dos consentimientos distintos de la aprobación del plan: uno por pregunta (la orden) y otro por instalación y proveedor (la variable). Una orden aparte evita leer una opción dentro de texto libre (como en A2-4), y un nombre de proveedor en la variable evita que cambiar `HARNESS_PROVIDER` a `copilot` envíe resultados fuera sin que la persona lo haya decidido para ese proveedor.
 - **Alternativas rechazadas.**

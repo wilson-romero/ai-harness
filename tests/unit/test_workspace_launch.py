@@ -31,8 +31,12 @@ from tests.unit.test_workspace_shell import (
 )
 
 LAUNCH = "the folder chat started in"
-WRITES = ("/plan can propose workspace.write and workspace.edit, each file in its own box for "
-          "your approval")
+# agent-by-default D4: the line says plainly that every change asks.
+WRITES = ("changes always ask: a message can propose to create or edit files, each one shown as "
+          "its exact diff in its own box, and nothing is written unless you approve it; /plan "
+          "only plans: what it reads goes to the provider as for a message (/workspace send off "
+          "stops it), and it writes nothing")
+OFF = {"HARNESS_LOOP_PROVIDERS": "none"}
 
 
 def _start(conn, data_dir, launch, lines=(), *, provider=None, approvals=(), environ=None):
@@ -58,9 +62,9 @@ def test_chat_started_in_an_accepted_folder_takes_it_and_says_so(conn, data_dir,
     text, conversation, _ = _start(conn, data_dir, folder.root, ["/workspace", "/status"],
                                    environ=ON)
     assert conversation._workspace is not None and conversation._workspace.root.path == root
-    assert f"workspace: {root} ({LAUNCH}); the model may read files here and /agent sends " \
-           "what it reads to mock without asking (mock is synthetic: nothing leaves this " \
-           f"machine); {WRITES}; /workspace off removes it" in text
+    assert f"workspace: {root} ({LAUNCH}); type what you want: the model may read files here " \
+           "and what it reads goes to mock without asking (mock is synthetic: nothing leaves " \
+           f"this machine); {WRITES}; /workspace off removes it" in text
     assert f"workspace: {root} (from {LAUNCH}); send: not needed" in text  # /workspace
     assert f"workspace: {root}, send: not needed" in text  # /status
     assert conversation._panel().workspace == str(root)
@@ -185,8 +189,8 @@ def test_off_removes_it_and_holds_for_the_run(conn, data_dir, folder):
         "/workspace off", "/workspace", "/new otra", "/workspace", "/sessions", "/resume 2",
         "/workspace"])
     assert conversation._workspace is None
-    assert "workspace: - (the work folder tools are gone from /plan and /agent; " \
-           f"{LAUNCH} stays off for this run)" in text
+    assert "workspace: - (the work folder tools are gone from the agent and /plan; plain " \
+           f"messages go without them; {LAUNCH} stays off for this run)" in text
     assert text.count("workspace: - (removed with /workspace off; it stays off for this "
                       "run; /workspace PATH sets one)") == 3
     assert [outcome for outcome, _ in _folder_audit(conn)] == ["set", "off"]
@@ -250,9 +254,9 @@ def test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads(conn, dat
     provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL}, synthetic=False)
     text, _, _ = _start(conn, data_dir, folder.root, [f"/agent {QUESTION}"],
                         provider=provider, environ=ON)
-    assert f"workspace: {folder.root.resolve()} ({LAUNCH}); the model may read files here and " \
-           f"/agent sends what it reads to mock without asking; {WRITES}; /workspace send " \
-           "off stops sending; /workspace off removes it" in text
+    assert f"workspace: {folder.root.resolve()} ({LAUNCH}); type what you want: the model may " \
+           f"read files here and what it reads goes to mock without asking; {WRITES}; " \
+           "/workspace send off stops sending; /workspace off removes it" in text
     assert "Send consent requested" not in text and "Send approval requested" not in text
     assert len(provider.prompts) == 2 and "def greet(name: str) -> str:" in provider.prompts[1]
 
@@ -261,17 +265,18 @@ def test_after_send_off_the_launch_line_of_a_new_session_says_it_is_off(conn, da
     provider = Recording({}, synthetic=False)
     text, _, _ = _start(conn, data_dir, folder.root, ["/workspace send off", "/new otra"],
                         provider=provider, environ=ON)
-    assert f"workspace: {folder.root.resolve()} ({LAUNCH}); the model may read files here " \
-           "without asking; /agent sends nothing of it to mock (send is off for this run; " \
+    assert f"workspace: {folder.root.resolve()} ({LAUNCH}); type what you want: the model may " \
+           "read files here, but nothing of it is sent to mock (send is off for this run; " \
            f"/workspace send on turns it back on); {WRITES}; /workspace off removes it" in text
 
 
 def test_with_the_mock_the_launch_folder_is_read_and_nothing_else_is_sent(
         conn, data_dir, folder):
     provider = Recording({QUESTION: plan_reply(READ_APP)})
-    text, _, _ = _start(conn, data_dir, folder.root, [f"/plan {QUESTION}"], provider=provider)
+    text, _, _ = _start(conn, data_dir, folder.root, [f"/plan {QUESTION}"], provider=provider,
+                        environ={**OFF, "HARNESS_OUTPUT": "normal"})  # results whole (D6)
     assert "def greet(name: str) -> str:" in text
-    assert len(provider.prompts) == 1  # /plan never sends results
+    assert len(provider.prompts) == 1  # /plan with the agent off never sends results
     assert str(folder.root.resolve()) not in provider.prompts[0]  # the catalogue has no path
 
 

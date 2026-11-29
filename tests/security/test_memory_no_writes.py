@@ -10,10 +10,12 @@ what a module from the allowlist could do through an object passed in from outsi
 oracle, the fingerprint of the vault around every command, covers behaviour end to end.
 
 One module is exempted, by name and only for a closed list of primitives (architecture-skills-llm
-D9): `harness/memory/decisions.py`, the writer of decision notes. Any other primitive in that
-file, or any write primitive in any other file of the package, still fails. A second test keeps
-the exemption list to that one file, and a third runs a `memory` command in a fresh process and
-checks that the writer was never imported.
+D9): `harness/memory/decisions.py`, the vault writer. Since memory-remember (D2) it writes, via
+`write_note`, into a closed list of folders: decision notes in `Decisiones/` and `/remember`
+notes in `Memoria-CC/`; it is still one module with the same primitives in the same places. Any
+other primitive in that file, or any write primitive in any other file of the package, still
+fails. A second test keeps the exemption list to that one file, and a third runs a `memory`
+command in a fresh process and checks that the writer was never imported.
 """
 
 from __future__ import annotations
@@ -254,14 +256,14 @@ WRITER_PLACEMENT = {
     ("_take_back", ".unlink()"): 1,
     ("_drop_temp", "os.unlink"): 1,
     ("_drop_temp", ".unlink()"): 1,
-    ("write_decision", "os.mkdir"): 1,
-    ("write_decision", ".mkdir()"): 1,
+    ("write_note", "os.mkdir"): 1,
+    ("write_note", ".mkdir()"): 1,
 }
 WRITING_HELPERS = frozenset({"_write_temp", "_publish", "_take_back", "_drop_temp"})
 WRITER_CALLS = {
-    ("write_decision", "_write_temp"): 1,
-    ("write_decision", "_publish"): 1,
-    ("write_decision", "_drop_temp"): 2,
+    ("write_note", "_write_temp"): 1,
+    ("write_note", "_publish"): 1,
+    ("write_note", "_drop_temp"): 2,
     ("_write_temp", "_drop_temp"): 2,
     ("_publish", "_take_back"): 1,
     ("reconcile_decision", "_drop_temp"): 1,

@@ -11,10 +11,10 @@ import pytest
 from harness.storage.database import open_database
 from harness.workspace import audit as audit_module
 from harness.workspace.audit import path_hmac, record_call
-from harness.workspace.codes import CODES
+from harness.workspace.codes import CODES, EVENT_CODES, SEARCH_CODES
 
 MIGRATIONS = Path(audit_module.__file__).resolve().parent.parent / "storage" / "migrations"
-MIGRATION = MIGRATIONS / "014_workspace_codes.sql"  # the last one to set the CHECK
+MIGRATION = MIGRATIONS / "016_workspace_search_codes.sql"  # the last one to set the CHECK
 
 
 def _listed(path: Path) -> tuple[str, ...]:
@@ -24,10 +24,12 @@ def _listed(path: Path) -> tuple[str, ...]:
 
 
 def test_the_migration_lists_exactly_the_codes():
-    assert _listed(MIGRATION) == CODES
-    # 014 only adds to 011's list (windows-parity-5): no stored code becomes invalid.
+    assert _listed(MIGRATION) == EVENT_CODES
+    # 014 only adds to 011's list (windows-parity-5) and 016 to 014's (workspace-search): no
+    # stored code becomes invalid.
     first = _listed(MIGRATIONS / "011_workspace_events.sql")
     assert set(first) < set(CODES)
+    assert _listed(MIGRATIONS / "014_workspace_codes.sql") == CODES
 
 
 def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
@@ -36,7 +38,7 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15))
+    migrate(conn, _migrations_without(tmp_path, "before-014", 14, 15, 16, 17))
 
     def call(code: str) -> str:
         return record_call(conn, b"k" * 32, tool="read", canonical_args=b'{"path":"a"}',
@@ -46,10 +48,34 @@ def test_014_keeps_the_rows_and_takes_the_new_codes(tmp_path: Path):
     kept = call("home")
     with pytest.raises(sqlite3.IntegrityError):
         call("home_unknown")
-    assert migrate(conn) == [14, 15]  # 015 (workspace-undo) comes after
+    assert migrate(conn) == [14, 15, 16, 17]  # 015 (workspace-undo), 016 (workspace-search), 017 after
     rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
     assert [tuple(row) for row in rows] == [(kept, "home")]
     for code in ("home_unknown", "system_folder", "too_large_to_check"):
+        call(code)
+    assert conn.execute("SELECT COUNT(*) FROM workspace_events").fetchone()[0] == 4
+    conn.close()
+
+
+def test_016_keeps_the_rows_and_takes_the_search_codes(tmp_path: Path):
+    from harness.storage.database import connect, migrate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    migrate(conn, _migrations_without(tmp_path, "before-016", 16))
+
+    def call(code: str) -> str:
+        return record_call(conn, b"k" * 32, tool="grep", canonical_args=b'{"pattern":"a"}',
+                           code=code, relative=None, result_bytes=None, duration_ms=1)
+
+    kept = call("home_unknown")
+    with pytest.raises(sqlite3.IntegrityError):
+        call("pattern_too_slow")
+    assert migrate(conn) == [16]
+    rows = conn.execute("SELECT call_id, code FROM workspace_events").fetchall()
+    assert [tuple(row) for row in rows] == [(kept, "home_unknown")]
+    for code in SEARCH_CODES:
         call(code)
     assert conn.execute("SELECT COUNT(*) FROM workspace_events").fetchone()[0] == 4
     conn.close()
@@ -123,8 +149,10 @@ def _schema(conn) -> list[tuple]:
         "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name")]
 
 
-@pytest.mark.parametrize(("absent", "later"), [((11, 13, 14, 15), [11, 13, 14, 15]),
-                                               ((11, 14, 15), [11, 14, 15])])
+@pytest.mark.parametrize(("absent", "later"), [
+    ((11, 13, 14, 15, 16, 17, 19), [11, 13, 14, 15, 16, 17, 19]),
+    ((11, 14, 15, 16, 17, 19), [11, 14, 15, 16, 17, 19]),  # 017 output style, 019 memory-remember
+])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
     that already has 013 (made by `develop` before this branch) both take 011 and end with
@@ -137,6 +165,43 @@ def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, lat
     earlier = migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
     assert 11 not in earlier and earlier[-1] == (13 if 13 not in absent else 12)
     assert migrate(conn) == later
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    fresh = connect(fresh_dir)
+    migrate(fresh, MIGRATIONS_DIR)
+    assert _schema(conn) == _schema(fresh)
+    conn.close()
+    fresh.close()
+
+
+@pytest.mark.parametrize(("absent", "later"),
+                         [((), []), ((15, 16, 19), [15, 16, 19]), ((16, 19), [16, 19])],
+                         ids=["fresh", "at-014", "with-015"])
+def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path, absent,
+                                                                  later):
+    """`/undo`'s 015 (#56) and this 016 on a fresh database, on one at 014 and on one that
+    already has 015: the same schema as a fresh one, and 016 leaves every object but
+    `workspace_events` exactly as 015 made it (nothing of `workspace_undos` is undone)."""
+    from harness.storage.database import MIGRATIONS_DIR, connect, migrate
+
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connect(data)
+    migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
+
+    def others(rows):  # 019 (memory-remember) only adds its own table
+        return {row for row in rows if "workspace_events" not in row[1]
+                and "memory_notes" not in row[1]}
+
+    before = others(_schema(conn))
+    assert migrate(conn) == later
+    after = others(_schema(conn))
+    if 15 not in absent:
+        assert after == before  # 016 touched nothing else
+    assert any(row[1] == "workspace_undos" for row in after)
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
+                                       "ORDER BY version")][-4:] == [15, 16, 17, 19]
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)

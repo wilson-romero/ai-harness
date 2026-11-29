@@ -1,12 +1,15 @@
-"""Decision notes: the one place where the harness writes in the vault (decision-notes D4-D8).
+"""Decision notes, and the one writer of the harness in the vault (decision-notes D4-D8,
+memory-remember D2).
 
-What is here: the identifier, slug and file name of a decision (pure), the deterministic render
-of the note (pure), the confined look at `Decisiones/` shared by `prepare`, `apply` and
+What is here: the identifier and file name of a decision (pure), the deterministic render of
+the note (pure), the confined look at a note folder shared by `prepare`, `apply` and
 `reconcile`, and the writer. The writer never replaces anything: it writes a hidden temporary
 file with exclusive creation and publishes it with a hard link, which fails if the final name
-exists, of whatever kind (D6). It is the only module of `harness/memory/` exempted from the
-no-writes allowlist, and only for the primitives listed in that test (D9). Nothing used by the
-`memory …` commands imports it.
+exists, of whatever kind (D6). It writes only in the closed list of folders `NOTE_FOLDERS`:
+`Decisiones/` (a decision) and `Memoria-CC/` (a note of `/remember`). It is the only module of
+`harness/memory/` exempted from the no-writes allowlist, and only for the primitives listed in
+that test (D9). Nothing used by the read-only `memory …` commands imports it. The slug and the
+escaping live in `note_text.py`, re-exported here under their old names.
 """
 
 from __future__ import annotations
@@ -19,6 +22,15 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from harness.memory.note_text import (  # noqa: F401 - re-exported: the names tests use
+    INERT_REPLACEMENTS,
+    SLUG_MAX_CHARS,
+    block as _block,
+    escape_line as _escape_line,
+    inline as _inline,
+    make_inert,
+    slug_for,
+)
 from harness.memory.notes import decode, parse_frontmatter
 from harness.memory.paths import (
     FILE_MAX_BYTES,
@@ -26,23 +38,20 @@ from harness.memory.paths import (
     SkippedRead,
     VaultFile,
     is_safe_file_name,
-    is_safe_name,
     is_within,
     read_vault_file,
     validate_project_slug,
 )
-from harness.text.safe_text import neutralise_delimiters
+from harness.memory.remember import MEMORY_DIR, is_memory_id
 
 DECISIONS_DIR = "Decisiones"
 ID_DOMAIN = "ai-harness/decision/v1\n"
 ID_PREFIX = "dec-"
 ID_HEX_CHARS = 16
-SLUG_MAX_CHARS = 48
 SLUG_FALLBACK = "decision"
 NOTE_SUFFIX = ".md"
 TEMP_PREFIX = ".harness-"
 TEMP_SUFFIX = ".tmp"
-_SLUG_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -104,27 +113,6 @@ def is_decision_id(raw: str) -> bool:
     return raw.startswith(ID_PREFIX) and len(body) == ID_HEX_CHARS and set(body) <= _HEX
 
 
-def slug_for(title: str) -> str:
-    """ASCII, lowercase, `[a-z0-9-]`, at most 48 characters, cut at a hyphen if there is one.
-
-    Empty, or a reserved Windows device name, gives `decision`. No regular expression: one pass.
-    """
-    ascii_text = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode("ascii")
-    out: list[str] = []
-    for char in ascii_text.lower():
-        if char in _SLUG_CHARS:
-            out.append(char)
-        elif out and out[-1] != "-":
-            out.append("-")
-    slug = "".join(out).strip("-")
-    if len(slug) > SLUG_MAX_CHARS:
-        cut = slug[:SLUG_MAX_CHARS]
-        slug = (cut[: cut.rindex("-")] if "-" in cut else cut).strip("-")
-    if not slug or not is_safe_name(slug):
-        return SLUG_FALLBACK
-    return slug
-
-
 def decision_file_name(day: date, title: str, ident: str) -> str:
     if not is_decision_id(ident):
         raise ValueError(f"not a decision identifier: {ident!r}")
@@ -142,51 +130,6 @@ def temp_name_for(run_id: str, step: str) -> str:
 
 
 # -- render (D5) --------------------------------------------------------------------------------
-
-
-# What Obsidian or one of its plugins acts on, written as an HTML entity so that the reading view
-# shows the character and nothing acts on it (2026-11-25, independent review). `&` goes first, so
-# that every entity in the result is the harness's own and a model's literal `&lt;` stays
-# literal. Each pair is a plain `str.replace`: linear in the input, no pattern search.
-INERT_REPLACEMENTS = (
-    ("&", "&amp;"),
-    ("<", "&lt;"),  # HTML, <script>, <!-- comments -->, Templater <% %> and <%* %>, autolinks
-    ("`", "&#96;"),  # ``` fences (dataview, dataviewjs) and inline code (`= …`, `$= …`)
-    ("~~", "~&#126;"),  # ~~~ fences
-    ("%%", "%&#37;"),  # Obsidian comments: hidden in the reading view, read back by the memory
-    ("![", "!&#91;"),  # images (a remote one is fetched when the note is shown) and embeds
-    ("[[", "[&#91;"),  # wikilinks: they add links and graph edges to notes the model names
-    ("::", ":&#58;"),  # Dataview inline fields: metadata that queries over the vault would read
-)
-
-
-def make_inert(text: str) -> str:
-    """Model text that Obsidian shows literally and no plugin executes, embeds or fetches."""
-    for active, inert in INERT_REPLACEMENTS:
-        text = text.replace(active, inert)
-    return text
-
-
-def _escape_line(line: str) -> str:
-    """Model text cannot open a section, draw a rule that reads as a frontmatter fence, or
-    imitate the `--- <path> (<type>, <updated>)` header that `memory context` puts before each
-    note (every line that starts with `---` is escaped, whatever the header looks like)."""
-    line = make_inert(neutralise_delimiters(line))
-    stripped = line.strip()
-    if (
-        stripped.startswith(("#", "---"))
-        or (len(stripped) >= 3 and set(stripped) <= set("-=*_"))
-    ):
-        return "\\" + line
-    return line
-
-
-def _block(text: str) -> str:
-    return "\n".join(_escape_line(line) for line in text.split("\n")).strip("\n")
-
-
-def _inline(text: str) -> str:
-    return make_inert(neutralise_delimiters(" ".join(text.split())))
 
 
 def _items(items: tuple[str, ...]) -> str:
@@ -247,27 +190,41 @@ def render_note(fields: DecisionFields, project_slug: str, day: date,
     return "\n".join(lines)
 
 
-# -- the confined look at Decisiones/ (D3, D8) --------------------------------------------------
+# -- the confined look at a note folder (D3, D8) ------------------------------------------------
+
+# The closed list of folders the writer may create a note in, directly under the vault root:
+# folder -> (the identifier field of its notes, how an identifier looks, the duplicate code).
+NOTE_FOLDERS = {
+    DECISIONS_DIR: ("decision_id", is_decision_id, "duplicate_decision"),
+    MEMORY_DIR: ("memory_id", is_memory_id, "duplicate_memory"),
+}
 
 
 def inspect_decisions_dir(root: Path) -> Path | None:
-    """`root/Decisiones` if it is a real directory inside the real root; None if it is missing.
+    return inspect_note_dir(root, DECISIONS_DIR)
 
-    `root` is the resolved vault root. A link, a junction, anything that is not a directory,
-    a folder whose resolved path is not exactly `root/Decisiones`, or a folder whose name only
-    differs in case, is refused. Nothing is created here.
+
+def inspect_note_dir(root: Path, folder_name: str) -> Path | None:
+    """`root/<folder_name>` if it is a real directory inside the real root; None if missing.
+
+    `root` is the resolved vault root and `folder_name` one of `NOTE_FOLDERS`. A link, a
+    junction, anything that is not a directory, a folder whose resolved path is not exactly
+    `root/<folder_name>`, or a folder whose name only differs in case, is refused. Nothing is
+    created here.
     """
+    if folder_name not in NOTE_FOLDERS:
+        raise DecisionRefused("unsafe_target", "the harness writes no note in that folder")
     try:
         names = os.listdir(root)
     except OSError:
         raise DecisionRefused("unsafe_target", "the vault root cannot be listed") from None
-    variants = [name for name in names if name.casefold() == DECISIONS_DIR.casefold()]
+    variants = [name for name in names if name.casefold() == folder_name.casefold()]
     if not variants:
         return None
-    if variants != [DECISIONS_DIR]:
+    if variants != [folder_name]:
         raise DecisionRefused(
-            "unsafe_target", f"the vault has a folder named like {DECISIONS_DIR}/ in other case")
-    folder = root / DECISIONS_DIR
+            "unsafe_target", f"the vault has a folder named like {folder_name}/ in other case")
+    folder = root / folder_name
     _check_real_dir(root, folder)
     return folder
 
@@ -275,7 +232,7 @@ def inspect_decisions_dir(root: Path) -> Path | None:
 def _check_real_dir(root: Path, folder: Path) -> None:
     refused = DecisionRefused(
         "unsafe_target",
-        f"{DECISIONS_DIR}/ is a link, a junction or not a real folder inside the vault",
+        f"{folder.name}/ is a link, a junction or not a real folder inside the vault",
     )
     try:
         info = folder.lstat()
@@ -284,12 +241,16 @@ def _check_real_dir(root: Path, folder: Path) -> None:
         real = folder.resolve(strict=True)
     except OSError:
         raise refused from None
-    if real != root / DECISIONS_DIR or not is_within(real, root):
+    if real != root / folder.name or not is_within(real, root):
         raise refused
 
 
 def find_decision_notes(folder: Path, ident: str) -> list[tuple[str, str]]:
-    """(file name, sha256) of each Markdown note directly in `folder` with that `decision_id`.
+    return find_notes(folder, ident, "decision_id")
+
+
+def find_notes(folder: Path, ident: str, field: str) -> list[tuple[str, str]]:
+    """(file name, sha256) of each Markdown note directly in `folder` whose `field` is `ident`.
 
     Same rules as the confined walk (no links, no hidden files, regular files of at most
     1 MiB, read through the identity-checked reader, at most WALK_MAX_FILES names), except that
@@ -299,7 +260,7 @@ def find_decision_notes(folder: Path, ident: str) -> list[tuple[str, str]]:
     try:
         names = sorted(os.listdir(folder))[:WALK_MAX_FILES]
     except OSError:
-        raise DecisionRefused("unsafe_target", f"{DECISIONS_DIR}/ cannot be listed") from None
+        raise DecisionRefused("unsafe_target", f"{folder.name}/ cannot be listed") from None
     for name in names:
         if name.startswith(".") or not name.endswith(NOTE_SUFFIX):
             continue
@@ -312,14 +273,14 @@ def find_decision_notes(folder: Path, ident: str) -> list[tuple[str, str]]:
             continue
         if not stat.S_ISREG(info.st_mode) or info.st_size > FILE_MAX_BYTES:
             continue
-        file = VaultFile(entry, f"{DECISIONS_DIR}/{name}", info.st_size, info.st_dev,
+        file = VaultFile(entry, f"{folder.name}/{name}", info.st_size, info.st_dev,
                          info.st_ino)
         try:
             raw = read_vault_file(file)
         except SkippedRead:
             continue
         frontmatter, _ = parse_frontmatter(decode(raw))
-        if frontmatter.syntax_ok and frontmatter.fields.get("decision_id") == ident:
+        if frontmatter.syntax_ok and frontmatter.fields.get(field) == ident:
             found.append((name, hashlib.sha256(raw).hexdigest()))
     return found
 
@@ -328,35 +289,47 @@ def find_decision_notes(folder: Path, ident: str) -> list[tuple[str, str]]:
 
 
 def write_decision(root: Path, name: str, data: bytes, temp_name: str, ident: str) -> str:
-    """Write a new note `Decisiones/<name>` with exactly `data`; return its relative path.
+    """Write a new note `Decisiones/<name>` with exactly `data`; return its relative path."""
+    return write_note(root, DECISIONS_DIR, name, data, temp_name, ident)
 
-    The caller holds the vault lock and has consumed the approval. Refuses (DecisionRefused)
-    rather than replace, follow a link or leave its temporary file behind.
+
+def write_note(root: Path, folder_name: str, name: str, data: bytes, temp_name: str,
+               ident: str) -> str:
+    """Write a new note `<folder_name>/<name>` with exactly `data`; return its relative path.
+
+    `folder_name` is one of `NOTE_FOLDERS` and `ident` the note's identifier of that folder's
+    kind. The caller has consumed the approval (and, for a decision, holds the vault lock).
+    Refuses (DecisionRefused) rather than replace, follow a link or leave its temporary file
+    behind; a note with the same identifier already in the folder is that folder's duplicate.
     """
+    if folder_name not in NOTE_FOLDERS:
+        raise DecisionRefused("unsafe_target", "the harness writes no note in that folder")
+    field, is_ident, duplicate = NOTE_FOLDERS[folder_name]
     if not (is_safe_file_name(name) and name.endswith(NOTE_SUFFIX) and not name.startswith(".")):
         raise DecisionRefused("unsafe_target", "the note name is not a safe file name")
     if not (is_safe_file_name(temp_name) and temp_name.startswith(TEMP_PREFIX)):
         raise DecisionRefused("unsafe_target", "the temporary name is not a safe hidden name")
-    if not is_decision_id(ident):
-        raise DecisionRefused("unsafe_target", "not a decision identifier")
-    folder = inspect_decisions_dir(root)
+    if not is_ident(ident):
+        raise DecisionRefused("unsafe_target", f"not an identifier of {folder_name}/")
+    folder = inspect_note_dir(root, folder_name)
     if folder is None:
         try:
-            os.mkdir(root / DECISIONS_DIR)
+            os.mkdir(root / folder_name)
         except FileExistsError:
             pass
         except OSError:
-            raise DecisionRefused("write_failed", f"{DECISIONS_DIR}/ cannot be created") from None
-        folder = inspect_decisions_dir(root)
+            raise DecisionRefused("write_failed", f"{folder_name}/ cannot be created") from None
+        folder = inspect_note_dir(root, folder_name)
         if folder is None:
-            raise DecisionRefused("write_failed", f"{DECISIONS_DIR}/ disappeared")
+            raise DecisionRefused("write_failed", f"{folder_name}/ disappeared")
     target = folder / name
     if _exists(target):
-        raise DecisionRefused("conflict", f"{DECISIONS_DIR}/{name} already exists")
-    existing = find_decision_notes(folder, ident)
+        raise DecisionRefused("conflict", f"{folder_name}/{name} already exists")
+    existing = find_notes(folder, ident, field)
     if existing:
-        raise DecisionRefused("duplicate_decision",
-                              f"decision already recorded in {DECISIONS_DIR}/{existing[0][0]}")
+        what = "decision" if folder_name == DECISIONS_DIR else "note"
+        raise DecisionRefused(duplicate,
+                              f"{what} already recorded in {folder_name}/{existing[0][0]}")
     temp = folder / temp_name
     identity = _write_temp(temp, data)
     try:
@@ -367,9 +340,9 @@ def write_decision(root: Path, name: str, data: bytes, temp_name: str, ident: st
     if not _drop_temp(temp):
         # Published, but with two links the memory skips the note: `reconcile` retries.
         raise DecisionUncertain(
-            f"the note is published but its temporary file {DECISIONS_DIR}/{temp_name} cannot be "
+            f"the note is published but its temporary file {folder_name}/{temp_name} cannot be "
             "removed (another program may hold it open)")
-    return f"{DECISIONS_DIR}/{name}"
+    return f"{folder_name}/{name}"
 
 
 def reconcile_decision(root: Path, ident: str, content_sha256: str, temp_name: str) -> str:
@@ -437,7 +410,8 @@ def _publish(root: Path, temp: Path, target: Path, identity: tuple[int, int]) ->
     try:
         os.link(temp, target)
     except FileExistsError:
-        raise DecisionRefused("conflict", f"{DECISIONS_DIR}/{target.name} already exists") from None
+        raise DecisionRefused("conflict",
+                              f"{target.parent.name}/{target.name} already exists") from None
     except OSError:
         raise DecisionRefused(
             "write_failed", "the note cannot be published (the file system must allow hard links)"
@@ -451,8 +425,8 @@ def _publish(root: Path, temp: Path, target: Path, identity: tuple[int, int]) ->
         raise DecisionUncertain("the published note cannot be checked") from None
     if (info.st_dev, info.st_ino) != identity:
         raise DecisionUncertain("the published name is not the file written")
-    if real.parent != root / DECISIONS_DIR:
-        # Decisiones/ was swapped for a link after it was checked: take our file back out.
+    if real.parent != root / target.parent.name:
+        # The folder was swapped for a link after it was checked: take our file back out.
         _take_back(target)
 
 
@@ -461,9 +435,9 @@ def _take_back(target: Path) -> None:
     try:
         os.unlink(target)
     except OSError:
-        raise DecisionUncertain(f"{DECISIONS_DIR}/ changed during the write and the note "
+        raise DecisionUncertain(f"{target.parent.name}/ changed during the write and the note "
                                 "could not be taken back") from None
-    raise DecisionRefused("unsafe_target", f"{DECISIONS_DIR}/ changed during the write")
+    raise DecisionRefused("unsafe_target", f"{target.parent.name}/ changed during the write")
 
 
 def _drop_temp(temp: Path) -> bool:

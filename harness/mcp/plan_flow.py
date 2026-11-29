@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
@@ -67,6 +68,14 @@ from harness.text.safe_text import safe_line
 PLAN_COMMAND = "/plan"
 
 
+# loop-prompt-economy D6: the kinds of text a view shows as its output style says.
+SENT = "sent"  # what a turn of a loop sends, whole
+PLAN = "plan"  # a reply that holds a valid plan (the model's raw JSON)
+RESULT = "result"  # the text a step of a plan returned
+INSTRUCTIONS = "instructions"  # the harness's block sent before a /plan or /agent question
+DETAIL_KINDS = (SENT, PLAN, RESULT, INSTRUCTIONS)
+
+
 class PlanView(Protocol):
     """Where the steps of `/plan` are shown. Every method gets harness text except `reply`
     (the provider's reply) and the `text` of `result` (a tool's result): those are foreign
@@ -78,8 +87,19 @@ class PlanView(Protocol):
 
     def result(self, header: str, text: str) -> None: ...
 
-    def approval(self, header: list[str], content: list[str]) -> str:
-        """Lay out the notice and hand it to the terminal; return the text `decide` shows."""
+    def detail(self, header: str | None, summary: str, text: str, *, kind: str,
+               excerpt: str = "", markdown: bool = False) -> None:
+        """loop-prompt-economy D3, D6: `header` (a harness line, shown as it is), then `text`
+        of `kind` (SENT, PLAN, RESULT, INSTRUCTIONS) as the output style says: one line of
+        `summary` (harness words) and `excerpt` (a short line drawn from foreign text, shown
+        as such), folded under that line, or whole. Never hidden for good: one keypress or
+        one command away (INSTRUCTIONS: `/context`)."""
+        ...
+
+    def approval(self, header: list[str], content: list[str],
+                 details: list[str] | tuple[str, ...] = ()) -> str:
+        """Lay out the notice (`header` above the content, `details` below it) and hand it
+        to the terminal; return the text `decide` shows."""
         ...
 
     def waiting(self) -> AbstractAsyncContextManager[None]: ...
@@ -142,10 +162,47 @@ class PlanSetting:
     # results go back inside `/agent` without the loop's send box (A3-14): the work folder's
     # own reads. A turn whose plan has any step of another server still asks the box.
     unboxed_servers: frozenset[str] = frozenset()
-    # workspace-write D6: what applies a plan of writes of the work folder, one box per file
-    # (`write_flow.run_write_plan`, bound by the conversation to its folder). None: a plan of
-    # writes writes nothing. Never called inside `/agent` (`loop_to` set).
+    # workspace-write D6, agent-by-default D3: what applies a plan of writes of the work
+    # folder, one box per file (`write_flow.run_write_plan`, bound by the conversation to its
+    # folder). None: a plan of writes writes nothing. Given only to the agent (a plain
+    # message, `/agent`), never to `/plan` (plan mode, agent-by-default D2).
     run_writes: Callable[..., Awaitable[PlanOutcome]] | None = None
+    # agent-by-default D2: `/plan` as plan mode: the loop's first turn says it investigates
+    # and writes nothing. It only words the question; `run_writes` None is what writes nothing.
+    plan_mode: bool = False
+    # agent-by-default D5 (independent review of #60, ALTA-1): the loop's memory of the
+    # changes the person rejected, by their effect (`write_flow.WriteGuard`); None outside a
+    # loop. The writer consults it after preparing a change and before opening its box.
+    write_guard: object | None = None
+    # loop-prompt-economy D6: the output style `explain` shows a file change's box with every
+    # technical field on its own line. Display only: the box's content and hash never change.
+    explain: bool = False
+    # loop-prompt-economy, review of #62 finding 3: whether the output style shows each send
+    # of `/agent` whole (`explain`), and whether the provider is outside this machine. With
+    # both, a turn whose results need the send box is shown whole in every style: a style
+    # never reduces what a consent covers. Display and wording only.
+    sends_whole: bool = True
+    outside: bool = False
+
+
+def results_shown_whole(setting: PlanSetting, servers) -> bool:
+    """Whether the turn that sends these servers' results back is shown whole before it goes
+    (finding 3, rule a): in a style that shows every send whole, or when the results are of a
+    server that the send box covers (any but the work folder's) and the provider is outside
+    this machine. Otherwise the turn is one line (rule b)."""
+    servers = set(servers)
+    return setting.sends_whole or (setting.outside and (
+        not servers or any(server not in setting.unboxed_servers for server in servers)))
+
+
+LOOP_SHOWN_WHOLE = "the exact text is shown before it goes"
+LOOP_SHOWN_LINE = ("that turn is one line here when it goes; /detail N shows its exact text "
+                   "once the loop ends")
+
+
+def loop_shown(setting: PlanSetting, servers) -> str:
+    """What the screen does with the turn that carries these results, in true words."""
+    return LOOP_SHOWN_WHOLE if results_shown_whole(setting, servers) else LOOP_SHOWN_LINE
 
 
 AUTO_READ_ENV = "HARNESS_AUTO_READ"
@@ -190,6 +247,10 @@ async def run_plan(request: PlanRequest, *, service: SessionService, conn, view:
                "per file)" if catalogue.offered_writes else "")
     view.say(f"plan: catalogue of {len(catalogue.lines) - catalogue.offered_writes} read "
              f"tool(s) from {catalogue.servers} server(s){offered}{left_out}")
+    view.detail("plan: the harness's instructions, sent before the question (the memory "
+                "block, if any, and the question follow; /context shows them)",
+                f"instructions: {len(instructions)} characters, with the rules and the "
+                "catalogue", instructions, kind=INSTRUCTIONS)
     async with view.waiting():
         response = await service.ask_plan(
             request.session_id, request.provider, request.question, instructions,
@@ -198,12 +259,12 @@ async def run_plan(request: PlanRequest, *, service: SessionService, conn, view:
         )
     for warning in response.warnings:
         view.say(f"warning: {warning}")
+    reading = read_plan_reply(response, nonce=nonce, config=config)
     if response.status is RequestStatus.COMPLETED and response.text is not None:
-        view.reply(response.text)
+        show_reply(view, response.text, reading)
     else:
         detail = safe_line(response.detail or "").text
         view.say(f"error: request {response.request_id} ended as {response.status}: {detail}")
-    reading = read_plan_reply(response, nonce=nonce, config=config)
     if isinstance(reading, NoPlan):
         view.say("plan: the reply holds no plan; it is the answer, and nothing was run")
         return PlanOutcome("answer")
@@ -214,6 +275,52 @@ async def run_plan(request: PlanRequest, *, service: SessionService, conn, view:
         return PlanOutcome("refused")
     return await approve_and_run(reading, request, response.request_id, config, conn, view,
                                  terminal, setting)
+
+
+SUMMARY_MAX_CHARS = 160  # of the steps in a folded plan's one-line summary
+ARG_SHOWN_CHARS = 60  # of the one argument each step shows there
+
+
+def _shown_path(step) -> str:
+    """The `path` of a step when the work folder's path grammar restricts it, else nothing.
+
+    The summary is a harness line: it holds only words the harness chose and identifiers it
+    validated (review of #62, finding 2). The server and the tool are names of the local list
+    (a valid plan names only listed ones); a model's free text, such as `echo_env`'s `name`,
+    could read as a harness statement and is never put there. A path that matches the
+    folder's grammar (letters, digits, `.`, `_`, `-` and `/`, no space) cannot."""
+    from harness.workspace.server import PATH_MAX_CHARS, PATH_PATTERN  # no import cycle
+
+    value = step.arguments.get("path")
+    if isinstance(value, str) and len(value) <= min(PATH_MAX_CHARS, ARG_SHOWN_CHARS) and \
+            re.fullmatch(PATH_PATTERN, value):
+        return value
+    return ""
+
+
+def plan_summary(plan: Plan) -> str:
+    """The steps of a validated plan in one harness line (loop-prompt-economy D4): each
+    `server.tool`, in order, with its `path` only where the path grammar restricts it, bounded.
+    Every other argument is the model's text and stays in the plan, shown as foreign text."""
+    parts = []
+    for step in plan.steps:
+        argument = _shown_path(step)
+        parts.append(f"{step.server}.{step.tool}" + (f" {argument}" if argument else ""))
+    text = safe_line("; ".join(parts)).text
+    return text if len(text) <= SUMMARY_MAX_CHARS else text[:SUMMARY_MAX_CHARS - 1] + "…"
+
+
+def show_reply(view: PlanView, text: str, reading: object) -> None:
+    """A reply of `/plan` or `/agent`: folded under `plan: N step(s)` and its summary when it
+    holds a valid plan (whose steps the approval or the `running plan:` lines show again,
+    canonical), whole otherwise: an answer, or a refused plan the person must be able to
+    read (loop-prompt-economy D4)."""
+    if isinstance(reading, Plan):
+        count = len(reading.steps)
+        view.detail(None, f"plan: {count} step{'s' if count != 1 else ''}", text, kind=PLAN,
+                    excerpt=plan_summary(reading), markdown=True)
+        return
+    view.reply(text)
 
 
 RULE_HEADER = ("running plan: {plan_id}, {steps} step(s), every one a read your local MCP list "
@@ -238,12 +345,12 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
                           setting: PlanSetting) -> PlanOutcome:
     """Approve one validated plan (by the rule, or by the person in the box) and run it."""
     if plan.writes:
-        # workspace-write D6: never the rule, never `execute_plan`; one box per file, and
-        # only from `/plan`.
-        if setting.loop_to is not None or setting.run_writes is None:
-            where = "inside /agent" if setting.loop_to is not None else "here"
-            view.say(f"warning: plan refused: writes_only_in_plan: a plan of writes runs only "
-                     f"from /plan, one box per file; {where} nothing was written")
+        # workspace-write D6, agent-by-default D3: never the rule, never `execute_plan`; one
+        # box per file, and only where the writer was given (the agent with a work folder).
+        if setting.run_writes is None:
+            view.say("warning: plan refused: writes_not_offered: a plan of writes runs only "
+                     "from the agent (a plain message or /agent) with a work folder, one box "
+                     "per file; here nothing was written")
             return PlanOutcome("refused")
         return await setting.run_writes(plan, request, request_id, config, conn, view,
                                         terminal, setting)
@@ -274,7 +381,7 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
                           setting)
     results = (RESULTS_SHOWN_ONLY if setting.loop_to is None else
                f"sent back to {setting.loop_to} as data in the next turn of this /agent loop; "
-               "the exact text is shown before it goes")
+               + loop_shown(setting, {step.server for step in plan.steps}))
     header = approval_header(proposal, plan, approval_hash, expires, deadline, results, why)
     # The box shows the very content that was hashed, line by line (D7).
     shown = view.approval(header, proposal.content.split("\n"))
@@ -323,7 +430,8 @@ async def _run(plan: Plan, plan_id: str, request: PlanRequest, request_id: UUID,
         execute_plan, setting.data_dir, approved, setting.load_config, setting.environ,
         clock=setting.clock, on_step=on_step,
     ))
-    show_report(view, report, len(plan.steps), deadline, loop_to=setting.loop_to)
+    show_report(view, report, len(plan.steps), deadline, loop_to=setting.loop_to,
+                loop_shown=loop_shown(setting, {step.server for step in plan.steps}))
     return PlanOutcome("ran", report)
 
 
@@ -371,11 +479,18 @@ def step_header(result: StepResult, total: int) -> str:
 
 
 def show_report(view: PlanView, report: PlanReport, total: int, deadline: int, *,
-                loop_to: str | None = None) -> None:
+                loop_to: str | None = None, loop_shown: str = LOOP_SHOWN_WHOLE) -> None:
     for result in report.steps:
         header = step_header(result, total)
-        if result.text:
+        if result.text and result.status != "completed":
+            # A step that failed: its text says why (a refusal, an error), so it is shown
+            # whole in every output style (loop-prompt-economy D6).
             view.result(header, result.text)
+        elif result.text:
+            lines = result.text.count("\n") + 1
+            view.say(header)  # the step's own line, in every style
+            view.detail(None, f"result of step {result.position}: {lines} line(s)",
+                        result.text, kind=RESULT)
         else:
             view.say(header)
         if result.cut:
@@ -385,7 +500,7 @@ def show_report(view: PlanView, report: PlanReport, total: int, deadline: int, *
     run = sum(r.status != "not_run" for r in report.steps)
     if report.status == "completed" and loop_to is not None:
         view.say(f"plan: {report.plan_id} completed: {run} of {total} step(s); the results go "
-                 f"back to {loop_to} in the next turn, as shown before it is sent")
+                 f"back to {loop_to} in the next turn; {loop_shown}")
     elif report.status == "completed":
         view.say(f"plan: {report.plan_id} completed: {run} of {total} step(s); the results "
                  "are only on this screen, nothing was sent to the provider")

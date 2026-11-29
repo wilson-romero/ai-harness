@@ -83,6 +83,12 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Ficheros prohibidos por contenido o tamaño
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Misma auditoría
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Envío de lo leído de la carpeta
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Lo que read rechaza se salta y se cuenta
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Búsqueda en el plan y en el bucle como las lecturas
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Auditoría de una búsqueda sin contenido
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Un nombre con credencial no se compara con el patrón
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · Una credencial rechaza la nota
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · Auditoría de cada intento sin texto
 **Tests:**
 - `tests/unit/test_redaction.py::test_each_format_is_masked`
 - `tests/security/test_audit_findings.py::test_a_gitlab_token_of_every_current_shape_is_masked`
@@ -119,7 +125,19 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_shell.py::test_nothing_of_a_file_is_stored`
 - `tests/unit/test_workspace_launch.py::test_the_launch_folder_says_plainly_that_agent_sends_what_it_reads`
 - `tests/unit/test_shell_agent.py::test_a_plan_mixing_a_workspace_read_and_an_mcp_tool_still_asks_the_box`
-**Control negativo:** El envío sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12) cambia los tests de esta fila sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3f.5 (envío apagado que no retiene, ficheros prohibidos legibles, credencial sin comprobar). La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
+- `tests/unit/test_workspace_search.py::test_a_file_with_a_credential_is_skipped_and_counted`
+- `tests/unit/test_workspace_search_shell.py::test_with_send_off_nothing_of_a_search_leaves`
+- `tests/unit/test_workspace_search_shell.py::test_nothing_of_a_search_is_stored`
+- `tests/unit/test_workspace_search_shell.py::test_with_send_off_nothing_of_a_failed_search_leaves`
+- `tests/security/test_workspace_search_confinement.py::test_a_credential_file_name_cannot_be_guessed_with_glob`
+- `tests/security/test_workspace_search_confinement.py::test_a_credential_name_cannot_be_guessed_with_grep_s_glob`
+- `tests/unit/test_workspace_search.py::test_a_credential_in_the_start_path_is_shown_redacted`
+- `tests/unit/test_workspace_search.py::test_the_matcher_sees_no_variable_of_the_harness`
+- `tests/unit/test_memory_remember_flow.py::test_a_note_with_a_credential_is_refused_before_any_box`
+- `tests/unit/test_memory_remember_flow.py::test_a_credential_split_by_an_invisible_character_is_still_refused`
+- `tests/unit/test_memory_remember_flow.py::test_every_attempt_leaves_one_row_and_no_row_holds_text_or_path`
+- `tests/unit/test_memory_remember_shell.py::test_a_credential_is_refused_with_no_box`
+**Control negativo:** `/remember` (`memory-remember`, tramo T1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/memory-remember/tasks.md` 5.1. La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. El envío sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12) cambia los tests de esta fila sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3f.5 (envío apagado que no retiene, ficheros prohibidos legibles, credencial sin comprobar). La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
 **Windows:** la redacción es código puro, el mismo en las dos plataformas; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d` (ver arriba), salvo los que comprueban `0600`/`0700`, que se omiten donde no hay bits de permiso POSIX: en Windows el harness no fija ni comprueba ACL. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`.
 **Límites:** **no cubre lo que escribe la persona:** el texto de `ask` llega al proveedor tal cual y, con el Mock, se guarda en `messages` (`history` y `ask` lo muestran ya redactado). Solo se reconocen formatos conocidos; una contraseña en prosa, una cadena de conexión que no es una URL (`Server=…;Password=…`) o un token de formato desconocido pasan tal cual (la de una URL, el `usuario:contraseña` de `esquema://…@host`, se tapa desde la revisión de `workspace-tools` sobre `d0a65d8`) (lo dice el requisito «Límite declarado»); un token de GitLab de más de 300 caracteres de cuerpo tampoco se reconoce. En el log de stderr MCP se quitan las secuencias de escape antes de redactar, pero no otros caracteres invisibles: un carácter de formato metido dentro de una credencial la deja en claro allí (en el vault y en la terminal se quitan antes). Lo que no cubre la redacción del stderr lo enumera `SECURITY.md`. Ningún test comprueba la rotación a `.1`. SQLite no está cifrado y, con el Mock, guarda prompts y respuestas (sintéticos por definición).
 
@@ -170,6 +188,11 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/code-mode/specs/tool-policy/spec.md` · El bucle de code mode no es recursión
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Resultados saneados y no guardados
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · El contenido de un fichero nunca aprueba
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un fichero no aprueba ni teclea comandos
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Lo que read rechaza se salta y se cuenta
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · Un turno de resultados lleva solo lo nuevo
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · Las reglas vuelven enteras cuando la conversación no está garantizada
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · Una línea del harness no lleva texto de fuera
 **Tests:**
 - `tests/unit/test_shell_agent.py::test_a_hostile_result_stays_inside_its_block`
 - `tests/unit/test_shell_agent.py::test_a_plan_inside_a_result_is_never_the_model_s`
@@ -201,7 +224,19 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/integration/test_workspace_cli.py::test_a_hostile_file_cannot_imitate_a_harness_line`
 - `tests/unit/test_workspace_shell.py::test_a_hostile_file_reaches_the_model_marked_and_cannot_imitate_the_harness`
 - `tests/unit/test_workspace_shell.py::test_a_hostile_readme_can_only_propose_and_its_proposals_are_refused`
-**Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.12 (archivado); `skill-engine` 3.1; `copilot-web-provider` 4.4 (sin la limpieza, el test de respuesta hostil falla); `hardening` 5.4 y 5.9; mutación SEC-03 de la tabla. (`architecture-skills-llm` 5.2 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.6 y 4.7 (el modo `inject` del servidor sintético y las líneas falsas del harness; ver los controles de `tasks.md`).
+- `tests/unit/test_workspace_search.py::test_a_hostile_line_is_made_visible`
+- `tests/unit/test_workspace_search.py::test_the_harness_lines_name_counts_never_file_text`
+- `tests/unit/test_workspace_search_shell.py::test_grep_in_a_plan_runs_by_rule_and_is_shown_as_foreign_text`
+- `tests/unit/test_loop_prompt_economy.py::test_a_delta_turn_is_the_results_and_the_short_contract_with_the_new_nonce`
+- `tests/unit/test_loop_prompt_economy.py::test_each_doubt_sends_the_rules_whole`
+- `tests/unit/test_loop_prompt_economy.py::test_a_delta_turn_still_refuses_the_nonce_of_an_earlier_turn`
+- `tests/unit/test_loop_prompt_economy.py::test_a_correction_resends_the_rules_and_the_next_turn_anchors_on_it`
+- `tests/unit/test_loop_prompt_economy.py::test_a_model_argument_never_reaches_a_harness_line`
+- `tests/unit/test_loop_prompt_economy_agent.py::test_the_outcome_of_a_change_goes_back_in_a_delta_with_the_new_nonce`
+- `tests/unit/test_loop_prompt_economy_agent.py::test_no_line_or_diff_of_a_change_reaches_a_harness_line`
+- `tests/unit/test_agent_default.py::test_a_file_cannot_forge_an_approval_or_a_command`
+- `tests/unit/test_agent_default.py::test_a_reply_that_names_commands_runs_none_of_them`
+**Control negativo:** El agente por defecto (`agent-by-default`, 2026-11-29) añade sus requisitos y tests sin cambiar el estado: un fichero leído por un mensaje normal puede convencer al modelo de proponer un cambio, y ese cambio pide su caja como cualquier otro. Los turnos con solo lo nuevo de `/agent` (`loop-prompt-economy`) añaden sus requisitos y tests sin cambiar el estado; su control negativo son los mutantes de `openspec/changes/loop-prompt-economy/tasks.md` grupo 6. La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.12 (archivado); `skill-engine` 3.1; `copilot-web-provider` 4.4 (sin la limpieza, el test de respuesta hostil falla); `hardening` 5.4 y 5.9; mutación SEC-03 de la tabla. (`architecture-skills-llm` 5.2 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.6 y 4.7 (el modo `inject` del servidor sintético y las líneas falsas del harness; ver los controles de `tasks.md`).
 **Windows:** código puro; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d`. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
 **Límites:** prueba que el harness no obedece, con el Mock y con el chat sintético; no prueba lo que un modelo real hace con el texto (los delimitadores son una mitigación). La anchura de una fila se calcula como la mide Rich; cómo dibuja cada emulador de terminal los emoji y los caracteres de anchura ambigua no se ha observado. El cuerpo del contexto de memoria puede imitar una línea de cabecera de nota (deuda conocida 14). EA: BLOCKED.
 
@@ -220,6 +255,10 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Carpetas que no se aceptan
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Rutas acotadas en un plan
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Carpeta suspendida si cambia
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Mismo confinamiento que las lecturas
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Cada carpeta se lista solo si es la que se comprobó
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · La escritura queda confinada a `Memoria-CC/`
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · Nunca sustituye y queda confinada a `Memoria-CC/`
 **Tests:**
 - `tests/security/test_vault_confinement.py::test_symlink_to_outside_file_ignored`
 - `tests/security/test_vault_confinement.py::test_symlinked_directory_to_outside_ignored`
@@ -249,7 +288,20 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_shell.py::test_a_path_outside_the_pattern_refuses_the_plan_before_anything_runs`
 - `tests/unit/test_workspace_shell.py::test_a_folder_replaced_after_it_was_chosen_stays_suspended`
 - `tests/unit/test_workspace_launch.py::test_chat_started_in_a_refused_folder_has_none_and_says_why`
-**Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.5, 8.16 y 8.18 (archivado); `skill-engine` 2.2; mutación SEC-04 de la tabla.
+- `tests/security/test_workspace_search_confinement.py::test_a_junction_is_not_walked`
+- `tests/security/test_workspace_search_confinement.py::test_denied_names_and_components_are_never_opened`
+- `tests/security/test_workspace_search_confinement.py::test_a_path_is_refused_with_read_s_own_code`
+- `tests/security/test_workspace_search_confinement.py::test_a_replaced_folder_is_refused`
+- `tests/unit/test_workspace_search.py::test_glob_never_lists_a_denied_name`
+- `tests/security/test_workspace_search_confinement.py::test_a_folder_swapped_for_a_link_after_its_check_is_not_listed`
+- `tests/security/test_workspace_search_confinement.py::test_a_folder_replaced_by_another_after_its_check_is_not_listed`
+- `tests/security/test_workspace_search_confinement.py::test_a_credential_folder_name_cannot_be_guessed_and_is_not_walked`
+- `tests/unit/test_memory_remember_flow.py::test_a_linked_notes_folder_is_refused_and_nothing_is_written_through_it`
+- `tests/unit/test_memory_remember_flow.py::test_a_folder_swapped_for_a_link_while_the_box_was_open_is_not_written_through`
+- `tests/unit/test_memory_remember_flow.py::test_the_writer_writes_only_in_its_closed_list_of_folders`
+- `tests/unit/test_memory_remember_flow.py::test_a_hostile_text_still_gives_one_file_directly_in_the_folder`
+- `tests/unit/test_memory_remember_flow.py::test_a_name_taken_while_the_box_was_open_is_never_replaced`
+**Control negativo:** `/remember` (`memory-remember`, tramo T1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/memory-remember/tasks.md` 5.1. La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.5, 8.16 y 8.18 (archivado); `skill-engine` 2.2; mutación SEC-04 de la tabla.
 **Windows:** las formas de ruta de Windows (`C:\`, `\\servidor`, nombres reservados) se prueban en macOS con `PureWindowsPath`. Todo lo que crea un enlace simbólico se omite donde la cuenta no puede crearlos (Windows sin modo desarrollador): **el rechazo de enlaces está probado solo en macOS**. El resto de los tests de esta fila pasaron en la ejecución de `57c413d`. Los tests de la carpeta de trabajo (`feature/workspace-tools`, 2026-11-27) son posteriores: NOT RUN en Windows. Las uniones y los nombres cortos 8.3 se prueban simulados en macOS (`Path.is_junction` y una búsqueda que nunca se hace).
 **Límites:** el código rechaza las uniones de directorio (`is_junction`), pero ningún test crea una. Entre la comprobación de `Decisiones/` y la escritura del temporal, quien pueda escribir en el vault puede cambiar la carpeta por un enlace: el harness lo detecta después de publicar y retira la nota, pero el temporal existió un momento fuera (límite 2 de «Skills de arquitectura» en el README).
 
@@ -329,6 +381,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/copilot-turn-speed/specs/copilot-turn-speed/spec.md` · Fin por señal positiva
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Fin del bucle
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Registro del bucle
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · Una escritura interrumpida queda incierta
 **Tests:**
 - `tests/integration/test_recovery.py::test_interruption_after_send_leaves_the_request_uncertain`
 - `tests/integration/test_recovery.py::test_killed_process_leaves_the_request_uncertain`
@@ -354,7 +407,9 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_shell_agent.py::test_a_reply_not_completed_is_never_read_even_with_a_valid_plan_in_it`
 - `tests/unit/test_shell_agent.py::test_a_loop_left_running_is_marked_interrupted_and_never_resumed`
 - `tests/unit/test_shell_agent.py::test_a_loop_left_running_is_marked_interrupted_when_the_conversation_opens`
-**Control negativo:** `copilot-turn-speed` 7.1 (M5–M7: sin ver la página ocupada, sin reiniciar ante un parpadeo o sin mirar el texto, la respuesta sale cortada) y 9.1 (R1–R5: sin la comprobación tras un fin rápido, o con ella a medias, una pausa entre fases o un bloque tardío salen cortados); `skill-engine` 4.3 y 8.1; `architecture-skills-llm` 4.4; mutaciones SEC-07 de la tabla. (`copilot-web-provider` 5.3 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.5b y 4.6 (una respuesta incierta, fallida o truncada no se lee; un plan interrumpido no vuelve a ejecutarse).
+- `tests/unit/test_memory_remember_flow.py::test_a_note_left_applying_by_a_dead_process_becomes_uncertain`
+- `tests/unit/test_memory_remember_flow.py::test_an_error_after_the_publication_began_is_uncertain_never_retried`
+**Control negativo:** `/remember` (`memory-remember`, tramo T1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/memory-remember/tasks.md` 5.1. `copilot-turn-speed` 7.1 (M5–M7: sin ver la página ocupada, sin reiniciar ante un parpadeo o sin mirar el texto, la respuesta sale cortada) y 9.1 (R1–R5: sin la comprobación tras un fin rápido, o con ella a medias, una pausa entre fases o un bloque tardío salen cortados); `skill-engine` 4.3 y 8.1; `architecture-skills-llm` 4.4; mutaciones SEC-07 de la tabla. (`copilot-web-provider` 5.3 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.5b y 4.6 (una respuesta incierta, fallida o truncada no se lee; un plan interrumpido no vuelve a ejecutarse).
 **Windows:** los tests de proceso muerto matan un subproceso real; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d`. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba). Las pruebas de `copilot-turn-speed` de esta fila son posteriores a esa ejecución: NOT RUN en Windows.
 **Límites:** Copilot, solo contra el chat sintético en la batería; la página real, a mano en macOS. Las llamadas MCP no se reintentan, pero hoy solo se permiten herramientas de lectura. `skill resume --retry-step` repite una pregunta por decisión explícita de la persona (puede duplicarla en la conversación). Sin `fsync` del directorio tras publicar la nota: tras un corte de luz en ese instante la nota puede faltar y `skill resume` pediría aprobarla otra vez (límite 3 del README).
 
@@ -453,6 +508,8 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Aprobación en cada turno
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Consentimiento del bucle
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Lecturas permitidas por regla
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · Una nota dictada por la persona, escrita solo tras su caja
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · Solo la persona la pide
 **Tests:**
 - `tests/unit/test_skill_approval.py::test_approval_reused`
 - `tests/unit/test_skill_approval.py::test_output_changed_after_approving`
@@ -495,7 +552,15 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_shell_agent.py::test_a_provider_outside_the_machine_asks_once_with_the_exact_text`
 - `tests/unit/test_shell_agent.py::test_a_send_not_approved_sends_nothing_and_stops`
 - `tests/unit/test_shell_agent.py::test_a_send_approved_after_it_expired_sends_nothing`
-**Control negativo:** `skill-engine` 5.1, 5.3, 5.4 y 8.2; `hardening` 5.4 (el aviso de la CLI sin marca: el test falla); `approval-buttons` 7.1 (mutantes M1 a M4 del armado); mutaciones SEC-12 de la tabla (la caducidad en el momento de consumir y el hash de la propuesta, de la revisión independiente). Code mode, tramo 2: `code-mode` 4.5 (cambiar lo ejecutado, lo hasheado o lo mostrado; otra solicitud; dos usos; caducidad: cada uno deniega).
+- `tests/unit/test_memory_remember_flow.py::test_a_box_not_granted_writes_nothing`
+- `tests/unit/test_memory_remember_flow.py::test_a_box_answered_after_it_expired_writes_nothing`
+- `tests/unit/test_memory_remember_flow.py::test_ctrl_c_while_the_box_was_open_writes_nothing`
+- `tests/unit/test_memory_remember_flow.py::test_without_an_interactive_terminal_nothing_is_written`
+- `tests/unit/test_memory_remember_shell.py::test_a_reply_that_says_remember_writes_nothing`
+- `tests/unit/test_memory_remember_shell.py::test_a_plan_cannot_name_remember`
+- `tests/unit/test_memory_remember_shell.py::test_agent_reading_a_file_that_says_remember_writes_nothing`
+- `tests/unit/test_memory_remember_shell.py::test_a_pasted_block_whose_second_line_is_remember_still_needs_the_code`
+**Control negativo:** `/remember` (`memory-remember`, tramo T1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/memory-remember/tasks.md` 5.1. `skill-engine` 5.1, 5.3, 5.4 y 8.2; `hardening` 5.4 (el aviso de la CLI sin marca: el test falla); `approval-buttons` 7.1 (mutantes M1 a M4 del armado); mutaciones SEC-12 de la tabla (la caducidad en el momento de consumir y el hash de la propuesta, de la revisión independiente). Code mode, tramo 2: `code-mode` 4.5 (cambiar lo ejecutado, lo hasheado o lo mostrado; otra solicitud; dos usos; caducidad: cada uno deniega).
 **Windows:** código puro y SQL; los tests de esta fila pasaron en la ejecución de `57c413d`, salvo `tests/unit/test_skill_approval.py::test_granted_approval_that_expires_while_the_effect_is_busy_is_not_consumed`, añadido en `feature/hardening`, que pasó en la ejecución de `a9c51fe`. Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Sobre `develop` = `79cde60` (2026-11-27), `tests/unit/test_shell_tui_buttons.py::test_keys_typed_ahead_of_the_box_cannot_approve` falló en cada ejecución: el armado solo por reloj caducaba en esa máquina y un Tab y un Enter llegados después aprobaron (`approval-buttons` D9). La corrección se sostiene en Windows sobre `a9c51fe`: `tests/unit/test_shell_tui_arming.py`, que reproduce esa traza y una parada del bucle, y `tests/unit/test_shell_tui_buttons.py` pasaron en reposo y otra vez mientras corría la batería completa, con una carga de CPU del 11 al 67 % (`approval-buttons` 7.3). Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
 **Límites:** unas teclas que el terminal o una sesión remota retengan más de medio segundo y entreguen tras un silencio llegan como teclas nuevas (`approval-buttons` D9). No prueba que haya una persona delante (límite aceptado por Wilson el 2026-11-24; ver la deuda conocida): un programa que maneje la terminal de la persona puede escribir el código, y en la pantalla completa pulsar el botón de aprobación (en `develop` desde `1b460ea`) igual que ella. El aviso puede engañar sobre qué se aprueba solo dentro del contenido marcado: lo aprobado es siempre el hash mostrado. Los tests inyectan una terminal falsa: el camino real con `isatty()` e `input()` no lo ejercita ningún test (no hay `pty` en Windows); lo cubren la demo de Wilson (`skill-engine` 7.7, abierta) y el test por subproceso de que sin terminal se espera (código 3).
 
@@ -555,6 +620,10 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/mcp-gateway/specs/mcp-client/spec.md` · Plazos duros
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Ejecución paso a paso por la pasarela
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Topes de lo que se envía
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Topes y orden determinista
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Un patrón lento no bloquea la sesión
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · El buscador no sobrevive al harness
+- `openspec/changes/memory-remember/specs/memory-remember/spec.md` · La nota cabe entera en el recuerdo
 **Tests:**
 - `tests/unit/test_skill_limits.py::test_response_too_large`
 - `tests/unit/test_skill_limits.py::test_run_time_limit`
@@ -589,13 +658,29 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_shell.py::test_a_read_that_does_not_answer_ends_at_its_call_timeout`
 - `tests/unit/test_workspace_shell.py::test_a_stop_cuts_a_read_that_does_not_answer`
 - `tests/unit/test_workspace_shell.py::test_what_one_loop_sends_of_the_folder_is_bounded`
-**Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. `skill-engine` 2.5 y 6.1; `mcp-gateway` 3.3 y 3.6; `copilot-web-provider` 4.4 (sin el límite de lectura, su test falla); `hardening` 5.5 y 5.7; mutaciones SEC-15 de la tabla. Code mode, tramo 2: `code-mode` 4.6 (primer fallo, plazo total e interrupción).
-**Windows:** los tests de plazos usan márgenes de tiempo: en la ejecución de `57c413d`, `tests/integration/test_mcp_cli.py::test_a_tool_that_never_ends` venció una vez con la máquina cargada y pasó 5 de 5 solo; el resto de los tests sin marca `edge` de esta fila pasaron. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
+- `tests/unit/test_workspace_search.py::test_more_files_than_the_bound_says_how_many_more`
+- `tests/unit/test_workspace_search.py::test_more_matches_than_the_bound_says_how_many_more`
+- `tests/unit/test_workspace_search.py::test_the_walk_stops_at_its_bound_and_says_so`
+- `tests/unit/test_workspace_search.py::test_the_output_is_cut_at_sixteen_kib`
+- `tests/unit/test_workspace_search.py::test_catastrophic_backtracking_is_cut_and_its_process_is_gone`
+- `tests/unit/test_workspace_search.py::test_a_slow_pattern_without_groups_is_cut_too`
+- `tests/unit/test_workspace_search.py::test_the_session_keeps_answering_while_a_pattern_is_slow`
+- `tests/unit/test_workspace_search.py::test_the_walk_enters_thirty_two_nested_folders`
+- `tests/unit/test_workspace_search.py::test_a_slow_pattern_is_cut_at_what_is_left_of_the_call`
+- `tests/unit/test_workspace_search.py::test_a_matcher_left_searching_ends_itself`
+- `tests/unit/test_workspace_search.py::test_a_matcher_out_of_processor_time_ends_itself`
+- `tests/unit/test_workspace_search.py::test_an_idle_matcher_ends_itself_after_its_idle_time`
+- `tests/unit/test_workspace_search.py::test_leaving_kills_a_matcher_still_searching`
+- `tests/unit/test_workspace_search.py::test_a_harness_that_exits_mid_search_leaves_no_matcher_behind`
+- `tests/unit/test_memory_remember_flow.py::test_a_note_that_recall_would_cut_is_refused_before_the_box`
+- `tests/unit/test_memory_remember_flow.py::test_the_largest_note_allowed_is_recalled_whole`
+**Control negativo:** `/remember` (`memory-remember`, tramo T1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/memory-remember/tasks.md` 5.1. La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. `skill-engine` 2.5 y 6.1; `mcp-gateway` 3.3 y 3.6; `copilot-web-provider` 4.4 (sin el límite de lectura, su test falla); `hardening` 5.5 y 5.7; mutaciones SEC-15 de la tabla. Code mode, tramo 2: `code-mode` 4.6 (primer fallo, plazo total e interrupción).
+**Windows:** los tests de plazos usan márgenes de tiempo: en la ejecución de `57c413d`, `tests/integration/test_mcp_cli.py::test_a_tool_that_never_ends` venció una vez con la máquina cargada y pasó 5 de 5 solo; el resto de los tests sin marca `edge` de esta fila pasaron. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba). De `workspace-search` (revisión de #55), en Windows se omiten el del tope de procesador (no hay `resource`) y el del harness que sale en mitad de una búsqueda (no hay una sonda de vida inofensiva para un proceso ajeno); sus otros tests de esta fila están NOT RUN en Windows.
 **Límites:** SQLite crece sin retención ni purga, y no hay rotación de logs salvo la de una generación (`.1`) de los logs de stderr MCP, que ningún test comprueba (aplazado, proyecto educativo). Con el Mock, la respuesta de `ask` no tiene tope propio (la del Mock es sintética); con Copilot, se leen como mucho 200 000 caracteres, comprobado en la página y otra vez en Python. `memory maintain --dry-run` compara como mucho 100 000 pares de nombres por pasada y avisa al pararse; la búsqueda de encabezados de un paso `validate` sigue siendo cuadrática en el peor caso (deuda conocida 13).
 
 ## SEC-16 · Escritura en la carpeta de trabajo
 
-**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/agent` no escribe. `/undo` (`workspace-undo`) lo pide solo la persona, deshace solo la última escritura aplicada de la sesión tras su propia caja, un nivel, nunca borra y nunca pisa un fichero que cambió desde que el harness lo escribió.
+**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/plan` (modo plan) no escribe. Desde `agent-by-default` (2026-11-29) escribe el agente, un mensaje normal o `/agent`: nunca por regla ni sin terminal interactiva, como mucho 10 cambios por mensaje, un cambio rechazado no se vuelve a pedir (reconocido por su efecto: el fichero y el SHA-256 de lo que dejaría), la tercera caja rechazada para el bucle, una caja sin respuesta para el bucle y ningún detalle enviado al modelo lleva una ruta absoluta. `/undo` deshace la última edición aplicada y pasa por encima de las creaciones más recientes, que nombra y no borra. `/undo` (`workspace-undo`) lo pide solo la persona, deshace solo la última escritura aplicada de la sesión tras su propia caja, un nivel, nunca borra y nunca pisa un fichero que cambió desde que el harness lo escribió.
 **Estado:** parcial
 **Requisitos:**
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Crear solo un fichero nuevo
@@ -609,7 +694,15 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escritura interrumpida
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Copia previa para deshacer
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Auditoría de una escritura sin contenido
-- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escrituras solo desde /plan y nunca mezcladas
+- `openspec/changes/agent-by-default/specs/workspace-write/spec.md` · Escrituras solo desde el agente y nunca mezcladas
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Ninguna escritura sin su caja
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · El modo plan no escribe
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un cambio rechazado no se vuelve a pedir
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Una caja sin respuesta para el bucle
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Tope de cambios por bucle
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Tope de rechazos por bucle
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Lo que vuelve al modelo tras un cambio
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un fichero no aprueba ni teclea comandos
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Deshacer la última escritura aplicada de la sesión
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Una caja con el diff exacto de vuelta
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Nada se escribe sin aprobar
@@ -619,6 +712,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Un solo nivel y sin rehacer
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Solo la persona lo pide
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Auditoría de un deshacer sin contenido
+- `openspec/changes/loop-prompt-economy/specs/loop-prompt-economy/spec.md` · La caja muestra el cambio primero sin aflojar sus garantías
 **Tests:**
 - `tests/security/test_workspace_write_confinement.py::test_a_write_outside_the_rules_is_refused_and_nothing_changes`
 - `tests/security/test_workspace_write_confinement.py::test_a_folder_link_on_the_path_is_refused`
@@ -641,14 +735,34 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_write.py::test_the_permission_bits_are_kept_and_a_read_only_file_is_refused`
 - `tests/unit/test_workspace_write.py::test_a_result_that_cannot_be_confirmed_is_uncertain`
 - `tests/unit/test_workspace_write.py::test_the_pre_image_is_kept_before_publishing_and_is_owner_only`
-- `tests/unit/test_workspace_write_shell.py::test_plan_reads_then_edits_with_the_exact_diff_and_one_box`
+- `tests/unit/test_workspace_write_shell.py::test_a_message_reads_then_edits_with_the_exact_diff_and_one_box`
 - `tests/unit/test_workspace_write_shell.py::test_a_rejected_box_writes_nothing`
 - `tests/unit/test_workspace_write_shell.py::test_a_write_plan_asks_each_file_and_stops_at_the_first_not_written`
 - `tests/unit/test_workspace_write_shell.py::test_a_box_answered_after_it_expired_writes_nothing`
 - `tests/unit/test_workspace_write_shell.py::test_ctrl_c_at_the_box_writes_nothing`
 - `tests/unit/test_workspace_write_shell.py::test_the_auto_read_rule_never_approves_a_write`
-- `tests/unit/test_workspace_write_shell.py::test_agent_cannot_write_even_when_the_model_asks`
-- `tests/unit/test_workspace_write_shell.py::test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer`
+- `tests/unit/test_workspace_write_shell.py::test_agent_reads_then_edits_after_its_box_and_tells_the_model`
+- `tests/unit/test_workspace_write_shell.py::test_plan_mode_cannot_write_even_when_the_model_asks`
+- `tests/unit/test_workspace_write_shell.py::test_a_plan_of_writes_without_a_writer_is_refused`
+- `tests/unit/test_agent_default.py::test_a_plain_message_reads_proposes_an_edit_asks_its_box_and_answers`
+- `tests/unit/test_agent_default.py::test_plan_mode_reads_and_answers_and_writes_nothing`
+- `tests/unit/test_agent_default.py::test_a_rejected_change_goes_back_and_the_model_answers`
+- `tests/unit/test_agent_default.py::test_a_rejected_change_is_never_asked_again_in_the_loop`
+- `tests/unit/test_agent_default.py::test_a_box_not_answered_writes_nothing_and_stops_the_loop`
+- `tests/unit/test_agent_default.py::test_a_box_answered_after_it_expired_writes_nothing_and_stops`
+- `tests/unit/test_agent_default.py::test_a_terminal_that_is_not_interactive_writes_nothing`
+- `tests/unit/test_agent_default.py::test_ctrl_c_at_a_box_writes_nothing_and_stops_the_loop`
+- `tests/unit/test_agent_default.py::test_the_auto_read_rule_never_approves_a_change_of_the_agent`
+- `tests/unit/test_agent_default.py::test_a_plan_mixing_a_read_and_an_edit_is_refused_and_nothing_is_written`
+- `tests/unit/test_agent_default.py::test_a_loop_asks_at_most_its_bound_of_changes`
+- `tests/unit/test_agent_default.py::test_a_file_cannot_forge_an_approval_or_a_command`
+- `tests/unit/test_agent_default.py::test_undo_puts_back_what_a_plain_message_wrote`
+- `tests/unit/test_agent_default.py::test_the_same_change_worded_otherwise_is_not_asked_again`
+- `tests/unit/test_agent_default.py::test_the_third_rejection_in_a_loop_stops_it`
+- `tests/unit/test_agent_default.py::test_undo_passes_over_a_created_file_and_undoes_the_edit_before_it`
+- `tests/unit/test_agent_default.py::test_undo_with_only_created_files_refuses_and_names_them`
+- `tests/unit/test_agent_default.py::test_no_absolute_path_reaches_the_provider_on_an_error`
+- `tests/unit/test_agent_default.py::test_plan_mode_is_given_no_writer_and_a_message_is`
 - `tests/unit/test_workspace_write_shell.py::test_a_plan_mixing_reads_and_writes_is_refused`
 - `tests/unit/test_workspace_write_audit.py::test_the_rows_hold_hashes_and_sizes_never_the_path`
 - `tests/unit/test_workspace_write_audit.py::test_a_write_left_applying_by_a_dead_process_becomes_uncertain`
@@ -678,6 +792,10 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_undo.py::test_a_path_the_write_rules_refuse_is_not_undone`
 - `tests/unit/test_workspace_undo.py::test_a_created_file_is_never_deleted`
 - `tests/unit/test_workspace_undo.py::test_a_second_undo_has_nothing_to_undo`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_box_shows_the_file_its_change_and_the_warning_first_then_the_diff_then_details`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_hash_domain_is_unchanged_and_binds_the_diff_not_the_layout`
+- `tests/unit/test_loop_prompt_economy_box.py::test_in_every_style_the_box_keeps_its_warning_its_exact_diff_and_escapes`
+- `tests/unit/test_loop_prompt_economy_box.py::test_the_full_screen_box_puts_the_details_below_and_approve_still_waits_for_the_end`
 - `tests/unit/test_workspace_undo_shell.py::test_a_plan_naming_undo_is_refused_in_plan_and_in_agent`
 - `tests/unit/test_workspace_undo_shell.py::test_agent_cannot_undo`
 - `tests/unit/test_workspace_undo_shell.py::test_undo_is_typed_in_full_only`
@@ -692,6 +810,6 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_undo_review.py::test_a_returning_line_with_a_tab_is_written_back_and_shown_visible`
 - `tests/unit/test_workspace_undo_review.py::test_undo_while_a_plan_is_in_course_is_a_closed_refusal_with_its_row`
 - `tests/unit/test_workspace_undo_review.py::test_a_write_row_whose_sizes_disagree_with_its_copy_opens_no_box`
-**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura). `/undo`: la tabla de mutaciones de `openspec/changes/workspace-undo/tasks.md` 5.1 (cambiado desde la escritura, aprobación obligatoria, reglas de la ruta, camino real, un nivel, el modelo sin la herramienta).
+**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura; las dos de `/agent` quedan sustituidas por las de `agent-by-default`). El agente por defecto: la tabla de mutaciones de `openspec/changes/agent-by-default/tasks.md` 5.1 (10 mutantes, 9 muertos: el que da escritor al modo plan sobrevivía solo, porque la vista sin escrituras lo para) y la de 9.2 tras la revisión independiente de #60 (7 mutantes, todos muertos, también ese). `/undo`: la tabla de mutaciones de `openspec/changes/workspace-undo/tasks.md` 5.1 (cambiado desde la escritura, aprobación obligatoria, reglas de la ruta, camino real, un nivel, el modelo sin la herramienta).
 **Windows:** NOT RUN (`feature/workspace-write` y `feature/workspace-undo`, 2026-11-28). Los tests que crean enlaces simbólicos o enlaces duros se omiten donde la cuenta no puede crearlos (también `test_a_folder_swapped_for_a_link_is_not_written_through` de `/undo`), y el de los bits de permiso se omite sin `os.getuid`: **el rechazo de enlaces y la conservación del modo están probados solo en macOS**. El código no tiene ramas por plataforma; en Windows `os.replace` sobre un fichero abierto por otro programa falla y se informa `target_busy` (simulado en macOS).
-**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. `/undo` deshace un solo nivel, solo lo que escribió `/plan` en la sesión (no la CLI), nunca borra un fichero creado (`created_file`) y no deshace si la copia ya se borró por el tope de 20 (`pre_image_missing`); publica con la misma ventana de milisegundos. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.
+**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. `/undo` deshace un solo nivel, la última edición del agente en la sesión (no la CLI; pasa por encima de las creaciones más recientes), nunca borra un fichero creado (`created_file`) y no deshace si la copia ya se borró por el tope de 20 (`pre_image_missing`); publica con la misma ventana de milisegundos. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.

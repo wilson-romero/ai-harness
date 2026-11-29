@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     copilot_commands = copilot.add_subparsers(dest="copilot_command", required=True)
     copilot_commands.add_parser("login", help="open the dedicated Edge profile to sign in by hand")
 
-    memory = commands.add_parser("memory", help="read the local Markdown memory (read-only)")
+    memory = commands.add_parser("memory", help="the local Markdown memory: read it, or remember a note after its approval")
     memory_commands = memory.add_subparsers(dest="memory_command", required=True)
     search = memory_commands.add_parser("search", help="find notes that contain every term")
     search.add_argument("query")
@@ -105,6 +105,14 @@ def build_parser() -> argparse.ArgumentParser:
         "maintain", help="report what a maintenance pass would find, without changing anything"
     )
     maintain.add_argument("--dry-run", action="store_true", help="report only (required)")
+    remember = memory_commands.add_parser(
+        "remember", help="save TEXT as a new note of Memoria-CC/ after you approve it whole "
+        "(the only memory command that writes in the vault)")
+    remember.add_argument("text")
+    remember.add_argument("--type", default="feedback",
+                          help="feedback (the default), user, reference or project")
+    remember.add_argument("--project", default=None,
+                          help="tag the note with this project (default: no project)")
     add_skill_parser(commands)
     add_mcp_parser(commands)
     add_plan_parser(commands)  # code-mode slice 2
@@ -330,6 +338,8 @@ def _copilot_login(settings: Settings) -> int:
 
 
 def _memory(args: argparse.Namespace) -> int:
+    if args.memory_command == "remember":
+        return _remember(args)
     # Arguments are validated before the configuration, and both before the vault is read.
     if args.memory_command == "search":
         terms = parse_query(args.query)
@@ -356,6 +366,47 @@ def _memory(args: argparse.Namespace) -> int:
         _context_summary(context)
         return EXIT_OK
     return _maintain(memory.vault_root)
+
+
+def _remember(args: argparse.Namespace) -> int:
+    """`memory remember TEXT`: the same attempt as `/remember`, with the box on stderr and the
+    typed code on the terminal (memory-remember D6). Without an interactive terminal the box
+    is shown and nothing is written. The writer is imported here only."""
+    import uuid
+
+    from harness import remember_flow
+    from harness.mcp.audit import args_key
+    from harness.skills.config import load_skill_settings
+    from harness.workspace.commands import _StderrTerminal
+    from harness.workspace.write_flow import Asker
+
+    settings = Settings.from_env(os.environ)
+    terminal = _StderrTerminal()
+    if not terminal.is_interactive():
+        print("warning: no interactive terminal to type the code; the box is shown and "
+              "nothing is written", file=sys.stderr)
+
+    def vault() -> Path:
+        memory = load_memory_settings(os.environ)
+        ensure_data_dir_outside_vault(settings.data_dir, memory.vault_root)
+        return memory.vault_root
+
+    conn = open_database(settings.data_dir)
+    try:
+        asker = Asker(terminal=terminal, show=lambda header, rows, details: "\n".join(
+            [*header, "-" * 60, *(f"| {row}" for row in rows), "-" * 60, *details]),
+            say=lambda line: print(line, file=sys.stderr),
+            ttl_s=load_skill_settings(os.environ).approval_ttl_s)
+        request = remember_flow.RememberRequest(
+            text=args.text, kind=args.type, project=args.project, session=f"cli:{uuid.uuid4()}",
+            surface="cli", source="memory remember, typed by you on the command line")
+        outcome = remember_flow.run_remember(
+            conn, key=args_key(settings.data_dir), data_dir=settings.data_dir, vault=vault,
+            environ=os.environ, request=request, asker=asker)
+    finally:
+        conn.close()
+    print(remember_flow.outcome_line(outcome), file=sys.stderr)
+    return EXIT_OK if outcome.status == "applied" else EXIT_ERROR
 
 
 def _search(root: Path, terms: tuple[str, ...], project: str | None, limit: int) -> int:

@@ -268,8 +268,8 @@ def run_write_command(args: argparse.Namespace, environ: Mapping[str, str],
         if not terminal.is_interactive():
             print("warning: no interactive terminal to type the code; the box is shown and "
                   "nothing is written", file=sys.stderr)
-        asker = Asker(terminal=terminal, show=lambda header, rows: "\n".join(
-            [*header, "-" * 60, *(f"| {row}" for row in rows), "-" * 60]),
+        asker = Asker(terminal=terminal, show=lambda header, rows, details: "\n".join(
+            [*header, "-" * 60, *(f"| {row}" for row in rows), "-" * 60, *details]),
             say=lambda line: print(line, file=sys.stderr), ttl_s=ttl_s)
         outcome = run_change(tool, arguments, call, conn=conn, key=key,
                              data_dir=settings.data_dir, root=root,
