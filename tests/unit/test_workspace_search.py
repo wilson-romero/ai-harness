@@ -242,7 +242,11 @@ def test_the_harness_lines_name_counts_never_file_text(root):
 def started(monkeypatch):
     processes = []
     monkeypatch.setattr(matcher, "on_start", processes.append)
-    return processes
+    yield processes
+    for process in processes:  # never left spinning, even when a test fails
+        if process.poll() is None:
+            process.kill()
+            process.wait()
 
 
 def test_catastrophic_backtracking_is_cut_and_its_process_is_gone(root, started):
@@ -280,6 +284,17 @@ def test_a_matcher_that_cannot_start_is_search_failed(root, monkeypatch):
 def test_a_matcher_that_dies_is_search_failed(root, monkeypatch, started):
     monkeypatch.setattr(matcher, "SOURCE", "import sys; sys.exit(3)")
     assert refused(lambda: grep_files(root, "greet")) == "search_failed"
+    assert started[0].poll() is not None
+
+
+def test_a_matcher_that_dies_while_searching_is_never_read_as_no_match(root, monkeypatch,
+                                                                         started):
+    monkeypatch.setattr(matcher, "SOURCE", (
+        "import sys\nsys.stdin.buffer.readline()\n"
+        "sys.stdout.buffer.write(b'{\"ready\": true}\\n')\nsys.stdout.buffer.flush()\n"
+        "sys.stdin.buffer.readline()\nsys.exit(3)\n"))
+    # One file: its answer is the end of the stream, which must never read as "no match".
+    assert refused(lambda: grep_files(root, "greet", "src/app.py")) == "search_failed"
     assert started[0].poll() is not None
 
 

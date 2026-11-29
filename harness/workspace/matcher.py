@@ -116,12 +116,13 @@ class Matcher:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:  # never seen: kill cannot be ignored
             pass
-        for pipe in (process.stdin, process.stdout):
-            try:
-                if pipe is not None:
-                    pipe.close()
-            except OSError:
-                pass
+        # Only its input: its output belongs to the reader thread, which closes it at the end
+        # of the stream (closing it here would wait for that thread's lock).
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except OSError:
+            pass
 
     def _read(self) -> None:
         process = self.process
@@ -133,6 +134,11 @@ class Matcher:
             pass
         finally:
             self.answers.put(None)
+            try:
+                if process is not None and process.stdout is not None:
+                    process.stdout.close()
+            except OSError:
+                pass
 
     def _send(self, message: dict[str, Any]) -> None:
         process = self.process
