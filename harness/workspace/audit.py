@@ -16,7 +16,7 @@ from pathlib import Path
 
 from harness.mcp.audit import PlanLink, new_call_id
 from harness.storage.database import transaction, utc_now
-from harness.workspace.codes import CALL_CODES, CODES, OK, STRING_CODES, WRITE_RESULT_CODES
+from harness.workspace.codes import CALL_CODES, EVENT_CODES, OK, STRING_CODES, WRITE_RESULT_CODES
 
 SERVER = "workspace"
 WRITE_STATES = ("refused", "not_approved", "applying", "applied", "uncertain")
@@ -46,7 +46,7 @@ def record_call(
 ) -> str:
     """Write the two rows of one call and return its id. `plan` is the plan the call is a
     step of (B2: `/plan` and `/agent`), None for the CLI."""
-    assert code in CODES
+    assert code in EVENT_CODES
     call_id = new_call_id()
     now = utc_now()
     args_hmac = _hmac(key, canonical_args) if canonical_args else None
