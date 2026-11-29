@@ -140,7 +140,20 @@ _SECRET_PARTS = ("password", "passwd", "passphrase", "secret", "token", "credent
                  "api_key", "api-key", "private_key", "privatekey", "access_key")
 # Whole words of a name (split at `_`, `-`, `.` and camel case): `ADMIN_PW`, `DB_PWD`, `PIN`,
 # `SENTRY_DSN`, `pass`. Never as parts: `mapping`, `pinned`, `pwd` in `cwd_pwd_test` is a word.
-_SECRET_WORDS = frozenset({"pw", "pwd", "pin", "dsn", "pass", "passwd", "auth"})
+_SECRET_WORDS = frozenset({"pw", "pwd", "pin", "dsn", "pass", "passwd", "auth", "cred", "creds"})
+# A word that ends in `pass` is one too (`DBPASS`, `PGPASS`; review of #65, MEDIA-3), but for
+# these words, which are not passwords.
+_NOT_PASS = frozenset({"bypass", "compass", "encompass", "overpass", "underpass", "surpass",
+                       "trespass", "multipass", "onepass", "firstpass", "singlepass"})
+# Names whose bare value is a password even with letters only (`password: correcthorse`).
+_PASSWORD_PARTS = ("password", "passwd", "passphrase", "secret")
+_PASSWORD_WORDS = frozenset({"pw", "pwd", "pass"})
+# What a message says of a password, not the password: `Password: incorrect`.
+_STATUS_WORDS = frozenset({"invalid", "incorrect", "expired", "missing", "wrong", "denied",
+                           "rejected", "accepted", "provided", "changed", "updated", "unset",
+                           "empty", "hidden", "masked", "default", "enabled", "disabled",
+                           "ignored", "skipped", "unchanged", "removed", "generated", "stored",
+                           "configured", "available", "unavailable", "supplied", "prompt"})
 _CAMEL = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 # A name, its separator and its value: `NAME=value`, `name: value`, `"name": "value"`,
 # `--name=value`. The name may be quoted; a `::` or `==` after it is not an assignment.
@@ -148,9 +161,31 @@ _ASSIGNMENT = re.compile(
     r"(?<![A-Za-z0-9_.-])(?:--?)?[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?\s*(=|:)(?![=:])\s*"
     r"(\"[^\"]*\"|'[^']*'|<[^>]*>|[^\s,;]*)")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=\S")
+# Review of #65, ALTA-1: a colour or a link (CSI `ESC [ … m`, OSC `ESC ] … BEL`), raw or as an
+# output shows it (`<U+001B>[31m`), sits between a name and its line start or its `=`.
+_ESC = r"(?:\x1b|<U\+001B>)"
+_ESCAPES = re.compile(
+    _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*?(?:\x07|<U\+0007>|" + _ESC + r"\\))"
+    r"|" + _ESC + r"|\x07|<U\+0007>")
+# Where `grep -n` says a line comes from: `./.env:3:` before the line itself.
+_GREP_PLACE = re.compile(r"^[^\s:]+:\d+:")
 _USERINFO = re.compile(r"\b[a-z][a-z0-9+.-]*://([^/\s:@]+)(:[^/\s@]+)?@", re.IGNORECASE)
 _AUTHORIZATION = re.compile(r"\b(?:Authorization|Proxy-Authorization)\s*:\s*(\S+(?:\s+\S+)?)",
                             re.IGNORECASE)
+# Review of #65, MEDIA-2: the value of `Authorization: <scheme> <token>` is the token.
+_SCHEMES = frozenset({"bearer", "basic", "token", "digest", "negotiate", "ntlm", "apikey",
+                      "api-key", "key", "hoba", "mutual", "vapid", "dpop", "gsso"})
+# Review of #65, MEDIA-3: a cookie (`Set-Cookie: sid=…`, `< set-cookie:` of `curl -v`).
+_COOKIE = re.compile(r"\b(?:set-)?cookie2?\s*:\s*(.*)", re.IGNORECASE)
+_COOKIE_ATTRIBUTES = frozenset({"path", "domain", "expires", "max-age", "samesite", "secure",
+                                "httponly", "priority", "partitioned", "version", "comment"})
+# An option and its value after a space: `--password hunter2`; not `--password-file x`.
+_OPTION = re.compile(r"(?<![\w-])--([A-Za-z][\w-]*)[ \t]+([^\s-]\S*)")
+_OPTION_NOT_VALUE = re.compile(r"[-_](?:file|path|dir|env|cmd|command|stdin|prompt|length|"
+                               r"policy|store|helper|manager|url|name|id)$", re.IGNORECASE)
+# `mysql -phunter2`: the value glued to `-p`, only after a MySQL client (`gcc -pthread`).
+_MYSQL_P = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mariadb)\b"
+                      r".*(?<![\w-])-p(\S{3,})")
 _BEARER = re.compile(r"\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{12,})")
 _NETRC = re.compile(r"^\s*(?:machine\s+\S+|default)\b.*\b(?:password|login|account)\s+\S",
                     re.IGNORECASE)
@@ -173,11 +208,21 @@ def _secret_name(name: str) -> bool:
     words = [w.casefold() for part in re.split(r"[_.-]+", name) for w in _CAMEL.findall(part)]
     if any(word in _SECRET_WORDS for word in words):
         return True
+    if any(word.endswith("pass") and word not in _NOT_PASS for word in words):
+        return True
     # `KEY`, `STRIPE_KEY`, `AWS_SECRET_ACCESS_KEY`, `APIKEY`, `apiKey`: a key; `key:` of a
     # dictionary or a sort is filtered by its value.
     return (folded == "key" or folded.endswith(("_key", "-key"))
             or (name.isupper() and name.endswith("KEY"))
             or (len(words) > 1 and words[-1] == "key" and name[-3:] == "Key"))
+
+
+def _password_name(name: str) -> bool:
+    folded = name.casefold()
+    words = [w.casefold() for part in re.split(r"[_.-]+", name) for w in _CAMEL.findall(part)]
+    return (any(part in folded for part in _PASSWORD_PARTS)
+            or any(word in _PASSWORD_WORDS or word.endswith("pass") and word not in _NOT_PASS
+                   for word in words))
 
 
 def _unquoted(value: str) -> tuple[str, bool]:
@@ -186,11 +231,14 @@ def _unquoted(value: str) -> tuple[str, bool]:
     return value, False
 
 
-def _secret_value(value: str, *, literal: bool, pin: bool = False) -> bool:
+def _secret_value(value: str, *, literal: bool, pin: bool = False,
+                  password: bool = False) -> bool:
     """Whether a value looks like a secret and not like a placeholder, a constant's name, a
     small number or code. `literal`: a `.env` line or a quoted string, whose value is text
     as it is (`PGPASSWORD=hunter2`); elsewhere a bare value needs a digit or a symbol
-    (`token: abc123`, not `token == expected`)."""
+    (`token: abc123`, not `token == expected`). `password`: the name is a password's, so a
+    bare word of letters is one too (`password: correcthorse`), unless it says what the
+    password is (`Password: incorrect`)."""
     text, quoted = _unquoted(value.strip().rstrip(",;"))
     if text.casefold() in _PLACEHOLDERS or len(text) < 3 and not text.isdigit():
         return False
@@ -208,6 +256,9 @@ def _secret_value(value: str, *, literal: bool, pin: bool = False) -> bool:
         return True
     if _CODE.match(text):  # `os.environ["X"]`, `self.token`, `getpass()`
         return False
+    if password and re.fullmatch(r"[A-Za-z]{6,}", text) and \
+            text.casefold() not in _STATUS_WORDS:
+        return True
     return bool(re.search(r"[0-9]", text) or re.search(r"[^\w]", text)) or len(text) >= 16
 
 
@@ -233,7 +284,7 @@ def _long_token(line: str) -> bool:
 
 def credential_line(line: str) -> bool:
     """Whether one line of an output looks like it holds a credential (best-effort)."""
-    line = re.sub(r"^\|\s?", "", line)  # the prefix of a line of foreign text
+    line = _ESCAPES.sub("", re.sub(r"^\|\s?", "", line))  # foreign text's prefix, colours
     if "[REDACTED:" in line or secret_kinds(line):
         return True
     for match in _USERINFO.finditer(line):
@@ -242,8 +293,27 @@ def credential_line(line: str) -> bool:
     if _NETRC.search(line) or _NETRC_PASSWORD.match(line):
         return True
     for match in _AUTHORIZATION.finditer(line):
-        if _secret_value(match.group(1).split()[0], literal=False):
+        words = match.group(1).split()
+        if words[0].casefold() in _SCHEMES:
+            if len(words) > 1 and _secret_value(words[1], literal=True):
+                return True
+        elif _secret_value(words[0], literal=False):
             return True
+    for match in _COOKIE.finditer(line):
+        for pair in match.group(1).split(";"):
+            name, equals, value = pair.strip().partition("=")
+            if equals and name.casefold() not in _COOKIE_ATTRIBUTES and \
+                    _secret_value(value, literal=True) and \
+                    (len(value) >= 8 or re.search(r"\d", value)):
+                return True
+    for match in _OPTION.finditer(line):
+        name, value = match.groups()
+        if _secret_name(name) and not _OPTION_NOT_VALUE.search(name) and \
+                _secret_value(value, literal=True):
+            return True
+    mysql = _MYSQL_P.search(line)
+    if mysql and _secret_value(mysql.group(1), literal=True):
+        return True
     if any(_secret_value(m.group(1), literal=False) and re.search(r"\d", m.group(1))
            for m in _BEARER.finditer(line)):
         return True
@@ -252,7 +322,7 @@ def credential_line(line: str) -> bool:
     lone = _LONE_B64.match(line)
     if lone and _long_token(lone.group(1)):
         return True
-    literal = bool(_ENV_LINE.match(line))
+    literal = bool(_ENV_LINE.match(line) or _ENV_LINE.match(_GREP_PLACE.sub("", line)))
     assigned = False
     for match in _ASSIGNMENT.finditer(line):
         name, separator, value = match.groups()
@@ -261,7 +331,8 @@ def credential_line(line: str) -> bool:
         assigned = True
         tight = separator == "=" and " " not in match.group(0)  # `NAME=x`, `--name=x`
         pin = "pin" in [w.casefold() for w in _CAMEL.findall(name)]
-        if _secret_name(name) and _secret_value(value, literal=literal or tight, pin=pin):
+        if _secret_name(name) and _secret_value(value, literal=literal or tight, pin=pin,
+                                                password=_password_name(name)):
             return True
     return assigned and _long_token(line)
 

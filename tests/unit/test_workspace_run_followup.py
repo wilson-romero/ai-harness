@@ -143,3 +143,54 @@ def test_every_argv_row_is_ascii_so_no_quote_can_be_faked(root):
     assert all(row.isascii() for row in rows)
     assert rows[2] == f"argv[2]  {json.dumps(fake, ensure_ascii=True)}"
     assert "\\uff02" in rows[2] and "\\u201c" in rows[2]
+
+
+# -- review of #65 (`c73b3ed`) ----------------------------------------------------------------
+
+def test_coloured_output_of_a_recursive_grep_does_not_go_back(conn, data_dir, folder):
+    """ALTA-1: what `grep -rn --color=always PASSWORD .` prints, written by a script (no grep
+    needed): the escapes before the name hid the assignment, and the line went back."""
+    (folder.root / "colour.py").write_text(
+        "E = chr(27)\n"
+        f"print(E + '[35m./.env' + E + '[m' + E + '[36m:' + E + '[m1:' + E + '[01;31m' + E"
+        f" + '[KPGPASSWORD' + E + '[m' + E + '[K=' + {V!r})\n"
+        "print('2 passed')\n", encoding="utf-8")
+    _, provider, _ = _go(conn, data_dir, folder, _step("python", "colour.py"))
+    back = provider.prompts[1]
+    assert V not in back and WITHHELD_LINE in back and "2 passed" in back
+
+
+def test_an_unmasked_private_key_header_withholds_everything():
+    """A BEGIN header that redaction left as it is (no END near it) still withholds all of
+    the output, not only its line."""
+    text = "\n".join(["| ok", "| -----BEGIN OPENSSH " + "PRIVATE KEY-----", "| more"])
+    sent, _, whole = scan_output(text)
+    assert whole and "| more" not in sent
+
+
+@pytest.mark.parametrize("argv", [
+    ("find", ".", "-regex", ".+/.+nv", "-exec", "cat", "{}", ";"),
+    ("find", ".", "-iregex", ".*/[.]ENV", "-print"),
+    ("find", ".", "-regex", r".*\.pem"),
+])
+def test_a_find_regex_that_can_match_a_never_read_name_is_one(argv):
+    assert run_flow.never_read_words(argv)
+
+
+@pytest.mark.parametrize("argv", [
+    ("find", ".", "-regex", "src/.+[.]py"),
+    ("find", ".", "-regex", "("),  # not a regular expression: not this check's to refuse
+])
+def test_a_find_regex_that_cannot_is_not(argv):
+    assert not run_flow.never_read_words(argv)
+
+
+@pytest.mark.parametrize(("text", "sent"), [
+    ("open file:/srv/acct/a now", "open file:<path> now"),
+    ("file:C:/data/x", "file:<path>"),
+    ("file://host/srv/acct/a", "file://<path>"),
+    ("--out/srv/acct/x", "--out<path>"),
+    ("--help/usage", "--help/usage"),  # one component after an option: no place on the disk
+])
+def test_more_file_urls_and_glued_options_are_hidden(text, sent):
+    assert no_absolute_paths(text) == sent

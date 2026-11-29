@@ -10,6 +10,7 @@ def _join(*parts: str) -> str:
 
 
 V = "hunter2-" + "sintetico"
+E = "<U+001B>"  # an escape as a line of output shows it
 HEX48 = "0a1b2c3d4e5f6071" "8293a4b5c6d7e8f9" "0a1b2c3d4e5f6071"
 B64 = "QWxhZGRpbjpvcGVuIHNlc2FtZQ" "x9Zk3TqWvB7nLp2Rs8"
 
@@ -36,6 +37,28 @@ MUST_CATCH = [
     ("a camelCase key in JSON", _join('"apiKey"', ": ", '"', V, '"')),
     ("an option with a value", _join("--password", "=", V)),
     ("a long token on an assigned line", _join("session", "=", B64)),
+    # Review of #65, ALTA-1: colour escapes, raw and as the output shows them.
+    ("grep --color, as shown", _join(E, "[35m./.env", E, "[m", E, "[36m:", E, "[m", E,
+                                     "[32m1", E, "[m", E, "[36m:", E, "[m", E, "[01;31m", E,
+                                     "[KPGPASSWORD", E, "[m", E, "[K=", V)),
+    ("an escape, raw", _join("\x1b[32mPASSWORD=", V, "\x1b[0m")),
+    ("pytest --color, as shown", _join(E, "[31mE       DB_PASSWORD=", V, E, "[0m")),
+    ("an OSC link around it", _join(E, "]8;;file:///srv/x", "<U+0007>", "PGPASSWORD=", V, E,
+                                    "]8;;", "<U+0007>")),
+    # MEDIA-2: the token after the scheme is what counts.
+    ("Bearer, letters only", _join("Authorization: ", "Bearer ", "abcdefghijklmnop", "qrstuvwx")),
+    ("bearer, in small letters", _join("authorization: ", "bearer ", "abcdefsynthetic", "token")),
+    ("Basic", _join("Authorization: ", "Basic ", "dXNlcjpw", "YXNz")),
+    # MEDIA-3: the frequent shapes.
+    ("Set-Cookie", _join("Set-Cookie: ", "session=abc123", "sintetico; Path=/; HttpOnly")),
+    ("curl -v cookie", _join("< set-cookie: ", "sid=Zx9", "sintetico; Secure")),
+    ("an option and its value", _join("--password ", V)),
+    ("mysql -p", _join("mysql -u app ", "-p", "hunter2sintetico", " app")),
+    ("YAML, letters only", _join("password", ": ", "correcthorse")),
+    ("code, letters only", _join("DB_PASSWORD", " = ", "correcthorse")),
+    ("DBPASS", _join("DBPASS", "=", V)),
+    ("PGPASS", _join("PGPASS", "=", V)),
+    ("CREDS", _join("CREDS", "=", V)),
 ]
 
 # (why, line): each must go back as it is.
@@ -64,4 +87,20 @@ MUST_PASS = [
     ("an empty value", "PASSWORD="),
     ("a placeholder", "API_TOKEN=<your token here>"),
     ("a masked value", "password: ***"),
+    # Kept passing after the review of #65.
+    ("a coloured pytest report", E + "[32mtests/test_auth.py::test_password_reset PASSED" + E
+     + "[0m"),
+    ("a wrong password message", "Password: incorrect"),
+    ("a compiler flag", "gcc -pthread -o app main.c"),
+    ("a help line for -p", "  -p, --port PORT   the port to listen on"),
+    ("a cookie placeholder", "Set-Cookie: <name>=<value>"),
+    ("a test count", "TESTS_PASSED=3"),
+    ("a bypass flag", "bypass_cache = True"),
+    ("an option naming a token's file", "gh auth login --token-file ./tok.txt"),
+    ("a password from stdin", "docker login --password-stdin --username demo"),
+    ("a help line with a placeholder", "  --password PASSWORD   the password to use"),
+    ("a short cookie", "Cookie: theme=dark"),
+    ("an Authorization placeholder", "Authorization: Bearer <token>"),
+    ("an Authorization from a variable", "Authorization: Bearer $TOKEN"),
+    ("a coloured help text", E + "[1m--password" + E + "[0m=PASSWORD"),
 ]

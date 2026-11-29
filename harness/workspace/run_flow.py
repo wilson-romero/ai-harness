@@ -367,9 +367,23 @@ def _glob_can_name(parts: tuple[str, ...]) -> bool:
     from fnmatch import fnmatchcase
 
     samples = _never_read_samples()
-    return any(_GLOB.search(part) and any(fnmatchcase(sample, part.casefold())
-                                          for sample in samples)
+    return any((_GLOB.search(part) and any(fnmatchcase(sample, part.casefold())
+                                           for sample in samples))
+               or (_REGEX.search(part) and _regex_can_name(part, samples))
                for part in parts)
+
+
+# Review of #65, BAJA-4: a regular expression (`find -regex '.+/.+nv'`, `grep -r` with a
+# pattern) names files as a glob does; `+`, `{` or a `.` before a repeat mark one.
+_REGEX = re.compile(r"[+{]|\.[*+?]")
+
+
+def _regex_can_name(part: str, samples: tuple[str, ...]) -> bool:
+    try:
+        pattern = re.compile(part, re.IGNORECASE)
+    except re.error:
+        return False  # not a regular expression: nothing it could match
+    return any(pattern.fullmatch(sample) for sample in samples)
 
 
 def never_read_words(argv: tuple[str, ...]) -> list[int]:
