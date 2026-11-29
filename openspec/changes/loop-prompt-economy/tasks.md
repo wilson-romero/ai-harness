@@ -113,6 +113,40 @@ Rama `feature/loop-prompt-economy` desde `origin/develop` = `82f23e8`. Mock y se
 - [x] 8.6 **Mutantes, todos.** Los 16 de antes (grupo 6) y los 10 nuevos (R2a–R5c), con los tests de `test_loop_prompt_economy*`, `test_shell_plan`, `test_shell_tui_plan`, `test_shell_tui_buttons` y `test_shell_agent`. **Recibo:** 25/26 en la tanda completa; R3d después, aparte, `1/1 killed`.
 - [x] 8.7 **Demos.** Las 14 con Mock terminan en `demo: PASS`, `demo_workspace_search.py` incluida (usa `normal`, porque comprueba los resultados enteros). El paso b del bucle sigue en `chars per send: [2186, 1126, 1123], total 4435`.
 
+## 9. Junto con `agent-by-default` (#60, `develop` en `ad49434`)
+
+- [x] 9.1 **Merge de `origin/develop`.** La migración sigue siendo la 017. Conflictos y cómo se resolvieron:
+  - `plan_prompt.py`: `loop_instructions` y `shown_loop_instructions` de #60 (modo plan) y `loop_reminder` de aquí, los tres.
+  - `plan_flow.PlanSetting`: los campos de los dos (`explain`, `sends_whole`, `outside` y `plan_mode`, `write_guard`).
+  - `loop_flow._Loop`: `outside=not synthetic` y `write_guard=WriteGuard()`; el catálogo con `writes=` de #60 y el estado del ancla de aquí; `_anchored` y `_rules_reason` junto a `_check_writes` y `_written`.
+  - `write_flow`: el `interrupted` local de #60, más `explain`.
+  - `conversation.py`: al arrancar, la línea de `HARNESS_OUTPUT` y luego la de «agent off»; el `/plan` de una pregunta ya no tiene escritor (#60), así que tampoco `explain`; el bucle recibe `sends_whole`, `explain`, `run_writes` y `plan_mode`; `/workspace send on` dice «the agent sends … each turn is still announced here, with its size, before it goes».
+  - Tests y demo: el agente apagado de #60 y el estilo `normal` de aquí, juntos; la matriz SEC con los tests de los dos.
+- [x] 9.2 **Lo que cambia por la combinación.**
+  - Un mensaje normal es el bucle: sus vueltas 2 en adelante son deltas, y lo que fue de cada cambio (escrito, rechazado, incierto) va en el delta con el nonce nuevo y el contrato al final.
+  - La regla de las escrituras va con las reglas enteras y no se repite en un delta; una corrección la reenvía.
+  - La caja de un cambio del bucle sigue el estilo (`explain`: un campo por línea).
+  - Los tests de la caja que usaban `/plan` para escribir pasan a un mensaje normal, porque `/plan` ya no escribe.
+  - `demo_agent_default.py`: su Mock ya no toma `events`, como el Mock real, y por eso la vuelta 2 baja de 4 524 a 1 347 caracteres. Con `events` y sin conversación ligada recibía todo cada vez (`no_conversation`): era correcto, pero no era el Mock.
+  - La demo del bucle pasa a `[2186, 1141, 1138]`, 4 465 en total: #60 añadió «o cambiar algo» (15 caracteres) al texto de los resultados.
+  - `/context` sigue sin mostrar el primer envío real del bucle (`shown_loop_instructions` existe y no se usa). Se deja así, porque cambia el texto de `/context` y sus tests de #60.
+- [x] 9.3 **Tests nuevos** (`tests/unit/test_loop_prompt_economy_agent.py`):
+
+  | caso | tests |
+  |---|---|
+  | (a) deltas con escrituras | `…outcome_of_a_change_goes_back_in_a_delta…` (escrito, rechazado e incierto), `…provider_that_forgets…`, `…correction_after_a_change…` |
+  | (b) el resumen de un plan de escrituras | `…summary_of_a_plan_of_writes…` y `…no_line_or_diff_of_a_change_reaches_a_harness_line` (×3 estilos) |
+  | (c) la caja entera y las líneas de parada sin plegar | `…shows_the_box_of_its_change_whole` y `…line_that_stops_a_loop…` (cambio rechazado repetido, `undecided`, tope; ×3 estilos) |
+  | (d) avisos verdaderos de un mensaje y de `/plan` | `…say_the_truth_about_each_send_in_each_style` (×2 comandos ×3 estilos) |
+  | (e) la caja a 80x24 con un cambio del bucle | `test_at_80x24_the_box_of_a_change_the_loop_proposed_is_usable` (`concise` y `explain`) |
+
+  - **Mutantes:** A1–A5; el recibo está en 9.4.
+- [x] 9.4 **Recibos.**
+  - Mutantes: `mutants: 31/31 killed` (A1–A5, más los 26 de antes, con `test_loop_prompt_economy_agent.py` en la tanda).
+  - Las 15 demos con Mock terminan en `demo: PASS`, `demo_agent_default.py` incluida.
+  - `check_sec_matrix`: PASS (16 filas, 396 tests).
+  - La suite completa y la puerta, sobre el commit final, constan en la descripción del PR.
+
 ## 7. Demo del corte
 
-- [x] 7.1 **PASS** en macOS, sobre el commit final de la rama; el SHA lo da la puerta en la descripción del PR. Wilson lo reproduce con `uv run python scripts/demo_code_mode_loop.py`. **Evidencia:** termina en `demo: PASS` e imprime `chars per send: [2186, 1126, 1123], total 4435`. La puerta `verify-fast (no Edge)` debe decir PASS. Windows: **NOT RUN**. Copilot real: **NOT RUN**, porque el presupuesto de envíos es del dueño.
+- [x] 7.1 **PASS** en macOS, sobre el commit final de la rama; el SHA lo da la puerta en la descripción del PR. Wilson lo reproduce con `uv run python scripts/demo_code_mode_loop.py`. **Evidencia:** termina en `demo: PASS` e imprime `chars per send: [2186, 1141, 1138], total 4465`. La puerta `verify-fast (no Edge)` debe decir PASS. Windows: **NOT RUN**. Copilot real: **NOT RUN**, porque el presupuesto de envíos es del dueño.

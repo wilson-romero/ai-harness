@@ -370,8 +370,9 @@ uv run python scripts/demo_code_mode_loop.py   # paso b: chars per send; paso j:
 
 **PASS si:**
 - termina en `demo: PASS`;
-- el paso b imprime `chars per send: [2186, 1126, 1123], total 4435`;
-- antes de este change, en `82f23e8`, eran `[2186, 2341, 2338]`, 6 865 en total.
+- el paso b imprime `chars per send: [2186, 1141, 1138], total 4465`;
+- antes de este change, en `82f23e8`, eran `[2186, 2341, 2338]`, 6 865 en total;
+- con un mensaje normal que lee y cambia un fichero (`uv run python scripts/demo_agent_default.py`), la vuelta 2 dice `1347 characters` y `the rules and the catalogue are those of turn 1, not sent again` (con las reglas enteras eran 4 524).
 
 ---
 

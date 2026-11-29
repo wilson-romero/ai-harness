@@ -15,6 +15,12 @@ Desde la segunda vuelta de un `/agent`, un turno de resultados SHALL llevar el a
 - **WHEN** la respuesta trae un plan con el nonce de la vuelta anterior
 - **THEN** el plan se rechaza por su nonce, como con las reglas enteras
 
+#### Scenario: Lo que fue de un cambio va en un delta
+- **GIVEN** un mensaje normal (el agente) cuyo plan de la vuelta 2 cambió un fichero, con su caja
+- **WHEN** la vuelta 3 envía lo que fue del cambio: escrito, rechazado o incierto
+- **THEN** su texto lleva ese estado y el recordatorio con el nonce de la vuelta 3, al final
+- **AND** no repite las reglas, la regla de las escrituras ni el catálogo; una corrección posterior sí los lleva
+
 #### Scenario: La vuelta 1 de otro bucle lleva todo
 - **GIVEN** una sesión que ya tuvo un bucle con vueltas de recordatorio
 - **WHEN** empieza otro `/agent`
@@ -94,6 +100,11 @@ En cualquier estilo de salida, un plan rechazado y su motivo, un error, un paso 
 - **GIVEN** el estilo `concise`
 - **WHEN** un plan se rechaza o un paso falla
 - **THEN** el motivo y el texto del paso se muestran enteros, no como una línea plegada
+
+#### Scenario: Una parada por un cambio en el estilo más breve
+- **GIVEN** el estilo `concise` y un mensaje normal que propone un cambio
+- **WHEN** el bucle se para porque el modelo repite un cambio rechazado, porque la caja no se contestó o porque llegó al tope de cambios
+- **THEN** la línea que lo dice se muestra entera y no queda plegada
 
 ### Requirement: La caja muestra el cambio primero sin aflojar sus garantías
 

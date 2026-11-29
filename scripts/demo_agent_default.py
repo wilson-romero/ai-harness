@@ -69,13 +69,15 @@ def demo() -> list[str]:
     from tests.shell_support import CODE, ScriptedTerminal, make_conversation
 
     class Recording(MockProvider):
-        """The Mock, keeping every prompt (the oracle of what was sent)."""
+        """The Mock, keeping every prompt (the oracle of what was sent). Its `ask` takes no
+        `events`, as the Mock's own: a provider that keeps its conversation, so the later
+        turns of a loop send only what is new (loop-prompt-economy D1)."""
 
         def __init__(self, responses: dict) -> None:
             super().__init__(responses=responses)
             self.prompts: list[str] = []
 
-        async def ask(self, request, on_sent, *, on_mode=None, events=None) -> str:
+        async def ask(self, request, on_sent, *, on_mode=None) -> str:
             self.prompts.append(request.prompt)
             return await super().ask(request, on_sent, on_mode=on_mode)
 
