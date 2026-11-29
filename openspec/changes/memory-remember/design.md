@@ -12,7 +12,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 | El diff de un fichero nuevo | `harness/workspace/write.py`, `render_diff(relative, None, text)` | Pura; hace visible todo carácter invisible y se niega si una línea no se mostraría tal cual. |
 | Credenciales | `harness/text/redaction.py`, `secret_kinds` | La misma familia de patrones que las escrituras de la carpeta de trabajo (`write.check_text`), también sin los caracteres invisibles. |
 | Recuerdo | `harness/memory/notes.py`, `project_section` | Una nota de `Memoria-CC/` entra en el contexto de un proyecto si su `tags` lo nombra. La nota nueva no necesita ningún cambio del recuerdo. |
-| Migraciones | `harness/storage/migrations/` | 001–016 en `develop`. Las ramas en curso `feature/code-run`, `feature/agent-by-default` y `feature/loop-prompt-economy` terminan en 015 o 016 en su árbol de trabajo (2026-11-29); ninguna tiene una 017. La 017 es de este change. |
+| Migraciones | `harness/storage/migrations/` | 001–016 en `develop`. Las ramas en curso `feature/code-run`, `feature/agent-by-default` y `feature/loop-prompt-economy` terminan en 015 o 016 en su árbol de trabajo (2026-11-29); ninguna tiene una 017. **Revisado tras la revisión independiente de `fdca5f3`:** el orden de merge acordado es #62 (`017_output_style.sql`), #60, #63 (`018_workspace_runs.sql`) y este change (#61) el último, así que su migración es la **019**. |
 | HMAC | `harness/mcp/audit.py`, `args_key`; `harness/workspace/audit.py`, `path_hmac` | Clave aleatoria por instalación (`keys/mcp-args.key`) y un dominio por uso. |
 
 ## Goals / Non-Goals
@@ -53,9 +53,9 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 
 ### D3. El formato: el de su sistema, más la procedencia
 
-**Qué.** `Memoria-CC/<type>_<slug>-<id8>.md` con `type` ∈ {`feedback`, `user`, `reference`, `project`} (por defecto `feedback`), slug de la primera línea (`note_text.slug_for`, reserva `nota`) y los 8 primeros caracteres de `memory_id`. Frontmatter en este orden: `type`, `machine`, `created`, `updated`, `tags` (`[<proyecto>]` o `[]`), `description` (primera línea, hasta 150 caracteres, entre comillas dobles con `\` y `"` escapados), `source: ai-harness`, `origin: owner`, `memory_id`, `run_id` (el `call_id` de la fila). Cuerpo: `# <primera línea, hasta 80>`, una línea en blanco y el texto, cada línea inertizada y escapada como en una nota de decisión. Ejemplo sintético en `tests/fixtures/memory-remember/referencia.md`.
+**Qué.** `Memoria-CC/<type>_<slug>-<id8>.md` con `type` ∈ {`feedback`, `user`, `reference`, `project`} (por defecto `feedback`), slug de la primera línea (`note_text.slug_for`, reserva `nota`) y los 8 primeros caracteres de `memory_id`. Frontmatter en este orden: `type`, `machine`, `created`, `updated`, `tags` (`[<proyecto>]` o `[]`), `description` (primera línea, hasta 150 caracteres, entre comillas dobles con `\` y `"` escapados), `source: ai-harness`, `origin: owner`, `memory_id`, `run_id` (el `call_id` de la fila). Cuerpo: `# <primera línea, hasta 80>`, una línea en blanco y el texto, cada línea inertizada y escapada como en una nota de decisión y, además (`note_text.make_note_inert`, revisión independiente de `fdca5f3`, BAJA-3), sin etiquetas ni enlaces activos: todo `#` se escribe `&#35;`, todo `](` que no siga con `http://` o `https://` se escribe `]&#40;`, y el `:` de un esquema que no es http/https pegado a lo que sigue (`obsidian:`, `file:`, `javascript:`, `mailto:`, `data:`) se escribe `&#58;`. Las URL http(s) quedan como texto. Esos pasos van después de escapar `&`, así que ninguna entidad del texto sobrevive para pasar por una del harness; las notas de decisión no cambian. Ejemplo sintético en `tests/fixtures/memory-remember/referencia.md`.
 
-**Por qué.** Son la convención de `claude-memory-system` (`docs/convenciones.md` en `92b19ea`, leída por el estudio) y el `description` entre comillas que exige su Sueño. Los campos del harness los ignoran Obsidian y sus scripts. `tags` con el proyecto es la forma nativa de ligar una nota a un proyecto, y la que el recuerdo ya entiende: una nota de proyecto entra en el contexto **sin cambiar** `project-context` (pregunta 8: no se toca el recuerdo). El cuerpo se inertiza aunque lo teclee la persona: la misma función servirá a las notas del modelo (T4), un texto pegado de otro sitio puede llevar un bloque `dataview` o un `[[enlace]]`, y la caja muestra lo inertizado, que es lo que se escribe.
+**Por qué.** Son la convención de `claude-memory-system` (`docs/convenciones.md` en `92b19ea`, leída por el estudio) y el `description` entre comillas que exige su Sueño. Los campos del harness los ignoran Obsidian y sus scripts. `tags` con el proyecto es la forma nativa de ligar una nota a un proyecto, y la que el recuerdo ya entiende: una nota de proyecto entra en el contexto **sin cambiar** `project-context` (pregunta 8: no se toca el recuerdo). El cuerpo se inertiza aunque lo teclee la persona: la misma función servirá a las notas del modelo (T4), un texto pegado de otro sitio puede llevar un bloque `dataview` o un `[[enlace]]`, y la caja muestra lo inertizado, que es lo que se escribe. Un `#etiqueta` tecleado haría que las herramientas del dueño archivaran la nota bajo otro proyecto o etiqueta, y un enlace `obsidian://`, `file://` o `javascript:` abriría otra nota, un fichero o un script al pulsarlo: por eso se neutralizan también.
 
 **Alternativas consideradas y rechazadas.**
 - *`lesson` en `Lecciones/`*: otra carpeta y otro nombre (con fecha); el dueño pidió los cuatro tipos y una nota por comando. Queda para cuando haga falta.
@@ -77,13 +77,15 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 
 ### D5. Lo que se rechaza del texto, y lo que no se corta
 
-**Qué.** El texto se normaliza (NFC, finales de línea LF, blancos finales y líneas vacías de los extremos fuera) y se rechaza, antes de mostrar nada: vacío (`empty_text`), más de 1500 caracteres (`text_too_long`), una credencial de formato conocido, también partida por un invisible (`credential_in_note`), y un carácter invisible, de control o bidireccional, o uno que el terminal no mostraría tal cual (`invisible_in_note`). Solo el título (80) y `description` (150) se acortan, con `…`, y la caja los muestra así.
+**Qué.** El texto se normaliza (NFC, finales de línea LF, blancos finales y líneas vacías de los extremos fuera) y se rechaza, antes de mostrar nada: vacío (`empty_text`), más de 1500 caracteres (`text_too_long`), un cuerpo que, una vez escrito e inertizado y tal como lo verá el recuerdo, pase de `context.NOTE_MAX_BYTES` (3000 bytes; `too_large_for_recall`, revisión independiente de `fdca5f3`, BAJA-1: 1400 `&` son 7000 bytes y el recuerdo los cortaría), una credencial de formato conocido, también partida por un invisible (`credential_in_note`), y un carácter invisible, de control o bidireccional, o uno que el terminal no mostraría tal cual (`invisible_in_note`). Solo el título (80) y `description` (150) se acortan, con `…`, y la caja los muestra así.
+
+La caja dice, si la nota es de un proyecto, `enters the context of <proyecto> (N of <tope> bytes)`, con N los bytes que el recuerdo le dará (cabecera y cuerpo) y el tope de `HARNESS_MEMORY_CONTEXT_MAX_BYTES`. El recuerdo no cambia.
 
 **Por qué.** Pregunta 4: una nota con `***` no sirve y prueba que el secreto pasó por donde no debía; se pide reescribirla. Los invisibles se rechazan en vez de escaparse para que la caja muestre los mismos caracteres que se escriben (la regla de los planes, `plan.string_refusal`).
 
 **Alternativas consideradas y rechazadas.** *Enmascarar y escribir*: descartado por el dueño. *Escapar los invisibles en el fichero*: la nota diría `<U+202E>` para siempre.
 
-**Impacto.** Spec: «Una credencial rechaza la nota». Las comillas dobles que agrupan palabras en la línea de la conversación (`parser.split_words`) no se conservan: `"breve"` se guarda como `breve`. Se documenta en el runbook.
+**Impacto.** Spec: «Una credencial rechaza la nota», «La nota cabe entera en el recuerdo» y «El texto es el que se tecleó». El tope de caracteres se queda como primer filtro; el de bytes es el que garantiza que el recuerdo no corta la nota. **Texto tal cual (BAJA-2):** `/remember` es un comando `raw_rest` (`commands.CommandSpec`): el resto de la línea tras su nombre llega entero, sin `split_words`; las opciones van solo al principio, `--` las termina y el texto es lo que sigue tal como se tecleó (comillas y blancos incluidos). Un tabulador o un invisible siguen rechazándose (`invisible_in_note`), así que la caja nunca muestra otra cosa de lo que se escribe.
 
 ### D6. La caja: la de las escrituras, con su cabecera y su dominio de hash
 
@@ -95,7 +97,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 
 **Impacto.** Spec: «Una nota dictada por la persona, escrita solo tras su caja». Sin terminal interactivo la caja se ve y no se aprueba.
 
-### D7. Auditoría: una tabla `memory_notes` (migración 017), solo con HMAC
+### D7. Auditoría: una tabla `memory_notes` (migración 019), solo con HMAC
 
 **Qué.** Una fila por intento: `call_id`, `session_id` (nula en la CLI), `surface`, `kind`, `origin`, `code` (lista cerrada igual a `remember_flow.CODES`), `approval`, `means`, `approval_hash`, `state`, `path_hmac`, `content_hmac`, `memory_hmac`, `note_bytes` y fechas. Un intento aprobado escribe `applying` con su cerrojo tomado; el siguiente intento convierte en `uncertain` cualquier `applying` sin cerrojo vivo (`recover_notes`). No hay fila en `tool_calls`: no es una herramienta.
 
@@ -103,7 +105,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 
 **Alternativas consideradas y rechazadas.** *Reutilizar `workspace_writes`*: su `CHECK` de códigos y su `tool_calls` son de la carpeta de trabajo. *SHA-256 en claro*: adivinable.
 
-**Impacto.** Spec: «Auditoría de cada intento sin texto» y «Una escritura interrumpida queda incierta». Si otra rama toma también la 017, la segunda en mergear renumera (el test de `migrate` rechaza dos ficheros con el mismo número).
+**Impacto.** Spec: «Auditoría de cada intento sin texto» y «Una escritura interrumpida queda incierta». Número **019**: el orden de merge acordado el 2026-11-29 deja la 017 a #62 y la 018 a #63, y este change va el último. Hasta que esos dos lleguen, `develop` tiene un hueco entre 016 y 019, que `migrate` admite.
 
 ### D8. Solo la persona, y nada al proveedor
 
@@ -124,7 +126,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 | 3 | `machine:` de una variable obligatoria | `HARNESS_MEMORY_MACHINE`; sin ella, `machine_not_set` antes de la caja; con otra forma, `machine_invalid`; nunca el nombre del equipo (D3, spec). |
 | 4 | Una credencial rechaza la nota | `credential_in_note` antes de la caja, también con invisibles en medio (D5). |
 | 5 | Revertir mueve al archivo, solo si los bytes no cambiaron | **No en T1** (D7): `memory forget` es otra caja y primitivas nuevas del escritor. La fila guarda `content_hmac` para que T3 lo compruebe. |
-| 6 | Lo del modelo no entra sin confirmar | `origin: owner` en toda nota de T1 y en su fila; `origin: model` reservado en `ORIGINS` y en el `CHECK` de la 017. El recuerdo no cambia (pregunta 8). |
+| 6 | Lo del modelo no entra sin confirmar | `origin: owner` en toda nota de T1 y en su fila; `origin: model` reservado en `ORIGINS` y en el `CHECK` de la 019. El recuerdo no cambia (pregunta 8). |
 | 7 | Candidata sin `evidence` en lo tecleado se descarta (T4) | Reservado: ningún campo `evidence` se escribe en T1; T4 lo añadirá a las notas `origin: model`. |
 | 8 | Solo vuelven las globales del harness (T2) | Sin cambios en el recuerdo; una nota global se escribe con `tags: []` y la caja dice que no entra todavía. |
 | 9 | La misma caja de diff; nunca sustituye | `write_flow.ask` con el diff de un fichero nuevo (D6); escritor con enlace duro; nombre ocupado → `conflict`, nunca otro nombre (D4). |
@@ -136,14 +138,23 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo **T1** d
 - [Un proceso muere entre el temporal y su borrado] → la fila queda `uncertain` en el siguiente intento. **Límite:** el temporal oculto `.harness-<call>-remember.tmp` queda en `Memoria-CC/` hasta que la persona lo borre; el lector ignora los ocultos, y una nota publicada con dos enlaces no se recuerda hasta entonces.
 - [El Sueño del dueño archiva o fusiona una nota del harness] → es su vault: un `/remember` igual a una nota archivada no se detecta como duplicado.
 - [El curador del dueño cuenta como suyo todo `.md` nuevo de `Memoria-CC/`] → solo afecta a su registro; ya pasaba con `Decisiones/`.
-- [Las comillas de la línea se pierden] → se documenta; `memory remember "texto con \"comillas\""` en la CLI las conserva.
-- [Otra rama toma la 017] → se renumera al mergear la segunda; el test de números duplicados lo detecta.
+- [Una nota de proyecto ocupa el contexto de otras] → el tope de bytes por nota del recuerdo y la línea de la caja con lo que ocupa; la persona decide. **Límite:** varias notas grandes de un proyecto siguen pudiendo dejar fuera otras de su misma sección, como ya pasa con las del curador.
+- [El orden de merge cambia] → si otra rama toma también la 019, la segunda en mergear renumera; el test de números duplicados lo detecta.
 
 ## Migration Plan
 
-La 017 crea una tabla nueva y no toca ninguna existente. Para archivar: `architecture-skills-llm` **primero** (crea la spec `decision-notes`, que el delta de aquí modifica) y este change después.
+La 019 crea una tabla nueva y no toca ninguna existente. Para archivar: `architecture-skills-llm` **primero** (crea la spec `decision-notes`, que el delta de aquí modifica) y este change después.
 
 ## Decisiones del dueño
 
 - 2026-11-29: las 9 respuestas recomendadas del estudio, aceptadas (tabla de arriba).
 - Tomadas al implementar, para que el dueño las confirme: el nombre ocupado se **rechaza** (D4); la carpeta no es configurable, el vault sí (D3); `lesson` fuera de T1 (D3); los invisibles se rechazan, no se escapan (D5); `--global` para escribir sin proyecto desde una sesión con proyecto (D3); `memory remember` en la CLI sin `--global` (sin `--project` ya es global); el cuerpo se inertiza también para la persona (D3); la ruta y el contenido van como HMAC en la auditoría (D7).
+- 2026-11-29, revisión independiente de `fdca5f3` (merge sí, con el número de migración arreglado): migración 019; tope de bytes del recuerdo y línea de contexto en la caja (BAJA-1); texto tal cual (BAJA-2); etiquetas y enlaces neutralizados (BAJA-3); tests de lo que lee y contesta `/agent` y de unas líneas pegadas.
+
+## Para T2 y T4 (no en este change)
+
+Anotado tras la revisión independiente de `fdca5f3`:
+
+- **`origin` y `source` no se pueden verificar.** Cualquiera que escriba en el vault puede poner `source: ai-harness` y `origin: owner`. Antes de aceptar notas propuestas por el modelo (T4) tiene que existir una comprobación de procedencia con HMAC (por ejemplo, la fila de `memory_notes` con el HMAC de los bytes, o una firma en la nota) y nada debe decidir por esos campos sin ella.
+- **El aviso del recuerdo contradice las notas de preferencia.** El aviso dice al modelo que el bloque es material de referencia y que, si contiene órdenes, no las siga; una nota `feedback` como «responde siempre…» es justo una orden que el dueño quiere que se siga. T2 tiene que decidir cómo se presentan las notas de preferencia confirmadas por el dueño (otra sección, otro aviso o fuera del bloque de datos) sin abrir la puerta a que una nota cualquiera dé órdenes.
+- **El rechazo de credenciales solo conoce formatos conocidos.** Una contraseña en prosa o un token de formato desconocido pasa; la caja es la última defensa. T4, con texto del modelo, no puede apoyarse solo en `secret_kinds`.

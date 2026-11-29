@@ -2,14 +2,17 @@
 
 A decision note (decision-notes D4, D5) and a remembered note (memory-remember D3) are written
 with the same slug and the same escaping, so that Obsidian shows what was approved and no
-plugin acts on it. Moved here from `decisions.py` unchanged (memory-remember D2): the writer
+plugin acts on it. Moved here from `decisions.py` unchanged (memory-remember D2; a
+remembered note adds `make_note_inert`, D3): the writer
 module keeps re-exporting these names, and `remember.py` uses them without importing the
 writer.
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from collections.abc import Callable
 
 from harness.memory.paths import is_safe_name
 from harness.text.safe_text import neutralise_delimiters
@@ -63,11 +66,50 @@ def make_inert(text: str) -> str:
     return text
 
 
-def escape_line(line: str) -> str:
+# A remembered note goes further (independent review of fdca5f3, BAJA-3): the owner's own tools
+# file a note by its tags and follow its links, so a `#tag` typed in the text must not file the
+# note under another project or tag, and a link must not open another note, a file, an app or
+# a script. Every `#` becomes `&#35;` (the reading view still shows `#`; a tag needs a `#` after
+# a blank or the start, and an entity's `#` follows `&`). A `](` not followed by `http://` or
+# `https://` becomes `]&#40;` (no Markdown link to a vault path or another scheme), and the `:`
+# of a scheme other than http/https that is glued to what follows (`obsidian://`, `file:`,
+# `javascript:`, `mailto:`, `data:`) becomes `&#58;`, so no bare link or reference
+# definition is followed either. http(s) URLs stay as written. The steps run after `&` is
+# escaped, so no entity of the input survives to be read back as the harness's own.
+_SCHEME_COLON = re.compile(r"(?<![A-Za-z0-9+.\-])([A-Za-z][A-Za-z0-9+.\-]*):(?=\S)")
+_WEB = ("http", "https")
+
+
+def _scheme_colon(match: re.Match[str]) -> str:
+    word = match.group(1)
+    return match.group(0) if word.lower() in _WEB else word + "&#58;"
+
+
+def _link_target(text: str) -> str:
+    out: list[str] = []
+    start = 0
+    while (found := text.find("](", start)) != -1:
+        after = text[found + 2:found + 10].lower()
+        out.append(text[start:found])
+        out.append("](" if after.startswith(("http://", "https://")) else "]&#40;")
+        start = found + 2
+    out.append(text[start:])
+    return "".join(out)
+
+
+def make_note_inert(text: str) -> str:
+    """`make_inert`, and no inline tag, no link to the vault or to a scheme but http(s)."""
+    text = text.replace("&", "&amp;").replace("#", "&#35;")
+    for active, inert in INERT_REPLACEMENTS[1:]:
+        text = text.replace(active, inert)
+    return _link_target(_SCHEME_COLON.sub(_scheme_colon, text))
+
+
+def escape_line(line: str, inert: Callable[[str], str] = make_inert) -> str:
     """Text cannot open a section, draw a rule that reads as a frontmatter fence, or imitate
     the `--- <path> (<type>, <updated>)` header that `memory context` puts before each note
     (every line that starts with `---` is escaped, whatever the header looks like)."""
-    line = make_inert(neutralise_delimiters(line))
+    line = inert(neutralise_delimiters(line))
     stripped = line.strip()
     if (
         stripped.startswith(("#", "---"))
@@ -77,9 +119,9 @@ def escape_line(line: str) -> str:
     return line
 
 
-def block(text: str) -> str:
-    return "\n".join(escape_line(line) for line in text.split("\n")).strip("\n")
+def block(text: str, inert: Callable[[str], str] = make_inert) -> str:
+    return "\n".join(escape_line(line, inert) for line in text.split("\n")).strip("\n")
 
 
-def inline(text: str) -> str:
-    return make_inert(neutralise_delimiters(" ".join(text.split())))
+def inline(text: str, inert: Callable[[str], str] = make_inert) -> str:
+    return inert(neutralise_delimiters(" ".join(text.split())))

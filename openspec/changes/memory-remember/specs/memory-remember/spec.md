@@ -22,7 +22,7 @@ Dejar que la persona enseñe algo al harness desde la conversación: `/remember 
 
 ### Requirement: El formato del sistema de memoria de la persona, con procedencia
 
-La nota SHALL llamarse `Memoria-CC/<type>_<slug>-<id8>.md`, con `type` ∈ {`feedback` (por defecto), `user`, `reference`, `project`}, y SHALL empezar con `type`, `machine`, `created`, `updated`, `tags` y `description` entre comillas, en ese orden, seguidos de `source: ai-harness`, `origin: owner`, `memory_id` y `run_id`. El lector de la memoria SHALL aceptarlo como válido. El cuerpo SHALL ser el texto de la persona, inertizado como el de una nota de decisión.
+La nota SHALL llamarse `Memoria-CC/<type>_<slug>-<id8>.md`, con `type` ∈ {`feedback` (por defecto), `user`, `reference`, `project`}, y SHALL empezar con `type`, `machine`, `created`, `updated`, `tags` y `description` entre comillas, en ese orden, seguidos de `source: ai-harness`, `origin: owner`, `memory_id` y `run_id`. El lector de la memoria SHALL aceptarlo como válido. El cuerpo SHALL ser el texto de la persona, inertizado (requisito siguiente).
 
 #### Scenario: Cada tipo con su prefijo
 - **WHEN** la persona escribe `/remember --type user TEXTO`
@@ -39,6 +39,54 @@ La nota SHALL llamarse `Memoria-CC/<type>_<slug>-<id8>.md`, con `type` ∈ {`fee
 #### Scenario: Una nota global no entra en el contexto todavía
 - **WHEN** la persona aprueba `/remember --global TEXTO` en una sesión de `demo-alpha`
 - **THEN** la nota lleva `tags: []`, la caja lo dice y la siguiente pregunta no la lleva
+
+### Requirement: Ninguna etiqueta ni enlace activo en el texto
+
+En el título, `description` y el cuerpo, todo `#` SHALL escribirse como `&#35;`, todo `](` no seguido de `http://` o `https://` como `]&#40;`, y el `:` de un esquema distinto de http/https pegado a lo que sigue (`obsidian:`, `file:`, `javascript:`, `mailto:`, `data:`) como `&#58;`, después de escapar `&`. Las URL http(s) SHALL quedar tal cual. La caja SHALL mostrar el texto transformado, que es el que se escribe.
+
+#### Scenario: Una etiqueta en el texto no archiva la nota en otro sitio
+- **WHEN** la persona escribe `/remember texto #proyecto-b`
+- **THEN** la nota dice `&#35;proyecto-b`, ningún `#` del cuerpo sigue a un blanco o al principio de una línea, y la caja muestra esa línea igual
+
+#### Scenario: Un enlace a otro esquema o a una ruta del vault queda inerte
+- **WHEN** el texto tiene `[x](obsidian://open?vault=v)`, `[x](file:///etc/passwd)`, `[x](javascript:alert(1))`, `[x](../Decisiones/otra.md)` o `ver obsidian://open`
+- **THEN** el cuerpo no tiene ningún `](` que no siga con `http://` o `https://` ni ningún esquema distinto de http/https pegado a su `:`
+
+#### Scenario: Un texto preparado no deshace la transformación
+- **WHEN** el texto ya trae `&#35;tag`, `]&#40;obsidian://x`, `\#tag` o `x&#58;y`
+- **THEN** su `&` se escribe `&amp;` y el cuerpo sigue sin etiquetas, enlaces activos ni esquemas
+
+#### Scenario: Una URL http(s) queda como se escribió
+- **WHEN** el texto tiene `https://example.com/a?b=c` y `[aquí](https://example.com/a?b=c)`
+- **THEN** los dos aparecen sin cambios en la nota
+
+### Requirement: La nota cabe entera en el recuerdo
+
+El cuerpo de la nota, tal como lo verá el recuerdo (sin frontmatter, saneado y con los delimitadores neutralizados), SHALL ocupar como mucho `NOTE_MAX_BYTES` del recuerdo; si no, SHALL rechazarse con `too_large_for_recall` antes de la caja. Si la nota entra en el contexto de un proyecto, la caja SHALL decir `enters the context of <proyecto> (N of <tope> bytes)`. El recuerdo no cambia.
+
+#### Scenario: Una nota que el recuerdo cortaría se rechaza
+- **WHEN** la persona escribe 1400 `&` (7000 bytes una vez inertes)
+- **THEN** se rechaza con `too_large_for_recall` sin caja, el mensaje nombra el tope y el vault no cambia
+
+#### Scenario: La nota más grande que se acepta se recuerda entera
+- **WHEN** se aprueba una nota cuyo cuerpo está justo por debajo del tope
+- **THEN** el recuerdo la incluye sin recortarla
+
+#### Scenario: La caja dice cuánto del contexto ocupa
+- **WHEN** la persona escribe `/remember TEXTO` en una sesión de `demo-alpha`
+- **THEN** la caja dice `enters the context of demo-alpha (N of 8192 bytes)`, con N los bytes que el recuerdo le dará, y con `HARNESS_MEMORY_CONTEXT_MAX_BYTES=4096`, `of 4096 bytes`
+
+### Requirement: El texto es el que se tecleó
+
+Las opciones SHALL ir solo al principio y `--` SHALL terminarlas; el resto de la línea SHALL tomarse tal cual se tecleó, sin quitar comillas ni juntar blancos, salvo los blancos que lo separan de las opciones. Un tabulador o un carácter invisible del texto SHALL seguir rechazándose con `invisible_in_note`.
+
+#### Scenario: Las comillas y los blancos se conservan
+- **WHEN** la persona escribe `/remember di "hola   mundo"  y ya` y aprueba
+- **THEN** la caja y la nota tienen la línea `di "hola   mundo"  y ya`
+
+#### Scenario: `--` termina las opciones
+- **WHEN** la persona escribe `/remember -- --type no es una opción`
+- **THEN** el texto de la nota es `--type no es una opción` y el tipo es `feedback`
 
 ### Requirement: `machine:` sale de una variable obligatoria
 
@@ -91,6 +139,14 @@ Un `Memoria-CC/` que es un enlace, una unión, no es una carpeta o se llama igua
 #### Scenario: Una respuesta que dice /remember no escribe nada
 - **WHEN** el proveedor contesta con líneas que empiezan por `/remember`
 - **THEN** no se abre ninguna caja, el vault no cambia y `memory_notes` sigue vacía
+
+#### Scenario: Lo que lee /agent y lo que contesta no escriben nada
+- **WHEN** `/agent` lee un fichero de la carpeta de trabajo con líneas `/remember …` y su respuesta final también las tiene
+- **THEN** no se abre ninguna caja de nota, el vault no cambia y `memory_notes` sigue vacía
+
+#### Scenario: Unas líneas pegadas no aprueban la caja
+- **WHEN** en el modo plano se pegan varias líneas, la segunda `/remember TEXTO` y las siguientes `y`, `s` o `approve`
+- **THEN** la caja se abre, ninguna de esas líneas es el código que muestra la pantalla y no se escribe nada
 
 #### Scenario: Un plan no puede nombrar remember
 - **WHEN** un plan propone el paso `memory.remember` o `workspace.remember`

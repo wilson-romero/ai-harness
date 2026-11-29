@@ -1,7 +1,7 @@
 -- `/remember` and `memory remember`: a note the owner dictates, written in the vault after its
--- box (memory-remember design D7). Number 017: `develop` ends at 016 and no other branch had a
--- 017 on 2026-11-29 (`feature/code-run`, `feature/agent-by-default` and
--- `feature/loop-prompt-economy` end at 015 or 016).
+-- box (memory-remember design D7). Number 019: the merge order agreed on 2026-11-29 gives 017
+-- to `output_style` (#62) and 018 to `workspace_runs` (#63), and this change (#61) merges last.
+-- Until those two land, `develop` has a gap between 016 and 019, which `migrate` allows.
 --
 -- One row per attempt, refused or not. The session is NULL for the command line. No column can
 -- hold the note's text, its path or its identifier: the path, the bytes written and the
@@ -23,7 +23,7 @@ CREATE TABLE memory_notes (
                      'machine_invalid', 'bad_type', 'bad_project', 'project_not_found',
                      'empty_text', 'text_too_long', 'invisible_in_note', 'credential_in_note',
                      'unsafe_target', 'conflict', 'duplicate_memory', 'write_failed',
-                     'uncertain')),
+                     'uncertain', 'too_large_for_recall')),
     approval        TEXT NOT NULL CHECK (approval IN
                     ('not_asked', 'granted', 'rejected', 'expired', 'undecided')),
     means           TEXT CHECK (means IS NULL OR means IN ('code', 'button')),

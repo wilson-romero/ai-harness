@@ -196,9 +196,9 @@ ls "$w/vault/Memoria-CC"                            # feedback_prefiero-respuest
 uv run python main.py memory remember "Otra nota sintética" --type user   # caja en stderr
 ```
 
-**PASS si:** la caja dice `Memory note approval requested` y muestra cada línea de la nota con `+`; tras aprobar, la línea `remembered: Memoria-CC/feedback_…` y el fichero existe con `type: feedback`, `machine: equipo-demo`, `tags: [demo-alpha]`, `source: ai-harness` y `origin: owner`; la pregunta siguiente cuenta una nota más; un `/remember` con un token de prueba dice `credential_in_note` sin caja; sin `HARNESS_MEMORY_MACHINE` dice `machine_not_set`; el mismo texto otra vez dice `duplicate_memory`.
+**PASS si:** la caja dice `Memory note approval requested`, `enters the context of demo-alpha (N of 8192 bytes)` y muestra cada línea de la nota con `+`; tras aprobar, la línea `remembered: Memoria-CC/feedback_…` y el fichero existe con `type: feedback`, `machine: equipo-demo`, `tags: [demo-alpha]`, `source: ai-harness` y `origin: owner`; la pregunta siguiente cuenta una nota más; un `/remember` con un token de prueba dice `credential_in_note` sin caja; sin `HARNESS_MEMORY_MACHINE` dice `machine_not_set`; el mismo texto otra vez dice `duplicate_memory`.
 
-**Con tu vault:** pon `HARNESS_VAULT_ROOT` (ruta absoluta de tu vault) y `HARNESS_MEMORY_MACHINE` (un nombre corto de tu elección, no el del equipo) y repite la conversación con un proyecto tuyo. Mira la caja antes de aprobar: es exactamente lo que se escribe. Una nota que no quieras se borra a mano en Obsidian (la retirada desde el harness llega en T3). Las comillas dobles de la línea agrupan palabras y no se guardan; usa `memory remember "…"` en la terminal si las necesitas.
+**Con tu vault:** pon `HARNESS_VAULT_ROOT` (ruta absoluta de tu vault) y `HARNESS_MEMORY_MACHINE` (un nombre corto de tu elección, no el del equipo) y repite la conversación con un proyecto tuyo. Mira la caja antes de aprobar: es exactamente lo que se escribe. Una nota que no quieras se borra a mano en Obsidian (la retirada desde el harness llega en T3). Lo que tecleas tras `/remember` (y sus opciones) se guarda tal cual, comillas y blancos incluidos; un tabulador se rechaza.
 
 ---
 

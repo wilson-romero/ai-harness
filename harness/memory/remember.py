@@ -19,8 +19,11 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date
 
-from harness.memory.note_text import block, inline, slug_for
+from harness.memory.context import NOTE_MAX_BYTES, header_path
+from harness.memory.note_text import block, inline, make_note_inert, slug_for
+from harness.memory.notes import parse_frontmatter
 from harness.memory.paths import is_safe_file_name, validate_project_slug
+from harness.text.safe_text import neutralise_delimiters, safe_line, safe_text
 
 MEMORY_DIR = "Memoria-CC"  # the folder of the owner's system for notes with a type prefix
 NOTE_TYPES = ("feedback", "user", "reference", "project")
@@ -141,6 +144,28 @@ def note_file_name(kind: str, text: str, ident: str) -> str:
 # -- render -----------------------------------------------------------------------------------
 
 
+def _utf8(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def recall_size(note: str, relative: str, kind: str, day: date,
+                project: str | None) -> tuple[int, int]:
+    """(body bytes, bytes in a project's context) of a rendered note, as recall will see it:
+    the body without its frontmatter, cleaned and neutralised like `context._render` does it,
+    and its one-line header (independent review of fdca5f3, BAJA-1). A body over recall's own
+    NOTE_MAX_BYTES would be cut, so `/remember` refuses it; recall is not changed."""
+    _, body = parse_frontmatter(note)
+    body_text = neutralise_delimiters(safe_text(body.strip("\n")).text)
+    header = safe_line(f"--- {header_path(relative, project or '')} ({kind}, {day.isoformat()})")
+    header_text = neutralise_delimiters(header.text)
+    body_bytes = _utf8(body_text)
+    return body_bytes, _utf8(header_text) + body_bytes + 2  # two newlines
+
+
+def fits_recall(body_bytes: int) -> bool:
+    return body_bytes <= NOTE_MAX_BYTES
+
+
 def _quoted(text: str) -> str:
     """A YAML double-quoted scalar on one line: what the owner's Dream requires of a
     `description:` (a plain `: ` would break the YAML)."""
@@ -155,7 +180,8 @@ def render_note(draft: NoteDraft, day: date, run_id: str) -> str:
     ident = memory_id(draft.kind, draft.project, draft.text)
     when = day.isoformat()
     tags = f"[{draft.project}]" if draft.project else "[]"
-    description = _quoted(inline(_cut(first_line(draft.text), DESCRIPTION_MAX_CHARS)))
+    description = _quoted(inline(_cut(first_line(draft.text), DESCRIPTION_MAX_CHARS),
+                                make_note_inert))
     lines = [
         "---",
         f"type: {draft.kind}",
@@ -169,9 +195,9 @@ def render_note(draft: NoteDraft, day: date, run_id: str) -> str:
         f"memory_id: {ident}",
         f"run_id: {run_id}",
         "---",
-        f"# {inline(title_of(draft.text))}",
+        f"# {inline(title_of(draft.text), make_note_inert)}",
         "",
-        block(draft.text),
+        block(draft.text, make_note_inert),
         "",
     ]
     return "\n".join(lines)

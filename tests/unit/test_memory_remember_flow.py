@@ -405,3 +405,95 @@ def test_an_error_after_the_publication_began_is_uncertain_never_retried(
     assert "never written again on its own" in outcome_line(outcome)
     (row,) = rows(conn)
     assert row["state"] == "uncertain" and row["content_hmac"] is not None
+
+
+# -- what recall will send (independent review of fdca5f3, BAJA-1 and BAJA-3) ---------------------
+
+
+def _recalled(vault: Path, relative: str, project: str) -> tuple[int, bool]:
+    """Bytes the note takes in a project's context, and whether recall cuts it: recall's own
+    rendering, with all the room in the world."""
+    import hashlib
+
+    from harness.memory.context import _render
+    from harness.memory.notes import Note, parse_frontmatter
+
+    raw = (vault / relative).read_bytes()
+    text = raw.decode("utf-8")
+    frontmatter, body = parse_frontmatter(text)
+    note = Note(relative=relative, text=text, body=body, frontmatter=frontmatter,
+                sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+    rendered, truncated, _, _ = _render(note, 10**6, first=True, slug=project)
+    return len(rendered.encode("utf-8")), truncated
+
+
+def _body(vault: Path, relative: str) -> bytes:
+    from harness.memory.notes import parse_frontmatter
+
+    _, body = parse_frontmatter((vault / relative).read_text(encoding="utf-8"))
+    return body.strip("\n").encode("utf-8")
+
+
+def test_a_note_that_recall_would_cut_is_refused_before_the_box(conn, data_dir, vault):
+    from harness.memory.context import NOTE_MAX_BYTES
+
+    terminal = ApprovingTerminal()
+    before = fingerprint(vault)
+    text = "&" * 1400  # 1400 characters, 7000 bytes once inert (`&amp;`)
+    outcome = remember(conn, data_dir, vault, text, terminal=terminal, project="demo-alpha")
+    assert (outcome.status, outcome.code) == ("refused", "too_large_for_recall")
+    assert f"at most {NOTE_MAX_BYTES} bytes" in outcome.detail and terminal.shown == []
+    assert fingerprint(vault) == before
+    assert rows(conn)[0]["code"] == "too_large_for_recall"
+
+
+def test_the_largest_note_allowed_is_recalled_whole(conn, data_dir, vault):
+    from harness.memory.context import NOTE_MAX_BYTES
+
+    def text_of(n: int) -> str:
+        return "a" * 80 + "\n" + "&" * n  # `&` is 5 bytes once inert (`&amp;`)
+
+    fits = [n for n in range(500, 700) if remember(
+        conn, data_dir, vault, text_of(n), terminal=FakeTerminal(["n", "reject"]),
+        project="demo-alpha").code != "too_large_for_recall"]
+    assert fits and fits[-1] < 699  # the cap is inside the range probed
+    outcome = remember(conn, data_dir, vault, text_of(fits[-1]), project="demo-alpha")
+    assert outcome.status == "applied", outcome
+    _, truncated = _recalled(vault, outcome.relative, "demo-alpha")
+    assert not truncated
+    assert NOTE_MAX_BYTES - 5 < len(_body(vault, outcome.relative)) <= NOTE_MAX_BYTES
+
+
+def test_the_box_says_how_much_of_the_context_a_project_note_takes(conn, data_dir, vault):
+    terminal = ApprovingTerminal()
+    outcome = remember(conn, data_dir, vault, terminal=terminal, project="demo-alpha")
+    size, truncated = _recalled(vault, outcome.relative, "demo-alpha")
+    assert not truncated
+    assert f"enters the context of demo-alpha ({size} of 8192 bytes)" in terminal.shown[-1]
+
+
+def test_the_box_uses_the_configured_context_size(conn, data_dir, vault):
+    terminal = ApprovingTerminal()
+    remember(conn, data_dir, vault, terminal=terminal, project="demo-alpha",
+             env={**ENV, "HARNESS_VAULT_ROOT": str(vault),
+                  "HARNESS_MEMORY_CONTEXT_MAX_BYTES": "4096"})
+    assert " of 4096 bytes)" in terminal.shown[-1]
+
+
+def test_a_global_note_enters_no_context(conn, data_dir, vault):
+    terminal = ApprovingTerminal()
+    remember(conn, data_dir, vault, terminal=terminal)
+    assert "enters the context" not in terminal.shown[-1]
+    assert "a global note (no project): no question sends it yet" in terminal.shown[-1]
+
+
+def test_the_box_shows_the_inert_text_exactly_as_written(conn, data_dir, vault):
+    terminal = ApprovingTerminal()
+    text = "usa #proyecto-b y [x](obsidian://open?vault=v) o https://example.com & <b>"
+    outcome = remember(conn, data_dir, vault, text, terminal=terminal)
+    written = (vault / outcome.relative).read_text(encoding="utf-8")
+    assert "&#35;proyecto-b" in written and "]&#40;obsidian&#58;//" in written
+    assert "https://example.com" in written
+    shown_rows = [line for line in terminal.shown[-1].splitlines() if line.startswith("+")
+                  and not line.startswith("+++")]
+    assert shown_rows == [f"+{line}" for line in written.splitlines()]

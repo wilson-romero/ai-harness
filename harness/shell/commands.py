@@ -52,6 +52,9 @@ class CommandSpec:
     # Typed in full only: no start of the name stands for it (code-mode D9: a plan is asked
     # only when the person writes `/plan`). Completion still offers it.
     full_name_only: bool = False
+    # The rest of the line after the name is one argument, exactly as typed: no word splitting
+    # and no quotes taken out (memory-remember, independent review of fdca5f3, BAJA-2).
+    raw_rest: bool = False
 
     @property
     def takes_arguments(self) -> bool:
@@ -89,7 +92,8 @@ TABLE: tuple[CommandSpec, ...] = (
                 options=(Option("--type", NOTE_TYPE, "feedback (the default), user, reference "
                                 "or project"),
                          Option("--project", PROJECT, "the project the note is tagged with "
-                                "(default: the session's)"))),
+                                "(default: the session's)")),
+                raw_rest=True),
     CommandSpec("skill", 1, None, "/skill NAME [NAME=VALUE ...] [--file NAME=PATH ...]",
                 "run a skill in this session",
                 positional=(SKILL, SKILL_INPUT),

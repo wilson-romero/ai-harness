@@ -150,8 +150,8 @@ def _schema(conn) -> list[tuple]:
 
 
 @pytest.mark.parametrize(("absent", "later"), [
-    ((11, 13, 14, 15, 16, 17), [11, 13, 14, 15, 16, 17]),
-    ((11, 14, 15, 16, 17), [11, 14, 15, 16, 17]),  # 017: memory-remember
+    ((11, 13, 14, 15, 16, 19), [11, 13, 14, 15, 16, 19]),
+    ((11, 14, 15, 16, 19), [11, 14, 15, 16, 19]),  # 019: memory-remember
 ])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
@@ -175,7 +175,7 @@ def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, lat
 
 
 @pytest.mark.parametrize(("absent", "later"),
-                         [((), []), ((15, 16, 17), [15, 16, 17]), ((16, 17), [16, 17])],
+                         [((), []), ((15, 16, 19), [15, 16, 19]), ((16, 19), [16, 19])],
                          ids=["fresh", "at-014", "with-015"])
 def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path, absent,
                                                                   later):
@@ -189,7 +189,7 @@ def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path
     conn = connect(data)
     migrate(conn, _migrations_without(tmp_path, "earlier", *absent))
 
-    def others(rows):  # 017 (memory-remember) only adds its own table
+    def others(rows):  # 019 (memory-remember) only adds its own table
         return {row for row in rows if "workspace_events" not in row[1]
                 and "memory_notes" not in row[1]}
 
@@ -201,7 +201,7 @@ def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path
     assert any(row[1] == "workspace_undos" for row in after)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
-                                       "ORDER BY version")][-3:] == [15, 16, 17]
+                                       "ORDER BY version")][-3:] == [15, 16, 19]
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)

@@ -8,7 +8,7 @@ it is never masked), render the note (`harness.memory.remember`), look at `Memor
 through the writer's confined look (a link or a duplicate is refused before any box), show it
 as a new file's diff with `write_flow.ask`, and only on `granted` write it with the vault
 writer (`decisions.write_note`: exclusive temporary file, hard link, never a replacement).
-Every attempt leaves one row in `memory_notes` (migration 017) with keyed hashes only; a note
+Every attempt leaves one row in `memory_notes` (migration 019) with keyed hashes only; a note
 being written holds its call lock, so that one cut by a dead process is marked `uncertain` by
 the next attempt and never written again on its own.
 
@@ -37,6 +37,8 @@ from harness.core.errors import (
 )
 from harness.mcp.audit import call_lock, forget_lock, new_call_id
 from harness.memory import remember as notes
+from harness.memory.config import CONTEXT_DEFAULT_BYTES, load_memory_settings
+from harness.memory.context import NOTE_MAX_BYTES
 from harness.memory.decisions import (
     DecisionRefused,
     DecisionUncertain,
@@ -65,7 +67,7 @@ STATES = ("refused", "not_approved", "applying", "applied", "uncertain")
 CODES = ("ok", "no_vault", "data_dir_in_vault", "machine_not_set", "machine_invalid",
          "bad_type", "bad_project", "project_not_found", "empty_text", "text_too_long",
          "invisible_in_note", "credential_in_note", "unsafe_target", "conflict",
-         "duplicate_memory", "write_failed", "uncertain")
+         "duplicate_memory", "write_failed", "uncertain", "too_large_for_recall")
 SURFACES = ("chat", "cli")
 
 
@@ -111,7 +113,7 @@ def memory_hmac(key: bytes, ident: str) -> str:
     return _hmac(key, ID_DOMAIN, ident.encode("ascii"))
 
 
-# -- the rows (migration 017) --------------------------------------------------------------------
+# -- the rows (migration 019) --------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -249,8 +251,17 @@ def recall_said(project: str | None) -> str:
     return "a global note (no project): no question sends it yet"
 
 
+def recall_line(project: str | None, recalled: int, budget: int) -> str:
+    """What recall will do with the note: the bytes it takes of the project's context."""
+    if project:
+        return (f"enters the context of {project} ({recalled} of {budget} bytes): today's "
+                f"memory sends it with the questions of a session of project {project}")
+    return recall_said(None)
+
+
 def header_lines(*, relative: str, vault: Path, draft: notes.NoteDraft, data: bytes,
-                 added: int, source: str, approval_hash_: str, expires: str) -> list[str]:
+                 added: int, source: str, approval_hash_: str, expires: str,
+                 recall: str | None = None) -> list[str]:
     """The harness's notice: never a line of the note (those are the box's content rows)."""
     return [
         "Memory note approval requested",
@@ -258,13 +269,21 @@ def header_lines(*, relative: str, vault: Path, draft: notes.NoteDraft, data: by
         "is replaced)",
         f"  vault:    {terminal_safe(str(vault))}",
         f"  note:     type {draft.kind}, machine {draft.machine}, origin {draft.origin}",
-        f"  recall:   {recall_said(draft.project)}",
+        f"  recall:   {recall or recall_said(draft.project)}",
         f"  bytes:    0 -> {len(data)}; lines +{added} -0",
         f"  source:   {source}; nothing is sent to the provider",
         "  shown:    the diff below is exactly what is written",
         f"  hash:     {approval_hash_}",
         f"  expires:  {expires} (UTC)",
     ]
+
+
+def _context_budget(environ: Mapping[str, str]) -> int:
+    """The context size recall uses (`HARNESS_MEMORY_CONTEXT_MAX_BYTES`), for the box only."""
+    try:
+        return load_memory_settings(environ).context_max_bytes
+    except MemoryNotConfigured:
+        return CONTEXT_DEFAULT_BYTES
 
 
 # -- one attempt ---------------------------------------------------------------------------------
@@ -328,6 +347,12 @@ def _run(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, vault: Callabl
     note = notes.render_note(draft, today(), call_id)
     data = note.encode("utf-8")
     row = _Row(request, key, call_id, kind, relative, ident, data)
+    body_bytes, recalled = notes.recall_size(note, relative, kind, today(), project)
+    if not notes.fits_recall(body_bytes):
+        return refuse("too_large_for_recall",
+                      f"the note's body is {body_bytes} bytes once written (`&`, `<`, `#` and "
+                      f"the like take several); recall sends at most {NOTE_MAX_BYTES} bytes "
+                      "of a note: shorten it (nothing is cut on its own)", row)
     try:
         folder = inspect_note_dir(root, notes.MEMORY_DIR)
         if folder is not None:
@@ -350,7 +375,8 @@ def _run(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, vault: Callabl
     expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
     added = sum(1 for line in shown[2:] if line.startswith("+"))
     header = header_lines(relative=relative, vault=root, draft=draft, data=data, added=added,
-                          source=request.source, approval_hash_=approval, expires=expires)
+                          source=request.source, approval_hash_=approval, expires=expires,
+                          recall=recall_line(project, recalled, _context_budget(environ)))
     state, means = ask(asker, header, list(shown), approval, asked,
                        button_question=REMEMBER_BUTTON_QUESTION)
     if state != "granted":

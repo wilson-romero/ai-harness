@@ -3,6 +3,7 @@ checked against a synthetic reference note and against the reader of the memory.
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 import pytest
@@ -67,7 +68,7 @@ def test_a_global_note_has_empty_tags():
 def test_the_body_cannot_open_a_section_or_act_in_obsidian():
     rendered = r.render_note(draft(text="primera\n# Sección\n---\n[[otra]] `x` <b>"), DAY, RUN)
     body = rendered.split("---\n", 2)[2]
-    assert "\n\\# Sección\n" in body and "\n\\---\n" in body
+    assert "\n&#35; Sección\n" in body and "\n\\---\n" in body  # not a heading, not a tag
     assert "[[" not in body and "`" not in body and "<b>" not in body
 
 
@@ -131,3 +132,55 @@ def test_a_type_outside_the_closed_list_is_refused():
 
 def test_the_text_is_normalised_before_it_is_identified_and_shown():
     assert r.normalise_text("  é uno  \r\ndos \r\n\n") == "é uno\ndos"
+
+
+# -- tags and links (independent review of fdca5f3, BAJA-3) ------------------------------------
+
+TAG_START = re.compile(r"(?:^|\s)#[^\s#]")  # what Obsidian files as a tag in the body
+ACTIVE_TARGET = re.compile(r"\]\((?!https?://)", re.I)  # a link that is not http(s)
+SCHEME = re.compile(r"(?<![A-Za-z0-9+.\-])(?!https?:)[A-Za-z][A-Za-z0-9+.\-]*:(?=\S)", re.I)
+
+
+def body_of(text: str, **changes) -> str:
+    return r.render_note(draft(text=text, **changes), DAY, RUN).split("---\n", 2)[2]
+
+
+@pytest.mark.parametrize("text", [
+    "texto #proyecto-b", "#proyecto-b al principio", "dos\n#otra-etiqueta", "a\t#b",
+    "## sección con #tag", "C# y F#", "&#35;falso #real",
+])
+def test_an_inline_tag_cannot_file_the_note_elsewhere(text):
+    body = body_of(text.replace("\t", " "))
+    assert not TAG_START.search(body.split("\n", 1)[1]), body  # the harness's own title aside
+    title = body.split("\n", 1)[0]
+    assert title.startswith("# ") and not TAG_START.search(title[2:])
+
+
+@pytest.mark.parametrize("text", [
+    "[x](obsidian://open?vault=v&file=f)", "[x](file:///etc/passwd)",
+    "[x](javascript:alert(1))", "[x](JavaScript:alert(1))", "[x](../Decisiones/otra.md)",
+    "[x]: obsidian://open", "ver obsidian://open?vault=v", "mailto:alguien@example.com",
+    "[x](<obsidian://a>)", "data:text/html,<b>",
+])
+def test_a_link_with_another_scheme_or_a_vault_path_is_inert(text):
+    body = body_of(text)
+    assert not ACTIVE_TARGET.search(body) and not SCHEME.search(body), body
+
+
+@pytest.mark.parametrize("url", ["https://example.com/a?b=c", "http://example.com",
+                                 "HTTPS://EXAMPLE.COM"])
+def test_an_http_url_stays_as_written(url):
+    assert f"ver {url} y [aquí]({url})" in body_of(f"ver {url} y [aquí]({url})")
+
+
+@pytest.mark.parametrize("crafted", [
+    "&#35;tag", "&amp;#35;tag", "]&#40;obsidian://x", "x&#58;y", "#&#35;", "&#91;[x]]",
+    "\\#tag", "＃tag", "[x](https://a)(obsidian://b)", "[x](http:/a)", "https:x #y",
+])
+def test_crafted_text_cannot_undo_the_transformation(crafted):
+    """Every `&` of the input is escaped first, so no entity of the input survives; and the
+    harness's own entities hold no tag start, no link target and no scheme."""
+    body = body_of(f"a {crafted} b")
+    rest = body.split("\n", 1)[1]
+    assert not TAG_START.search(rest) and not ACTIVE_TARGET.search(rest)
+    assert not SCHEME.search(rest), rest
