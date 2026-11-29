@@ -256,3 +256,10 @@ En cada ronda de las reglas de `speed`, los prompts 5 (respuesta larga por fases
 #### Scenario: Los prompts largos en su propia conversación
 - **WHEN** el coordinador ejecuta `speed --questions 2` y pulsa Enter
 - **THEN** en cada ronda la página recibe los prompts 1 a 4 en una conversación nueva y los prompts 5 y 6 en otra, y el total de envíos es el anunciado
+
+### Requirement: La respuesta se lee por su elemento
+El proveedor y la sonda SHALL leer la respuesta por su elemento, tomado después de encontrarla por orden del documento, nunca por un índice recordado; una lectura de un elemento que la página quitó SHALL contar como no leída, sin esperar el plazo de un localizador.
+
+#### Scenario: Una conversación larga en una pestaña reutilizada
+- **WHEN** la página conserva solo cuatro preguntas y respuestas y quita la más antigua al terminar cada respuesta, y el coordinador hace seis preguntas en una sesión con la pestaña reutilizada encendida o apagada
+- **THEN** las seis preguntas terminan completas con su respuesta entera, ninguna `uncertain`

@@ -213,6 +213,8 @@ def test_an_early_rule_says_why(probe):
     ("cib-message/x", "cib-message/x"),
     ("div/span Hello", "<unsafe>"),
     ("div/span[Hola]", "<unsafe>"),
+    ("div/span[hola]", "<unsafe>"),  # a role the page made up: not of the ARIA list
+    ("div/section[log]/span[status]", "div/section[log]/span[status]"),
     ("/".join(["div"] * 9), "<unsafe>"),
     (None, None),
     (42, "<unsafe>"),
@@ -247,6 +249,9 @@ def test_the_probe_finds_the_reply_with_the_providers_own_code(probe):
     assert probe.reply_turn is copilot_web.reply_turn
     assert not hasattr(probe, "NEW_USER_JS") and not hasattr(probe, "ANSWER_AFTER_JS")
     assert not hasattr(probe, "provider_turn")  # the old second search, now the same one
+    # Every read of the reply goes to its element, never to an index (review of b69f6bf).
+    assert probe.reply_element is copilot_web.reply_element
+    assert probe.holds_control is copilot_web.holds_control
 
 
 def test_the_long_prompts_go_in_a_conversation_of_their_own(probe):
@@ -281,6 +286,10 @@ def test_the_long_prompts_go_in_a_conversation_of_their_own(probe):
       "assistant_turns": None},
      {"level": None, "name": "div", "attrs": ["<unsafe>"], "elements": None, "chars": None,
       "assistant_turns": None}),
+    ({"level": 0, "name": "div[madeup]", "attrs": [], "elements": 1, "chars": 1,
+      "assistant_turns": 0},
+     {"level": 0, "name": "<unsafe>", "attrs": [], "elements": 1, "chars": 1,
+      "assistant_turns": 0}),
     ("div", None),
 ])
 def test_only_names_and_counts_of_what_follows_the_user_turn_are_kept(probe, raw, kept):

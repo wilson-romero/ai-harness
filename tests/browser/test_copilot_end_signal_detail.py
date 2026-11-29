@@ -13,6 +13,7 @@ The synthetic server is the oracle: it counts every prompt and holds every reply
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 from contextlib import redirect_stderr, redirect_stdout
@@ -172,12 +173,12 @@ def test_a_status_card_before_the_reply_is_named(only, copilot_app):
     assert d["end"] == "quiet" and d["end_ms"] < 20000
     assert d["marker"] == {"read_turn": False, "other_turns": 1, "other_hyphens": False}
     assert d["turns"]["before"] == 0 and d["turns"]["end"] == 2
-    assert d["provider_turn"] == 0  # the provider takes the same, first, turn
+    assert d["read_offset"] == 0  # the first turn after the user turn, as the provider
     assert d["where"] == "no marker in the read turn"
     assert d["rules"]["stop_hidden+500"] == "fired, but no marker in the read turn at the end"
     block = send_lines(out, 1)
     assert "marker in the read turn: no (other new turns with it: 1" in block
-    assert "turns 0 -> 2" in block and "provider reads +0" in block
+    assert "turns 0 -> 2" in block and "reply index vs turns before: +0" in block
 
 
 def test_a_list_that_unmounts_old_turns_while_replying_is_still_read(only, copilot_app):
@@ -193,7 +194,7 @@ def test_a_list_that_unmounts_old_turns_while_replying_is_still_read(only, copil
     assert third["end"] == "settled", send_lines(out, 3)
     assert third["turns"] == {"before": 2, "end": 2, "min": 1, "max": 2}
     assert third["read_turn"] is True and third["marker"]["read_turn"] is True
-    assert third["provider_turn"] == -1  # the provider's turn, one before the old count
+    assert third["read_offset"] == -1  # the reply, one before the old count
     assert "turns 2 -> 2 (min 1, max 2)" in send_lines(out, 3)
     rule = result["end_sends"][2]["rules"]["stop_hidden+500"]
     assert rule["met"] is True and rule["early"] is False
@@ -220,11 +221,36 @@ def test_late_in_a_long_conversation_the_probe_reads_the_providers_turn(only, co
         assert d["marker"]["read_turn"] is True and d["read_turn"] is True
         assert (d["turns"]["before"], d["turns"]["end"], d["turns"]["min"]) == (4, 4, 4)
         assert d["turns"]["max"] == most
-        assert d["provider_turn"] == -1
+        assert d["read_offset"] == -1
         assert "no new turn was read" not in send_lines(out, number)
     for send in result["end_sends"]:
         rule = send["rules"]["stop_hidden+500"]
         assert rule["met"] is True and rule["early"] is False, send["detail"]
+
+
+def test_a_reply_that_moves_between_locating_and_reading_it_is_not_waited_for(
+        only, copilot_app, monkeypatch):
+    """Review of b69f6bf, finding 2: the reply is found, then read a few calls later. If the
+    page removes the oldest pair in between, the index found points to nothing (or to another
+    turn). The window between the two is widened here to 300 ms; every read is still of the
+    reply, none waits for an element that is gone, and every send settles with its marker."""
+    probe, data, run = only
+    real = probe.reply_turn
+
+    async def slow(*args):
+        found = await real(*args)
+        await asyncio.sleep(0.3)  # the page goes on between locating and reading
+        return found
+
+    monkeypatch.setattr(probe, "reply_turn", slow)
+    code, out, result = run(copilot_app.url(keep_pairs="4", unmount_at="end", chunk_ms="120"),
+                            "1,2,3,4,5,6")
+    assert code == 0, out
+    for number, d in enumerate(details(result), start=1):
+        assert d["end"] == "settled", send_lines(out, number)
+        assert d["end_ms"] < 20000, send_lines(out, number)
+        assert d["marker"]["read_turn"] is True
+    assert not any(s["late_changed"] for s in result["end_sends"])
 
 
 def test_a_reply_outside_the_assistant_turns_says_what_follows_the_user_turn(only, copilot_app):

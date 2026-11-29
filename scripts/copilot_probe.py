@@ -57,7 +57,7 @@ for _path in (ROOT, ROOT / "scripts"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from playwright.async_api import BrowserContext, Locator, Page  # noqa: E402
+from playwright.async_api import BrowserContext, ElementHandle, Locator, Page  # noqa: E402
 from playwright.async_api import Error as PlaywrightError  # noqa: E402
 
 from harness.browser.edge import EdgeLauncher, edge_version  # noqa: E402
@@ -88,7 +88,8 @@ from harness.providers.copilot_ui import (  # noqa: E402
 )
 from harness.providers.copilot_ui import load_measurement, measurement_path  # noqa: E402
 from harness.providers.copilot_web import REPLY_MAX_CHARS, REPLY_TEXT_JS, read_reply  # noqa: E402
-from harness.providers.copilot_web import reply_turn  # noqa: E402
+from harness.providers.copilot_web import REPLY_HANDLE_MS, holds_control  # noqa: E402
+from harness.providers.copilot_web import reply_element, reply_turn  # noqa: E402
 from harness.providers.copilot_web import CopilotWebProvider, TurnSpeed, _ModeSelector  # noqa: E402
 from harness.providers.copilot_timings import PHASES  # noqa: E402
 from harness.providers.copilot_ui import FastEnd  # noqa: E402
@@ -371,29 +372,31 @@ class Sample:
     ended: str | None = None  # set on the last sample: settled, decoration, quiet or deadline
     turns_before: int = 0  # set on the last sample: assistant turns before sending
     # set on the last sample: the index of the read turn (the provider's: `reply_turn`) minus
-    # `turns_before`; -1 when the page unmounted an older turn while it replied
-    provider_turn: int | None = None
+    # `turns_before`, for information (not a check): -1 when the page removed an older turn
+    # while it replied
+    read_offset: int | None = None
+    moved: int = 0  # set on the last sample: samples whose reply moved while it was taken
     # set on the last sample when no turn was read: what follows the user turn, as names and
     # counts only (STRUCTURE_JS, `safe_structure`)
     structure: dict | None = None
 
 
 # `speed` end sends (tasks 11), every sample, over the assistant turns: how many new turns
-# other than the read one (index `read_at`, the provider's; -1 when there is none yet) hold
-# the marker, whether the read one holds it only with other hyphens or spaces, and the path
-# (tag names, and roles that are plain words) of the deepest element of the read turn whose
-# text changed since the previous sample. The text is compared inside the page and never
-# leaves it.
+# other than the read one (`read`, the provider's reply element, or null) hold the marker,
+# counted after the new user turn (`user`) even when no turn was read; whether the read one
+# holds it only with other hyphens or spaces; and the path (tag names, and roles of the ARIA
+# list, `roles`) of the deepest element of the read turn whose text changed since the
+# previous sample. The text is compared inside the page and never leaves it.
 DETAIL_JS = r"""
-(turns, [read_at, marker, serial]) => {
+(turns, [read, user, marker, serial, roles]) => {
   const CONTROLS = "button,[role=button],[role=toolbar],[role=menu],[role=menubar],[role=menuitem]";
-  const ROLE = /^[a-z]{1,24}$/, TAG = /^[a-z][a-z0-9-]{0,40}$/;
+  const ROLES = new Set(roles), TAG = /^[a-z][a-z0-9-]{0,40}$/;
   const norm = (s) => s.replace(/[\u2010-\u2015\u2212\u00AD\uFE58\uFE63\uFF0D]/g, "-")
     .replace(/[\u00A0\u2007\u202F]/g, " ").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "");
-  const read = read_at >= 0 ? turns[read_at] || null : null;
   let others = 0;
-  for (let i = read_at + 1; read && i < turns.length; i++) {
-    if ((turns[i].innerText || "").includes(marker)) others += 1;
+  for (const t of turns) {
+    const after = user && (user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (t !== read && after && (t.innerText || "").includes(marker)) others += 1;
   }
   const out = { others, variant: false, path: null, control: false, live: false };
   if (!read) return out;
@@ -407,7 +410,7 @@ DETAIL_JS = r"""
   if (!primed) { state.el = read; state.seen = new WeakMap(); }
   const name = (e) => {
     const tag = e.tagName.toLowerCase(), role = e.getAttribute("role");
-    return (TAG.test(tag) ? tag : "x") + (role && ROLE.test(role) ? "[" + role + "]" : "");
+    return (TAG.test(tag) ? tag : "x") + (role && ROLES.has(role) ? "[" + role + "]" : "");
   };
   let deepest = null, deepestAt = -1, nodes = 0;
   const walk = (e, depth) => {
@@ -432,7 +435,27 @@ DETAIL_JS = r"""
 }
 """
 TURN_ITSELF = "(the turn itself)"
-PATH_PART = re.compile(r"(?:[a-z][a-z0-9-]{0,40}|x)(?:\[[a-z]{1,24}\])?")
+PATH_PART = re.compile(r"(?:[a-z][a-z0-9-]{0,40}|x)(?:\[([a-z]{1,24})\])?")
+# The roles a printed path may name: WAI-ARIA 1.2's (review of b69f6bf, finding 5). Any other
+# `role` value is the page's own word and is left out. Tag names (custom elements too) and
+# attribute NAMES are the page author's words and pass by design (D12): they say how the page
+# is built, never what it shows.
+ARIA_ROLES = frozenset("""
+alert alertdialog application article banner blockquote button caption cell checkbox code
+columnheader combobox complementary contentinfo definition deletion dialog directory document
+emphasis feed figure form generic grid gridcell group heading img insertion link list listbox
+listitem log main mark marquee math menu menubar menuitem menuitemcheckbox menuitemradio meter
+navigation none note option paragraph presentation progressbar radio radiogroup region row
+rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong
+subscript superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip
+tree treegrid treeitem
+""".split())
+
+
+def safe_part(part: object) -> bool:
+    """One level of a path: a tag name (or `x`) and, if any, a role of ARIA_ROLES."""
+    match = PATH_PART.fullmatch(part) if isinstance(part, str) else None
+    return match is not None and (match.group(1) is None or match.group(1) in ARIA_ROLES)
 
 
 # `speed` end sends that read no turn (bugfix/probe-long-prompts): what follows the user turn
@@ -445,11 +468,11 @@ STRUCTURE_LEVELS = 3
 STRUCTURE_PER_LEVEL = 6
 STRUCTURE_ENTRIES = 12
 STRUCTURE_JS = r"""
-(turns, [user, levels, perLevel]) => {
-  const ROLE = /^[a-z]{1,24}$/, TAG = /^[a-z][a-z0-9-]{0,40}$/;
+(turns, [user, levels, perLevel, roles]) => {
+  const ROLES = new Set(roles), TAG = /^[a-z][a-z0-9-]{0,40}$/;
   const name = (e) => {
     const tag = e.tagName.toLowerCase(), role = e.getAttribute("role");
-    return (TAG.test(tag) ? tag : "x") + (role && ROLE.test(role) ? "[" + role + "]" : "");
+    return (TAG.test(tag) ? tag : "x") + (role && ROLES.has(role) ? "[" + role + "]" : "");
   };
   const out = [];
   if (!user || !user.isConnected) return out;
@@ -493,7 +516,7 @@ def safe_entry(raw: object) -> dict | None:
         safe.append(UNSAFE)
     return {
         "level": _count(raw.get("level")),
-        "name": name if isinstance(name, str) and PATH_PART.fullmatch(name) else UNSAFE,
+        "name": name if safe_part(name) else UNSAFE,
         "attrs": safe,
         "elements": _count(raw.get("elements")),
         "chars": _count(raw.get("chars")),
@@ -524,7 +547,7 @@ def safe_path(raw: object) -> str | None:
     if not isinstance(raw, str) or len(raw) > 600:
         return "<unsafe>"
     parts = raw.split("/")
-    if not 1 <= len(parts) <= 8 or not all(PATH_PART.fullmatch(p) for p in parts):
+    if not 1 <= len(parts) <= 8 or not all(safe_part(p) for p in parts):
         return "<unsafe>"
     return raw
 
@@ -568,6 +591,8 @@ async def sample_send(
     await submit(composer, send, locators)
     samples: list[Sample] = []
     resubmitted = confirmed = False
+    held = None  # the element handle of the last sample's reply
+    moved = 0  # samples whose reply moved while it was being taken
     while True:
         t_ms = (time.monotonic() - started) * 1000
         if provider_text:
@@ -603,19 +628,41 @@ async def sample_send(
         busy = await region_busy(region) if region is not None else None
         turns = await assistant.count()
         if answer is not None:
-            turn = assistant.nth(answer)
-            if region is None:
-                busy = await turn.get_attribute("aria-busy")
-            if locators.response_done_control:
-                done = await locators.response_done_control.resolve(turn).count() > 0
-            text = await turn.inner_text()
+            # The reply element itself, never the turn now at its index (review of b69f6bf,
+            # finding 2): the page may remove an older turn between finding and reading it.
+            if held is not None:
+                with contextlib.suppress(PlaywrightError):
+                    await held.dispose()
+            if provider_text:
+                turn = held = await reply_element(assistant, new_user)
+            else:
+                turn = held = await element_at(assistant, answer)
+            if turn is None:
+                moved += 1  # gone while it was taken: found again on the next sample
+        if turn is not None:
+            try:
+                if region is None:
+                    busy = await turn.get_attribute("aria-busy")
+                if locators.response_done_control:
+                    done = await holds_control(locators.response_done_control, page, turn)
+                text = await turn.inner_text()
+                if provider_text:
+                    reply, _ = await read_reply(turn, code_label)
+            except PlaywrightError:
+                if page.is_closed():
+                    raise
+                # The element left the page while it was read: this sample read no reply.
+                turn, moved, text, reply = None, moved + 1, "", ""
+                busy = await region_busy(region) if region is not None else None
+                done = None
+        if turn is not None:
             digest = text_hash(text)
             content_digest = text_hash(content_up_to(text, marker))
             if provider_text:
-                reply, _ = await read_reply(turn, code_label)
                 reply_digest = text_hash(reply)
-        read_at = -1 if answer is None else answer
-        info = await assistant.evaluate_all(DETAIL_JS, [read_at, marker, serial]) if detail else {}
+        info = (await assistant.evaluate_all(DETAIL_JS, [turn, new_user, marker, serial,
+                                                          sorted(ARIA_ROLES)])
+                if detail else {})
         samples.append(
             Sample(
                 t_ms=t_ms,
@@ -654,18 +701,33 @@ async def sample_send(
                 samples[-1].confirmed = confirmed
                 samples[-1].ended = ended
                 samples[-1].turns_before = before
+                samples[-1].moved = moved
                 if detail:
-                    samples[-1].provider_turn = None if answer is None else answer - before
+                    samples[-1].read_offset = None if answer is None else answer - before
                     if turn is None:
                         samples[-1].structure = await no_turn_structure(assistant, users, new_user)
                 if provider_text and late_s and turn is not None:
                     # A second read, later (review 2026-11-28, 1d): a block that came after
-                    # the page settled makes the fast end that fired before it early.
+                    # the page settled makes the fast end that fired before it early. The
+                    # reply is found again as the provider finds it, by document order: the
+                    # page may have removed an older turn in the meantime.
                     await asyncio.sleep(late_s)
-                    reply, _ = await read_reply(turn, code_label)
-                    samples[-1].late_digest = text_hash(reply)
+                    again = await reply_element(assistant, new_user)
+                    late, _ = await read_reply(again or turn, code_label)
+                    samples[-1].late_digest = text_hash(late)
             return samples
         await asyncio.sleep(SAMPLE_INTERVAL_S)
+
+
+async def element_at(assistant: Locator, index: int) -> ElementHandle | None:
+    """`measure`: the element at `index` now, waited for at most REPLY_HANDLE_MS; None when
+    the page moved it in between (it is found again on the next sample)."""
+    try:
+        return await assistant.nth(index).element_handle(timeout=REPLY_HANDLE_MS)
+    except PlaywrightError:
+        if assistant.page.is_closed():
+            raise
+        return None
 
 
 async def no_turn_structure(assistant: Locator, users: Locator, new_user: object) -> dict | None:
@@ -676,7 +738,7 @@ async def no_turn_structure(assistant: Locator, users: Locator, new_user: object
         count = await users.count()
         user = new_user or (await users.last.element_handle() if count else None)
         entries = await assistant.evaluate_all(
-            STRUCTURE_JS, [user, STRUCTURE_LEVELS, STRUCTURE_PER_LEVEL])
+            STRUCTURE_JS, [user, STRUCTURE_LEVELS, STRUCTURE_PER_LEVEL, sorted(ARIA_ROLES)])
         return safe_structure({"user_turns": count, "assistant_turns": await assistant.count(),
                                "new_user_turn": new_user is not None, "after_user": entries})
     except PlaywrightError:
@@ -1907,7 +1969,8 @@ def end_detail(samples: list[Sample], locators: Locators, *, prompt: int, mode: 
         "turns": {"before": before, "end": last.turns, "min": min(x.turns for x in samples),
                   "max": max(x.turns for x in samples)},
         "read_turn": last.turn,
-        "provider_turn": last.provider_turn,
+        "read_offset": last.read_offset,
+        "moved": last.moved,
         "marker": {"read_turn": last.has_marker, "other_turns": last.marker_elsewhere,
                    "other_hyphens": last.marker_variant},
         "rules": rules,
@@ -2320,14 +2383,15 @@ def send_detail_lines(number: int, d: dict, locators: dict | None = None) -> lis
     """The summary lines of one end send (tasks 11): one line always; when it did not settle
     or a rule was not met, what kept changing, the signals and why each rule failed."""
     m, turns = d["marker"], d["turns"]
-    provider = "no turn" if d.get("provider_turn") is None else f"{d['provider_turn']:+d}"
+    offset = "no reply" if d.get("read_offset") is None else f"{d['read_offset']:+d}"
     lines = [
         f"end send {number} (prompt {d['prompt']}, {d['mode']}): {d['end']} at "
         f"{d['end_ms'] / 1000:.1f} s; marker in the read turn: {_yes(m['read_turn'])} (other new "
         f"turns with it: {m['other_turns']}, other hyphens: {_yes(m['other_hyphens'])}); turns "
         f"{turns['before']} -> {turns['end']} (min {turns['min']}, max {turns['max']}); "
         + ("" if d.get("read_turn", True) else "no new turn was read; ")
-        + f"provider reads {provider}"]
+        + f"reply index vs turns before: {offset}"
+        + (f"; reply moved while read: {d['moved']}" if d.get("moved") else "")]
     if (structure := d.get("structure")) is not None:
         lines += structure_lines(structure)
     failed = {name: why for name, why in d["rules"].items() if why != "met"}

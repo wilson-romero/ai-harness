@@ -84,6 +84,10 @@ REPLY_MAX_CHARS = 200_000  # read at most this much of a reply from the page
 REPLY_MAX_NODES = 20_000  # and walk at most this many elements of it
 REPLY_MAX_DEPTH = 64  # and this many levels
 POLL_S = 0.1
+# How long the element at a found index may take to be handed over: the page may remove an
+# older turn between finding the reply and taking it (bugfix/probe-long-prompts, review of
+# b69f6bf); then the reply is looked for again, never waited for at an index that moved.
+REPLY_HANDLE_MS = 1000
 STATE_POLL_S = 0.25
 NOT_READY_READ_S = 1.0  # at most, for what the page showed when it was not ready in time
 STATE_PERSIST_S = 3.0  # a sign-in or guest page must stay that long (redirects pass through)
@@ -306,7 +310,7 @@ REPLY_TEXT_JS = r"""
 """
 
 
-async def read_reply(turn: Locator, code_label: str) -> tuple[str, bool]:
+async def read_reply(turn: Locator | ElementHandle, code_label: str) -> tuple[str, bool]:
     """The text of one assistant turn as the page renders it, and whether it was cut.
 
     The cap is applied again here (security review 2026-11-27, F-05): REPLY_TEXT_JS runs in
@@ -847,7 +851,7 @@ class _Turn:
         self.memory_after: _TabMemory | None = None
         self.keep_memory = False  # only a held conversation keeps its tab between questions
         self._new_user: ElementHandle | None = None
-        self._answer_index: int | None = None
+        self._reply: ElementHandle | None = None
         self.on_mode = on_mode
         self.confirmed_mode: ResponseMode | None = None
         self.plan = plan
@@ -1149,10 +1153,12 @@ class _Turn:
     async def remember(self, page: Page, users: Locator, assistants: Locator) -> _TabMemory | None:
         """What the tab shows after this answer, for the next question of this session."""
         remote = self.request.remote_ref or self.bound_id
-        if remote is None or self._new_user is None or self._answer_index is None:
+        if remote is None or self._new_user is None or self._reply is None:
             return None
         try:
-            answer = await assistants.nth(self._answer_index).element_handle()
+            # The reply element read, never the turn now at the index it had then: the page
+            # may have removed an older turn since (review of b69f6bf, finding 3).
+            answer = self._reply
             return _TabMemory(page, self.request.session_id, remote, await users.count(),
                               await assistants.count(), self._new_user, answer, time.monotonic())
         except PlaywrightError:
@@ -1360,6 +1366,7 @@ class _Turn:
         confirmed = resubmitted = False
         expected = editor_length(self.request.prompt)
         digest, since = None, time.monotonic()
+        held: ElementHandle | None = None
         while True:
             if self.remaining() <= 0:
                 raise ProviderUncertain(
@@ -1367,10 +1374,18 @@ class _Turn:
                 )
             self.try_bind(page)
             new_user, answer = await reply_turn(users, assistants, last_user)
+            # The reply element itself, taken once per poll: every read below is of that
+            # element wherever the page moves it, never of whatever is now at its index.
+            if held is not None:
+                with contextlib.suppress(PlaywrightError):
+                    await held.dispose()  # last poll's handle: this poll takes it again
+            turn = held = await reply_element(assistants, new_user) if answer is not None else None
+            if turn is None:
+                answer = None  # it moved while it was taken: found again on the next poll
             if fast is not None:
                 # The signal is read before the text: a reply only grows, so text read after
                 # the signal is at least as complete as it was when the signal was read.
-                turn_now = assistants.nth(answer) if answer is not None else None
+                turn_now = turn
                 done = await self.fast_signal_done(page, composer, turn_now, fast)
                 # Busy counts only once the reply exists: a signal already busy before
                 # sending (a leftover stop control) says nothing about it (finding 1e).
@@ -1394,8 +1409,7 @@ class _Turn:
                 ):
                     resubmitted = True  # the prompt never left: press once more, never again
                     await self.submit(composer)
-            if answer is not None:
-                turn = assistants.nth(answer)
+            if turn is not None:
                 read_at = time.monotonic()
                 text, cut = await read_reply(turn, self.code_label)
                 read_s = time.monotonic() - read_at
@@ -1419,7 +1433,7 @@ class _Turn:
                     timings.add("read", read_s)
                     timings.add("reply_end", time.monotonic() - (first_text_at or sent_at))
                     self._new_user = new_user
-                    self._answer_index = answer
+                    self._reply = turn
                     return text, cut
             await asyncio.sleep(POLL_S)
 
@@ -1432,11 +1446,14 @@ class _Turn:
         waited: about nothing when they took that long, at most `confirm_ms` when they took
         nothing. A pause longer than twice `confirm_ms` is not seen here: the probe only
         writes the rule when none of its timed sends had one (D3)."""
-        assert self._fired is not None and self.fast is not None and self._answer_index is not None
+        assert self._fired is not None and self.fast is not None and self._reply is not None
         fired_at, digest = self._fired
         until = fired_at + self.fast.confirm_ms / 1000
-        turn = assistants.nth(self._answer_index)
+        turn = self._reply  # the element read, wherever the page moved it since
         while True:
+            if not await turn.evaluate("(t) => t.isConnected"):
+                # The page replaced the reply element: what it shows now is not what was read.
+                return True
             if await self.fast_signal_done(page, composer, turn, self.fast) is False:
                 return True
             text, _ = await read_reply(turn, self.code_label)
@@ -1446,7 +1463,7 @@ class _Turn:
                 return False
             await asyncio.sleep(POLL_S)
 
-    async def fast_signal_done(self, page: Page, composer: Locator, turn: Locator | None,
+    async def fast_signal_done(self, page: Page, composer: Locator, turn: ElementHandle | None,
                                fast: FastEnd) -> bool | None:
         """The fast-end signal now: True done, False busy, None cannot tell yet (D3)."""
         loc = self.locators
@@ -1458,7 +1475,7 @@ class _Turn:
             assert loc.response_done_control is not None
             if turn is None:
                 return None
-            return await loc.response_done_control.resolve(turn).count() > 0
+            return await holds_control(loc.response_done_control, page, turn)
         if fast.signal == "aria_busy":
             if loc.busy_region is not None:
                 region = loc.busy_region.resolve(page)
@@ -1471,7 +1488,7 @@ class _Turn:
         send_ok = loc.send is None or await loc.send.resolve(page).first.is_visible()
         return bool(send_ok and await composer.is_editable())
 
-    async def signal_met(self, page: Page, composer: Locator, turn: Locator) -> bool:
+    async def signal_met(self, page: Page, composer: Locator, turn: ElementHandle) -> bool:
         signal = self.plan.measurement.end_signal
         assert signal is not None
         loc = self.locators
@@ -1479,7 +1496,7 @@ class _Turn:
             stop = loc.stop.resolve(page)
             return await stop.count() == 0 or not await stop.first.is_visible()
         if signal.name == "done_control" and loc.response_done_control is not None:
-            return await loc.response_done_control.resolve(turn).count() > 0
+            return await holds_control(loc.response_done_control, page, turn)
         if signal.name == "aria_busy":
             region = loc.busy_region.resolve(page).last if loc.busy_region else turn
             return await region.get_attribute("aria-busy") != "true"
@@ -1567,6 +1584,42 @@ async def reply_turn(users: Locator, assistants: Locator,
     new_user = await _new_user_turn(users, last_user)
     answer = await _answer_after(assistants, new_user) if new_user is not None else None
     return new_user, answer
+
+
+# Whether `handle` is, now, the first assistant turn after `user` in document order.
+IS_ANSWER_JS = """(turns, [user, handle]) => turns.find(
+  (t) => user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) === handle"""
+# Whether one of `controls` is inside `turn`.
+HOLDS_JS = "(controls, turn) => controls.some((c) => turn.contains(c))"
+
+
+async def reply_element(assistants: Locator, new_user: ElementHandle | None) -> ElementHandle | None:
+    """The reply element itself (the first assistant turn after `new_user`), checked to be it
+    after it was taken; None when there is none, or when the page kept moving it.
+
+    Reads of a reply go to this element, never to an index: between finding the index and
+    reading, a page may remove an older turn, and the index then names nothing (a Locator
+    read there waits for its whole timeout) or another turn (review of b69f6bf, findings 2
+    and 3). An element handle waits for nothing, and stays the reply wherever it moves."""
+    if new_user is None:
+        return None
+    for _ in range(3):
+        index = await _answer_after(assistants, new_user)
+        if index is None:
+            return None
+        try:
+            handle = await assistants.nth(index).element_handle(timeout=REPLY_HANDLE_MS)
+        except PlaywrightError:
+            continue  # it moved in between: look again
+        if await assistants.evaluate_all(IS_ANSWER_JS, [new_user, handle]):
+            return handle
+        await handle.dispose()
+    return None
+
+
+async def holds_control(spec: LocatorSpec, page: Page, turn: ElementHandle) -> bool:
+    """Whether `turn` holds an element `spec` matches, read without waiting for anything."""
+    return bool(await spec.resolve(page).evaluate_all(HOLDS_JS, turn))
 
 
 async def _editor_length(composer: Locator) -> int:

@@ -716,3 +716,32 @@ async def test_a_declined_tab_that_reloads_into_a_page_never_ready_says_what_it_
     assert "not ready in time" in detail and "nothing was sent" in detail
     assert "ended by HARNESS_COPILOT_READY_TIMEOUT_S" in detail and "user turns" in detail
     assert copilot_app.prompt_count == 1  # only the first question was sent
+
+
+# bugfix/probe-long-prompts, review of b69f6bf, finding 3: a page that keeps four questions and
+# answers and removes the oldest while it replies (`keep_pairs=4`, at submit, with the new
+# answer, or once the reply ended). The reply moves one place up after it was found; whatever
+# the provider reads of it afterwards (the tab it remembers for reuse, the check after a fast
+# end) has to be that reply, never the turn now at its old index. Five sessions of six
+# questions each, to catch the race.
+
+
+@pytest.mark.parametrize("reuse", ["on", "off"])
+@pytest.mark.parametrize("unmount_at", ["submit", "reply", "end"])
+async def test_a_page_that_unmounts_old_turns_answers_every_question_whole(
+        talk, copilot_app, data_dir, unmount_at, reuse):
+    measured(data_dir)
+    outcomes = []
+    async with talk(copilot_app.url(keep_pairs="4", unmount_at=unmount_at),
+                    HARNESS_COPILOT_REUSE_TAB=reuse) as t:
+        for session in range(5):
+            s = t.session(f"S{session}")
+            for n in range(1, 7):
+                prompt = f"sesion {session} pregunta {n} ZQX-END-{n}"
+                r = await t.ask(s, prompt)
+                outcomes.append((session, n, r.status, r.text == make_reply(prompt), r.detail))
+    bad = [o for o in outcomes if o[2] is not RequestStatus.COMPLETED or not o[3]]
+    assert not bad, bad
+    assert copilot_app.prompt_count == 30
+    if reuse == "on":
+        assert [x.path for x in t.timings].count("reuse") >= 5 * 5 - 5, t.paths()
