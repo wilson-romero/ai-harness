@@ -107,21 +107,21 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 |---|---|---|
 | 1.1 | Lecturas por regla, sin caja (`code-mode` A2) | En curso, sin fusionar; falta la revisión independiente |
 | 1.2 | Lazo con vueltas, tope y turno de cierre (`code-mode` A3) | En curso, sin fusionar |
-| 1.3 | Velocidad V1: sin recarga y fin de respuesta por señal | Por empezar |
+| 1.3 | Velocidad V1: sin recarga y fin de respuesta por señal | Hecho salvo el fin rápido (2026-11-29): la pestaña reutilizada, medida en la página real (total por pregunta 11 520 → 6967 ms); el fin por señal no se aceptó porque la sonda no leía los prompts 5 y 6 al final de una conversación larga (`bugfix/probe-long-prompts`, `copilot-turn-speed` D12); se repite la medida tras ese arreglo |
 | 1.4 | Sonda de `/mode` en la página real, con el dueño (`response-mode` 8.1) | Pendiente del dueño |
-| 1.5 | Medición con Copilot real (`code-mode` A4, tramo 3): ¿escribe planes válidos?, ¿cuánto tarda una tarea de tres vueltas? | Por empezar |
+| 1.5 | Medición con Copilot real (`code-mode` A4, tramo 3): ¿escribe planes válidos?, ¿cuánto tarda una tarea de tres vueltas? | Hecho (2026-11-28/29, a mano): **go**. `/plan` válido a la primera en todos los casos probados; `/agent` en 2 envíos, 14 s con la pestaña reutilizada (36 s sin ella). Recibo en `code-mode` 5.4 |
 
 **Punto de control tras 1.5.** Si Copilot no escribe planes fiables, se cambia a una acción por turno (el mismo código, con más vueltas) o se abre V4. La decisión se toma **antes** de invertir en los hitos 2 a 4.
 
 ### Hito 2 · Agente de código
 
-| Paso | Qué |
-|---|---|
-| 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo |
-| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3 |
-| 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015) |
-| 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
-| 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) |
+| Paso | Qué | Estado |
+|---|---|---|
+| 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo | Hecho |
+| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. Change `workspace-write` (tramo B3): `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3 | Hecho (fusionado, PR #51); probado a mano con Copilot real el 2026-11-29 |
+| 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). Change `workspace-undo` (tramo B4): la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015) | `/undo` fusionado (PR #56); la búsqueda (`workspace-search`, tramo B5) en el PR #55, sin fusionar |
+| 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) | Por empezar |
+| 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) | Por empezar |
 
 ### Hito 3 · Que aprenda y se adapte
 
