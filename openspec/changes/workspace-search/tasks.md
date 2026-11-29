@@ -1,0 +1,74 @@
+# Tasks
+
+Leyenda: **oráculo** = qué dice SÍ; **control negativo** = la mutación con la que ese oráculo tiene que decir NO antes de marcar la tarea; **recibo** = lo que se pega aquí al marcarla. Sin recibo, no se marca `[x]`.
+
+## 1. Premisas
+
+- [x] 1.1 Medir lo que el diseño da por hecho sobre `origin/develop` = `96bb8b7`: herramientas de `TOOLS`, tamaño del catálogo, `re` en un hilo, la sintaxis de D5 de `workspace-tools` con patrones sin grupos, el arranque de un Python aislado. Hecho: las cifras de `proposal.md` y de `design.md` («Context»).
+  - Recibo (scripts del directorio temporal de la sesión, `uv run --frozen python`): `TOOLS` = `list`, `read`, `write`, `edit`; catálogo de las dos lecturas 572 caracteres (el test que lo fija); `(a+)+$` en un hilo con 25 «a»: `main woke after [2.54]` para un `sleep(0.05)`; `a*a*a*b` 0,007/0,086/1,177 s con 100/200/400; `\w*\w*\w*\w*b` 0,014/0,323/8,746 s con 50/100/200; `\w*\w*\w*\w*\w*\w*b` con 200: `TIMEOUT >30s`; arranque de `python -I -S`: 20,5–20,9 ms (5 medidas).
+- [x] 1.2 Comprobar que la migración 015 está libre. Oráculo: `ls harness/storage/migrations/` en `origin/develop` (001–014) y `git diff --stat origin/develop feature/workspace-undo` vacío el 2026-11-28 (la rama de `/undo` aún sin migración). **Si `/undo` añade también una 015, la segunda en fusionarse se renumera.**
+
+## 2. Núcleo: `glob` y `grep` (`harness/workspace/search.py`, `matcher.py`)
+
+- [x] 2.1 Tests que fallan primero: `tests/unit/test_workspace_search.py`, `tests/security/test_workspace_search_confinement.py`, `tests/unit/test_workspace_search_shell.py`. Oráculo: salida de pytest antes de la implementación.
+  - Recibo: los dos primeros, `ModuleNotFoundError: No module named 'harness.workspace.search'` en la recogida (`2 errors during collection`); el de la conversación, `10 failed, 2 passed` (los dos que pasaban eran los de patrones fuera de sus límites, rechazados entonces como herramienta desconocida; se reescribieron para pedir el motivo exacto).
+- [x] 2.2 Implementación hasta que pasan. Oráculo: pytest de los tres ficheros en verde.
+  - Recibo: `83 passed` (los tres ficheros, commit `9a8458a`).
+- [x] 2.3 Códigos `pattern_invalid`, `pattern_too_slow` y `search_failed` y migración 015. Oráculo: `tests/unit/test_workspace_audit.py` (el `CHECK` de 015 igual a `EVENT_CODES`; 014 sigue igual a `CODES`; `test_015_keeps_the_rows_and_takes_the_search_codes`: antes de 015 `pattern_too_slow` da `IntegrityError`, después entra). `test_the_code_check_lists_exactly_the_write_result_codes` (012) sin cambios.
+  - Recibo: `tests/unit/test_workspace_audit.py` en verde en la ejecución de 2.2 (91 passed con los tres de arriba). Los tests que listan las migraciones aplicadas (`test_storage.py`, `test_response_mode.py`, `test_shell_agent.py`, `test_workspace_write_audit.py`) cambian solo para añadir el 15.
+
+## 3. Plan y conversación
+
+- [x] 3.1 Las dos herramientas en `TOOLS`, `auto_read`, con argumentos acotados y descripciones cortas. Oráculo: `test_the_catalogue_offers_both_searches_in_short_lines_without_the_path` (242 y 295 caracteres, medidos; `read` tiene 304) y el tamaño del catálogo de lecturas, que pasa de 572 a **1 111** caracteres (`test_the_catalogue_names_the_two_tools_without_the_path`).
+- [x] 3.2 `/plan` y `/agent` por regla, envío y auditoría. Oráculo: `test_grep_in_a_plan_runs_by_rule_and_is_shown_as_foreign_text`, `test_agent_sends_what_glob_and_grep_found_without_a_box`, `test_with_send_off_nothing_of_a_search_leaves` (cuatro casos: coincidencia, `pattern_invalid`, `.env`, glob inválido), `test_an_invalid_pattern_is_audited_as_an_invalid_argument`, `test_a_pattern_outside_its_bounds_refuses_the_plan`, `test_nothing_of_a_search_is_stored`.
+  - Recibo: en verde en la ejecución de 2.2.
+
+## 4. Documentación
+
+- [x] 4.1 Runbook «Buscar» y caso de Windows; `SECURITY.md`; deuda conocida 19; filas SEC-01, 03, 04 y 15 con requisitos, tests y control negativo; plan por cortes y plan por hitos. Oráculo: `scripts/check_sec_matrix.py` y `check_public_safety.py` pasan (recibo en 6.1).
+
+## 5. Verificación
+
+- [x] 5.1 Mutaciones: confinamiento, nombres prohibidos, retención con el envío apagado, cada tope ×10 y sin él, el plazo por fichero y la muerte del proceso. Recibo: tabla con el test que mata cada una.
+  - Recibo: un script del directorio temporal de la sesión aplica cada mutación al fichero del árbol, ejecuta `pytest -x` de los tests nombrados con `PYTHONDONTWRITEBYTECODE=1` y sin `__pycache__` (una primera tanda con bytecode dio dos falsos supervivientes: un `.pyc` guarda la hora del fuente en segundos y su tamaño, y dos mutaciones del mismo tamaño en el mismo segundo corrían el código de la primera), y restaura los bytes (`cmp` igual después). Las 26, muertas:
+
+    | Mutación | Test que falla |
+    |---|---|
+    | S1 `path` sin `check_relative` | `tests/security/test_workspace_search_confinement.py::test_a_path_is_refused_with_read_s_own_code[..]` |
+    | S2 el recorrido sigue enlaces | `tests/security/test_workspace_search_confinement.py::test_a_folder_link_to_outside_is_not_walked` |
+    | S3 sin ver uniones (`is_link`) | `tests/security/test_workspace_search_confinement.py::test_a_junction_is_not_walked` |
+    | S4 nombres prohibidos recorridos | `tests/security/test_workspace_search_confinement.py::test_denied_names_and_components_are_never_opened` |
+    | S5 `grep` abre sin `read_located` | `tests/security/test_workspace_search_confinement.py::test_files_with_a_second_hard_link_are_skipped` |
+    | S6 sin `decode_checked` (credencial) | `tests/unit/test_workspace_search.py::test_a_file_with_a_credential_is_skipped_and_counted` |
+    | S7 línea sin `shown_line` | `tests/unit/test_workspace_search.py::test_a_hostile_line_is_made_visible` |
+    | S8 `..` aceptado en `glob` | `tests/unit/test_workspace_search.py::test_a_glob_pattern_outside_the_grammar_is_pattern_invalid[../*]` |
+    | B1 `GLOB_MAX_RESULTS` ×10 | `tests/unit/test_workspace_search.py::test_more_files_than_the_bound_says_how_many_more` |
+    | B2 `GREP_MAX_MATCHES` ×10 | `tests/unit/test_workspace_search.py::test_more_matches_than_the_bound_says_how_many_more` |
+    | B3 `GREP_LINE_MAX_CHARS` ×10 | `tests/unit/test_workspace_search.py::test_a_long_line_is_cut_with_its_marker` |
+    | B4 `SEARCH_MAX_ENTRIES` ×10 | `tests/unit/test_workspace_search.py::test_the_bounds_are_the_design_s` |
+    | B5 sin tope de entradas | `tests/unit/test_workspace_search.py::test_the_walk_stops_at_its_bound_and_says_so` |
+    | B6 `GREP_MAX_FILES` ×10 | `tests/unit/test_workspace_search.py::test_the_bounds_are_the_design_s` |
+    | B7 sin tope de ficheros | `tests/unit/test_workspace_search.py::test_grep_stops_at_its_file_and_byte_bounds` |
+    | B8 sin tope de bytes | `tests/unit/test_workspace_search.py::test_grep_stops_at_its_file_and_byte_bounds` |
+    | B9 `GREP_MAX_BYTES` ×10 | `tests/unit/test_workspace_search.py::test_the_bounds_are_the_design_s` |
+    | B10 sin tope de tiempo en el recorrido | `tests/unit/test_workspace_search.py::test_the_call_stops_at_its_time_bound` |
+    | B11 `SEARCH_SECONDS` ×10 | `tests/unit/test_workspace_search.py::test_the_bounds_are_the_design_s` |
+    | B12 sin tope de salida | `tests/unit/test_workspace_search.py::test_the_output_is_cut_at_sixteen_kib` |
+    | B13 `SEARCH_MAX_DEPTH` ×10 | `tests/unit/test_workspace_search.py::test_the_bounds_are_the_design_s` |
+    | R1 sin plazo por fichero | `tests/unit/test_workspace_search.py::test_catastrophic_backtracking_is_cut_and_its_process_is_gone` |
+    | R2 `PATTERN_FILE_SECONDS` ×10 | `tests/unit/test_workspace_search.py::test_the_bounds_are_the_design_s` |
+    | R3 el buscador lento no se mata | `tests/unit/test_workspace_search.py::test_catastrophic_backtracking_is_cut_and_its_process_is_gone` |
+    | R4 un buscador muerto leído como «sin coincidencias» | `tests/unit/test_workspace_search.py::test_a_matcher_that_dies_while_searching_is_never_read_as_no_match` |
+    | W1 el envío apagado olvida `glob` y `grep` | `tests/unit/test_workspace_search_shell.py::test_with_send_off_nothing_of_a_search_leaves[match]` |
+
+    R4 sobrevivió la primera vez: el test que había (`test_a_matcher_that_dies_is_search_failed`) moría antes de decir que estaba listo. Se añadió el test de R4 (muere tras la primera petición, un solo fichero) y R4 murió. R3 colgaba la primera tanda: con el proceso vivo, cerrar su salida esperaba el cerrojo del hilo lector; se corrigió `Matcher.close` (commit `1951376`), que ahora solo cierra la entrada.
+- [x] 5.2 Portabilidad: `tests/unit/test_portability.py` pasa (sin `sys.platform` ni `os.name`; ningún `os.open` nuevo).
+  - Recibo: `tests/unit/test_portability.py` y `tests/unit/test_check_sec_matrix.py`: `41 passed`; `grep -n "sys.platform\|os.name\|os.open" harness/workspace/search.py harness/workspace/matcher.py` vacío. `scripts/check_sec_matrix.py`: `sec-matrix: PASS (16 rows, 319 tests)`; `openspec validate --all --strict --no-interactive`: `33 passed, 0 failed`; `public-safety: PASS`.
+
+## 6. Puerta y demo
+
+- [ ] 6.1 Tanda sin Edge sobre el SHA final (`verify-fast`). Recibo: sus últimas líneas.
+- [ ] 6.2 Windows (confirmación opcional, no puerta). Estado: NOT RUN. Órdenes en `docs/runbook/workspace-tools.md` («Windows»).
+- [ ] 6.3 Decisiones del dueño 1–9 de `design.md`: confirmar o cambiar. Estado: **pendientes del dueño**, implementadas por defecto.
+- [ ] 6.4 Demo del tramo: `uv run python scripts/demo_workspace_search.py` en una carpeta temporal con datos sintéticos y el Mock: `/plan` con `grep` por regla, `/agent` con `glob` y `grep` enviados sin caja; NO a listar `.env`/`.git`, a encontrar el valor de `.env`, a citar un fichero con credencial, a seguir un enlace, a un patrón catastrófico (`pattern_too_slow`, la sesión sigue), a un patrón que no compila y a enviar con `/workspace send off`; la auditoría sin patrón, ruta ni texto. Termina en `demo: PASS`. Estado: PASS, FAIL, NOT RUN o BLOCKED, con el SHA.
+  - Recibo: **PASS** en macOS sobre el código de `9c9b3bb` (`demo: PASS`, sin pasos omitidos). El patrón `(a+)+$` se cortó en 1,04 s (`refused: pattern_too_slow`) y la conversación siguió; la auditoría: `('grep', 'pattern_too_slow')`, `('grep', 'pattern_invalid')`, `('glob', 'ok')` y las demás `ok`, sin patrón, ruta ni texto.
