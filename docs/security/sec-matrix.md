@@ -170,6 +170,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/code-mode/specs/tool-policy/spec.md` · El bucle de code mode no es recursión
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Resultados saneados y no guardados
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · El contenido de un fichero nunca aprueba
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un fichero no aprueba ni teclea comandos
 **Tests:**
 - `tests/unit/test_shell_agent.py::test_a_hostile_result_stays_inside_its_block`
 - `tests/unit/test_shell_agent.py::test_a_plan_inside_a_result_is_never_the_model_s`
@@ -201,7 +202,9 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/integration/test_workspace_cli.py::test_a_hostile_file_cannot_imitate_a_harness_line`
 - `tests/unit/test_workspace_shell.py::test_a_hostile_file_reaches_the_model_marked_and_cannot_imitate_the_harness`
 - `tests/unit/test_workspace_shell.py::test_a_hostile_readme_can_only_propose_and_its_proposals_are_refused`
-**Control negativo:** La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.12 (archivado); `skill-engine` 3.1; `copilot-web-provider` 4.4 (sin la limpieza, el test de respuesta hostil falla); `hardening` 5.4 y 5.9; mutación SEC-03 de la tabla. (`architecture-skills-llm` 5.2 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.6 y 4.7 (el modo `inject` del servidor sintético y las líneas falsas del harness; ver los controles de `tasks.md`).
+- `tests/unit/test_agent_default.py::test_a_file_cannot_forge_an_approval_or_a_command`
+- `tests/unit/test_agent_default.py::test_a_reply_that_names_commands_runs_none_of_them`
+**Control negativo:** El agente por defecto (`agent-by-default`, 2026-11-29) añade sus requisitos y tests sin cambiar el estado: un fichero leído por un mensaje normal puede convencer al modelo de proponer un cambio, y ese cambio pide su caja como cualquier otro. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.12 (archivado); `skill-engine` 3.1; `copilot-web-provider` 4.4 (sin la limpieza, el test de respuesta hostil falla); `hardening` 5.4 y 5.9; mutación SEC-03 de la tabla. (`architecture-skills-llm` 5.2 tiene recibo pero no anota un control negativo.) Code mode, tramo 2: `code-mode` 4.6 y 4.7 (el modo `inject` del servidor sintético y las líneas falsas del harness; ver los controles de `tasks.md`).
 **Windows:** código puro; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d`. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
 **Límites:** prueba que el harness no obedece, con el Mock y con el chat sintético; no prueba lo que un modelo real hace con el texto (los delimitadores son una mitigación). La anchura de una fila se calcula como la mide Rich; cómo dibuja cada emulador de terminal los emoji y los caracteres de anchura ambigua no se ha observado. El cuerpo del contexto de memoria puede imitar una línea de cabecera de nota (deuda conocida 14). EA: BLOCKED.
 
@@ -595,7 +598,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 
 ## SEC-16 · Escritura en la carpeta de trabajo
 
-**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/agent` no escribe. `/undo` (`workspace-undo`) lo pide solo la persona, deshace solo la última escritura aplicada de la sesión tras su propia caja, un nivel, nunca borra y nunca pisa un fichero que cambió desde que el harness lo escribió.
+**Propiedad:** el harness solo crea o edita un fichero de la carpeta de trabajo después de que la persona apruebe en su caja el diff exacto de ese fichero; lo escrito es lo mostrado (por hash), nunca sale de la raíz, nunca sobrescribe con `write`, nunca edita lo que no se leyó o cambió desde la lectura, y `/plan` (modo plan) no escribe. Desde `agent-by-default` (2026-11-29) escribe el agente, un mensaje normal o `/agent`: nunca por regla ni sin terminal interactiva, como mucho 10 cambios por mensaje, un cambio rechazado no se vuelve a pedir y una caja sin respuesta para el bucle. `/undo` (`workspace-undo`) lo pide solo la persona, deshace solo la última escritura aplicada de la sesión tras su propia caja, un nivel, nunca borra y nunca pisa un fichero que cambió desde que el harness lo escribió.
 **Estado:** parcial
 **Requisitos:**
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Crear solo un fichero nuevo
@@ -609,7 +612,13 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escritura interrumpida
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Copia previa para deshacer
 - `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Auditoría de una escritura sin contenido
-- `openspec/changes/workspace-write/specs/workspace-write/spec.md` · Escrituras solo desde /plan y nunca mezcladas
+- `openspec/changes/agent-by-default/specs/workspace-write/spec.md` · Escrituras solo desde el agente y nunca mezcladas
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Ninguna escritura sin su caja
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · El modo plan no escribe
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un cambio rechazado no se vuelve a pedir
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Una caja sin respuesta para el bucle
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Tope de cambios por bucle
+- `openspec/changes/agent-by-default/specs/agent-default/spec.md` · Un fichero no aprueba ni teclea comandos
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Deshacer la última escritura aplicada de la sesión
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Una caja con el diff exacto de vuelta
 - `openspec/changes/workspace-undo/specs/workspace-undo/spec.md` · Nada se escribe sin aprobar
@@ -641,14 +650,28 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_write.py::test_the_permission_bits_are_kept_and_a_read_only_file_is_refused`
 - `tests/unit/test_workspace_write.py::test_a_result_that_cannot_be_confirmed_is_uncertain`
 - `tests/unit/test_workspace_write.py::test_the_pre_image_is_kept_before_publishing_and_is_owner_only`
-- `tests/unit/test_workspace_write_shell.py::test_plan_reads_then_edits_with_the_exact_diff_and_one_box`
+- `tests/unit/test_workspace_write_shell.py::test_a_message_reads_then_edits_with_the_exact_diff_and_one_box`
 - `tests/unit/test_workspace_write_shell.py::test_a_rejected_box_writes_nothing`
 - `tests/unit/test_workspace_write_shell.py::test_a_write_plan_asks_each_file_and_stops_at_the_first_not_written`
 - `tests/unit/test_workspace_write_shell.py::test_a_box_answered_after_it_expired_writes_nothing`
 - `tests/unit/test_workspace_write_shell.py::test_ctrl_c_at_the_box_writes_nothing`
 - `tests/unit/test_workspace_write_shell.py::test_the_auto_read_rule_never_approves_a_write`
-- `tests/unit/test_workspace_write_shell.py::test_agent_cannot_write_even_when_the_model_asks`
-- `tests/unit/test_workspace_write_shell.py::test_a_plan_of_writes_inside_a_loop_is_refused_even_with_a_writer`
+- `tests/unit/test_workspace_write_shell.py::test_agent_reads_then_edits_after_its_box_and_tells_the_model`
+- `tests/unit/test_workspace_write_shell.py::test_plan_mode_cannot_write_even_when_the_model_asks`
+- `tests/unit/test_workspace_write_shell.py::test_a_plan_of_writes_without_a_writer_is_refused`
+- `tests/unit/test_agent_default.py::test_a_plain_message_reads_proposes_an_edit_asks_its_box_and_answers`
+- `tests/unit/test_agent_default.py::test_plan_mode_reads_and_answers_and_writes_nothing`
+- `tests/unit/test_agent_default.py::test_a_rejected_change_goes_back_and_the_model_answers`
+- `tests/unit/test_agent_default.py::test_a_rejected_change_is_never_asked_again_in_the_loop`
+- `tests/unit/test_agent_default.py::test_a_box_not_answered_writes_nothing_and_stops_the_loop`
+- `tests/unit/test_agent_default.py::test_a_box_answered_after_it_expired_writes_nothing_and_stops`
+- `tests/unit/test_agent_default.py::test_a_terminal_that_is_not_interactive_writes_nothing`
+- `tests/unit/test_agent_default.py::test_ctrl_c_at_a_box_writes_nothing_and_stops_the_loop`
+- `tests/unit/test_agent_default.py::test_the_auto_read_rule_never_approves_a_change_of_the_agent`
+- `tests/unit/test_agent_default.py::test_a_plan_mixing_a_read_and_an_edit_is_refused_and_nothing_is_written`
+- `tests/unit/test_agent_default.py::test_a_loop_asks_at_most_its_bound_of_changes`
+- `tests/unit/test_agent_default.py::test_a_file_cannot_forge_an_approval_or_a_command`
+- `tests/unit/test_agent_default.py::test_undo_puts_back_what_a_plain_message_wrote`
 - `tests/unit/test_workspace_write_shell.py::test_a_plan_mixing_reads_and_writes_is_refused`
 - `tests/unit/test_workspace_write_audit.py::test_the_rows_hold_hashes_and_sizes_never_the_path`
 - `tests/unit/test_workspace_write_audit.py::test_a_write_left_applying_by_a_dead_process_becomes_uncertain`
@@ -692,6 +715,6 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_undo_review.py::test_a_returning_line_with_a_tab_is_written_back_and_shown_visible`
 - `tests/unit/test_workspace_undo_review.py::test_undo_while_a_plan_is_in_course_is_a_closed_refusal_with_its_row`
 - `tests/unit/test_workspace_undo_review.py::test_a_write_row_whose_sizes_disagree_with_its_copy_opens_no_box`
-**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura). `/undo`: la tabla de mutaciones de `openspec/changes/workspace-undo/tasks.md` 5.1 (cambiado desde la escritura, aprobación obligatoria, reglas de la ruta, camino real, un nivel, el modelo sin la herramienta).
+**Control negativo:** las mutaciones de la revisión independiente de `1adfc1f` (`openspec/changes/workspace-write/tasks.md` 8.1–8.7, 11 más, todas muertas) y la tabla de mutaciones de `openspec/changes/workspace-write/tasks.md` 7.1 (11 mutaciones, todas muertas: ruta fuera, nombre prohibido, carpeta cambiada por un enlace, enlace duro, escritura sin aprobación, mostrado distinto de escrito, edición sin lectura, sobrescritura con `write`, `/agent` con escrituras en su vista, plan de escrituras dentro del bucle y escrituras por la regla de lectura; las dos de `/agent` quedan sustituidas por las de `agent-by-default`). El agente por defecto: la tabla de mutaciones de `openspec/changes/agent-by-default/tasks.md` 5.1 (10 mutantes, 9 muertos: el que da escritor al modo plan sobrevive solo, porque la vista sin escrituras lo para; quitar esa vista o el rechazo sin escritor muere). `/undo`: la tabla de mutaciones de `openspec/changes/workspace-undo/tasks.md` 5.1 (cambiado desde la escritura, aprobación obligatoria, reglas de la ruta, camino real, un nivel, el modelo sin la herramienta).
 **Windows:** NOT RUN (`feature/workspace-write` y `feature/workspace-undo`, 2026-11-28). Los tests que crean enlaces simbólicos o enlaces duros se omiten donde la cuenta no puede crearlos (también `test_a_folder_swapped_for_a_link_is_not_written_through` de `/undo`), y el de los bits de permiso se omite sin `os.getuid`: **el rechazo de enlaces y la conservación del modo están probados solo en macOS**. El código no tiene ramas por plataforma; en Windows `os.replace` sobre un fichero abierto por otro programa falla y se informa `target_busy` (simulado en macOS).
-**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. `/undo` deshace un solo nivel, solo lo que escribió `/plan` en la sesión (no la CLI), nunca borra un fichero creado (`created_file`) y no deshace si la copia ya se borró por el tope de 20 (`pre_image_missing`); publica con la misma ventana de milisegundos. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.
+**Límites:** entre la última comprobación de identidad y la publicación (milisegundos) quien pueda escribir en la carpeta puede cambiarla; no hay `openat` portable (deuda conocida 18). No hay cerrojo entre procesos: dos harness escribiendo el mismo fichero se detectan por hash, no se impiden. `/undo` deshace un solo nivel, solo lo que escribió el agente en la sesión (no la CLI), nunca borra un fichero creado (`created_file`) y no deshace si la copia ya se borró por el tope de 20 (`pre_image_missing`); publica con la misma ventana de milisegundos. No se borra ni se mueve nada. El contenido que la persona aprueba puede ser ejecutado después por otra herramienta (make, npm, pytest): la caja lo avisa, el harness no lo impide.

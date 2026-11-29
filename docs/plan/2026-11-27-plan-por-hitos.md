@@ -118,7 +118,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | Paso | Qué |
 |---|---|
 | 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo |
-| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3 |
+| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3. **Forma final en rama, sin fusionar (2026-11-29):** change `agent-by-default` en `feature/agent-by-default` (decisión del dueño: «escribo sin `/plan` ni `/agent`»): un mensaje normal es el agente, que lee y propone cambios, cada uno con su caja; `/agent` es su alias y `/plan` el modo plan, que no escribe |
 | 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015) |
 | 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
 | 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) |
@@ -131,7 +131,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | 3.2 | Hooks: observar y bloquear, como programas externos ([estudio de hooks](../estudios/2026-11-27-hooks.md)) |
 | 3.3 | `/remember` y captura al cerrar la sesión: el harness propone notas, el dueño las aprueba y se escriben con el formato de su sistema |
 | 3.4 | Curación asistida («Sueño»), con aprobación |
-| 3.5 | `AGENTS.md` de la carpeta como datos; modos plan y build |
+| 3.5 | `AGENTS.md` de la carpeta como datos; modos plan y build. **Los modos, en rama (2026-11-29):** `agent-by-default` adelanta los modos: build es el mensaje normal y plan es `/plan` |
 
 ### Hito 4 · Rutina diaria
 
