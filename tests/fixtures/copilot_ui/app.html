@@ -48,6 +48,12 @@
                         ZZ-STATUS-CARD) shows before the reply, which comes in its own turn
     keep_pairs=N        the thread keeps at most N questions and answers in the page while
                         replying: older ones are removed, as a virtualized list does
+    unmount_at=W        with keep_pairs, when the oldest question and answer are removed:
+                        submit (default; the count of answers dips for a moment), reply (in
+                        the same task that adds the new answer's turn, so the count never
+                        changes) or end (once the reply ended, so it is one more until then)
+    reply_outside=1     the reply streams into an element that does not match the assistant
+                        turn (another class), after the user turn
     nodone=1            the done (copy) control never shows
     stop_stays=1        the stop control stays visible after the reply ended
   A response-mode selector, only with modes=... (change response-mode). Invented labels: the
@@ -132,6 +138,8 @@
   const tickIn = params.get("tick_in") || "text";
   const statusTurn = params.get("status_turn") === "1";
   const keepPairs = Number(params.get("keep_pairs") || 0);
+  const unmountAt = params.get("unmount_at") || "submit";
+  const replyOutside = params.get("reply_outside") === "1";
   const noDone = params.get("nodone") === "1";
   const stopStays = params.get("stop_stays") === "1";
   let shownTurns = 0;  // turns of the server's conversation shown here (live=1)
@@ -171,6 +179,12 @@
     turn.textContent = text;
     thread.appendChild(turn);
     return turn;
+  }
+  function unmount(when) {
+    if (!keepPairs || unmountAt !== when) return;
+    // At submit the new question is already in: one fewer than the pairs kept.
+    const keep = when === "submit" ? 2 * keepPairs - 1 : 2 * keepPairs;
+    while (thread.children.length > keep) thread.firstChild.remove();
   }
   function renderRich(turn, html) {
     const rich = document.createElement("div");
@@ -342,9 +356,7 @@
     composer.value = "";
     send.disabled = true;
     addTurn("user", prompt);
-    if (keepPairs) {
-      while (thread.children.length > 2 * keepPairs - 1) thread.firstChild.remove();
-    }
+    unmount("submit");
     send.hidden = true;
     if (!noStop) stop.hidden = false;
     const response = await fetch("/api/send", {
@@ -361,7 +373,8 @@
     const earlyDone = early === "done_control" || data.early_done === true;
     if (quiet) { stop.hidden = true; send.hidden = false; }
     if (statusTurn) addTurn("assistant synthetic-status", "ZZ-STATUS-CARD searching");
-    const turn = addTurn("assistant", "");
+    const turn = addTurn(replyOutside ? "synthetic-answer" : "assistant", "");
+    unmount("reply");
     if (staleStop) stop.hidden = true;
     // A screen-reader label, visually hidden, before the reply (as real chat pages have).
     const label = document.createElement("h6");
@@ -429,6 +442,7 @@
       turn.appendChild(tick);
       setInterval(() => { ticks += 1; tick.textContent = "ZZ-TICK-" + ticks; }, tickMs);
     }
+    unmount("end");
     if (!stopStays) stop.hidden = true;
     send.hidden = false;
     if (idDelay !== null && !idNever) {

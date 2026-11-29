@@ -1362,8 +1362,7 @@ class _Turn:
                     "the answer did not finish before the deadline (HARNESS_REQUEST_TIMEOUT_S)"
                 )
             self.try_bind(page)
-            new_user = await _new_user_turn(users, last_user)
-            answer = await _answer_after(assistants, new_user) if new_user is not None else None
+            new_user, answer = await reply_turn(users, assistants, last_user)
             if fast is not None:
                 # The signal is read before the text: a reply only grows, so text read after
                 # the signal is at least as complete as it was when the signal was read.
@@ -1550,6 +1549,20 @@ async def _new_user_turn(users: Locator, previous: ElementHandle | None) -> Elem
 async def _answer_after(assistants: Locator, user: ElementHandle) -> int | None:
     index = await assistants.evaluate_all(ANSWER_AFTER_JS, user)
     return None if index < 0 else int(index)
+
+
+async def reply_turn(users: Locator, assistants: Locator,
+                     last_user: ElementHandle | None) -> tuple[ElementHandle | None, int | None]:
+    """The user turn of the prompt just sent and the index, among `assistants`, of its reply:
+    the last user turn if it comes after `last_user` (the last one before sending), then the
+    first assistant turn after it in document order; None for what is not there yet.
+
+    Found by document order, not by counting: a page that unmounts older turns while it
+    replies keeps the count where it was. The probe's `speed` step calls this very function,
+    so the turn it judges is the turn read here (bugfix/probe-long-prompts)."""
+    new_user = await _new_user_turn(users, last_user)
+    answer = await _answer_after(assistants, new_user) if new_user is not None else None
+    return new_user, answer
 
 
 async def _editor_length(composer: Locator) -> int:

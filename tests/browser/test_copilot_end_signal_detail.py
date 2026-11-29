@@ -180,20 +180,77 @@ def test_a_status_card_before_the_reply_is_named(only, copilot_app):
     assert "turns 0 -> 2" in block and "provider reads +0" in block
 
 
-def test_a_list_that_unmounts_old_turns_is_named(only, copilot_app):
-    """A list that keeps one question and answer in the page: on the second send the count
-    of assistant turns never grows past the count before it, so the probe never reads a new
-    turn. It ends as quiet and says so; the provider finds the reply by document order."""
+def test_a_list_that_unmounts_old_turns_while_replying_is_still_read(only, copilot_app):
+    """A list that keeps two questions and answers in the page: on the third send the count of
+    assistant turns never grows past the count before it (it even dips for a moment). The
+    probe finds the reply as the provider does, as the first answer after the new user turn,
+    so it reads it, and the line says the count did not grow (bugfix/probe-long-prompts: it
+    used to read the turn at the old count, found none and ended as quiet)."""
     probe, data, run = only
-    code, out, result = run(copilot_app.url(keep_pairs="1"), "1,2")
+    code, out, result = run(copilot_app.url(keep_pairs="2"), "1,2,3")
     assert code == 0, out
-    first, second = details(result)
-    assert first["end"] == "settled"
-    assert second["end"] == "quiet"
-    # The old answer goes before the new one comes: for a moment there is none.
-    assert second["turns"] == {"before": 1, "end": 1, "min": 0, "max": 1}
-    assert second["read_turn"] is False and second["provider_turn"] == -1
-    assert "no new turn was read" in send_lines(out, 2)
+    third = details(result)[2]
+    assert third["end"] == "settled", send_lines(out, 3)
+    assert third["turns"] == {"before": 2, "end": 2, "min": 1, "max": 2}
+    assert third["read_turn"] is True and third["marker"]["read_turn"] is True
+    assert third["provider_turn"] == -1  # the provider's turn, one before the old count
+    assert "turns 2 -> 2 (min 1, max 2)" in send_lines(out, 3)
+    rule = result["end_sends"][2]["rules"]["stop_hidden+500"]
+    assert rule["met"] is True and rule["early"] is False
+
+
+@pytest.mark.parametrize("unmount_at, most", [("reply", 4), ("end", 5)])
+def test_late_in_a_long_conversation_the_probe_reads_the_providers_turn(only, copilot_app,
+                                                                        unmount_at, most):
+    """The shape of the owner's run C (2026-11-29): the six fixed prompts in one conversation
+    of a page that keeps four questions and answers. Sends 5 and 6 showed "turns 4 -> 4 (min
+    4, max 4 / max 5); no new turn was read; provider reads -1" and ended quiet. Here the
+    oldest pair goes in the same task that adds the new answer (the count never changes) or
+    once the reply ended (one more until then); either way the probe reads the provider's
+    turn, every send settles with its marker, and the rules are judged on it."""
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(keep_pairs="4", unmount_at=unmount_at),
+                            "1,2,3,4,5,6")
+    assert code == 0, out
+    assert copilot_app.prompt_count == 6
+    assert len({p.conversation for p in copilot_app.prompts}) == 1  # one conversation
+    fifth, sixth = details(result)[4:]
+    for number, d in ((5, fifth), (6, sixth)):
+        assert d["end"] == "settled", send_lines(out, number)
+        assert d["marker"]["read_turn"] is True and d["read_turn"] is True
+        assert (d["turns"]["before"], d["turns"]["end"], d["turns"]["min"]) == (4, 4, 4)
+        assert d["turns"]["max"] == most
+        assert d["provider_turn"] == -1
+        assert "no new turn was read" not in send_lines(out, number)
+    for send in result["end_sends"]:
+        rule = send["rules"]["stop_hidden+500"]
+        assert rule["met"] is True and rule["early"] is False, send["detail"]
+
+
+def test_a_reply_outside_the_assistant_turns_says_what_follows_the_user_turn(only, copilot_app):
+    """The reply streams into an element the assistant-turn locator does not match: no new
+    turn is read (nor would the provider read one). The send ends quiet and its lines show
+    what follows the new user turn, as tag names, plain roles, attribute names and counts
+    only, so the next real run explains itself. No text of the page is printed."""
+    probe, data, run = only
+    code, out, result = run(copilot_app.url(reply_outside="1"), "1")
+    assert code == 0, out
+    (d,) = details(result)
+    assert d["end"] == "quiet" and d["read_turn"] is False
+    structure = d["structure"]
+    assert structure["new_user_turn"] is True
+    assert (structure["user_turns"], structure["assistant_turns"]) == (1, 0)
+    # At the user turn's own level, the reply; further up, the editor and the buttons.
+    (after,) = [e for e in structure["after_user"] if e["level"] == 0]
+    assert after["name"] == "div"
+    assert after["attrs"] == ["aria-busy", "class"]
+    assert after["chars"] > 0 and after["assistant_turns"] == 0
+    block = send_lines(out, 1)
+    assert "no new turn: user turns 1 (new one found: yes), assistant turns 0" in block
+    assert "after the user turn, level 0: div {aria-busy, class}" in block
+    for canary in (*CANARIES, "127.0.0.1", "word1", "synthetic-answer", "ZQX-END-1"):
+        assert canary not in out
+        assert canary not in json.dumps(result)
 
 
 def test_a_done_control_that_never_shows_and_a_stop_that_stays_are_named(only, copilot_app):

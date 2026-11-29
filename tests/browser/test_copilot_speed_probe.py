@@ -59,7 +59,16 @@ def test_speed_measures_both_paths_with_the_fixed_prompts_only(speed, copilot_ap
     assert sends == 12 + 3 * QUESTIONS
     assert result["sends_used"] == sends == copilot_app.prompt_count  # announced = received
     assert {p.prompt for p in copilot_app.prompts} <= set(probe.SPEED_PROMPTS)
-    assert f"at most {sends} fixed prompts" in out.split("end signals, conversation")[0]  # said before sending
+    # Each round: prompts 1-4 in one new conversation, the long ones (5, 6) in their own.
+    ends = copilot_app.prompts[:12]
+    assert [p.prompt for p in ends] == list(probe.SPEED_PROMPTS) * 2
+    conversations = [p.conversation for p in ends]
+    for first in (0, 6):
+        assert len(set(conversations[first:first + 4])) == 1
+        assert conversations[first + 4] == conversations[first + 5] != conversations[first]
+    assert len(set(conversations)) == 4
+    assert f"at most {sends} fixed prompts" in out.split("end signals, ")[0]  # said before sending
+    assert "end signals, round 1/2, prompts 5-6" in out
     assert result["complete"] is True and result["headless"] == "usable"
     on = result["arms"]["on"]
     assert [r["path"] for r in on] == ["reload", "reuse"]
