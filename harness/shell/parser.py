@@ -19,6 +19,8 @@ from harness.text.safe_text import terminal_safe
 # name -> (minimum, maximum or None) number of arguments, from the one table (commands.py).
 COMMANDS: dict[str, tuple[int, int | None]] = {spec.name: (spec.least, spec.most)
                                                for spec in TABLE}
+# Commands whose arguments are the rest of the line as typed, one string (commands.py).
+RAW_REST = frozenset(spec.name for spec in TABLE if spec.raw_rest)
 _SHOWN_NAME_CHARS = 40
 
 
@@ -73,6 +75,9 @@ def _parse(line: str, *, short: bool) -> Question | Command | Empty:
     if not stripped.startswith("/"):
         return Question(line)
     rest = stripped[1:]
+    raw = _raw_command(rest, short=short)
+    if raw is not None:
+        return raw
     words = split_words(rest)
     name = words[0] if words and not rest[:1].isspace() else ""
     if short and name not in COMMANDS and name:
@@ -101,6 +106,23 @@ def _parse(line: str, *, short: bool) -> Question | Command | Empty:
             expected = f"{least} to {most}"
         raise LineError(f"/{name} takes {expected} argument(s), got {len(args)}; see /help")
     return Command(name, args)
+
+
+def _raw_command(rest: str, *, short: bool) -> Command | None:
+    """A command of RAW_REST, with the rest of the line after its name as its one argument,
+    exactly as typed (or no argument when it is blank); None for any other line."""
+    end = 0
+    while end < len(rest) and not rest[end].isspace():
+        end += 1
+    typed = rest[:end]
+    name = typed if typed in COMMANDS else (resolve_name(typed) if short and typed else None)
+    if name not in RAW_REST:
+        return None
+    tail = rest[end:]
+    if not tail.strip():
+        raise LineError(f"/{name} takes at least {COMMANDS[name][0]} argument(s), got 0; "
+                        "see /help")
+    return Command(name, (tail,))
 
 
 def split_words(text: str) -> list[str]:

@@ -25,6 +25,8 @@ from harness.shell.commands import (
     MODES,
     OUTPUT,
     OUTPUT_STYLES,
+    NOTE_TYPE,
+    NOTE_TYPES,
     PATH,
     PROJECT,
     PROJECT_OR_NAME,
@@ -297,6 +299,9 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
                  for w in WORKSPACE_WORDS]
         return Suggestions(start, word, tuple(rank(word, items, lambda i: i.insert.strip())),
                            path=word)
+    if takes == NOTE_TYPE:  # memory-remember: /remember --type
+        items = [Item(f"{kind} ", "note type", MODE_ITEM) for kind in NOTE_TYPES]
+        return Suggestions(start, word, tuple(rank(word, items, lambda i: i.insert.strip())))
     if takes == MODE:
         if args:
             return NONE  # /mode takes one value at most
