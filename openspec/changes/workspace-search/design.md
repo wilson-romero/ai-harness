@@ -38,6 +38,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B5 de `w
   - El harness le manda por la entrada estándar, en una línea JSON en ASCII, el patrón; después, por cada fichero, sus líneas, ya leídas y comprobadas por el harness. El proceso responde con los **números** de las líneas que casan, nunca con texto.
   - Por cada fichero espera la respuesta como mucho `PATTERN_FILE_SECONDS` = **1 s** (o lo que quede de los 5 s de la llamada). Si no llega, mata el proceso (`kill` y `wait`) y la llamada se rechaza con `pattern_too_slow` (o, si lo que se agotó fue el tiempo de la llamada, termina con lo encontrado y la nota del tope, D5). Un proceso que no arranca, que no dice que está listo o que muere da `search_failed`.
   - El patrón se compila primero en el harness, que no busca con él: un patrón que no compila da `pattern_invalid` sin abrir ningún fichero ni arrancar nada.
+  - El proceso tiene sus propios topes, para cuando nadie lo mata (D10). El harness lo arranca con un entorno que solo lleva `SYSTEMROOT`, y `atexit` mata los procesos vivos al salir.
 - **Por qué.**
   - Las dos cifras de `Context`: un hilo no sirve (el GIL no se suelta), y la sintaxis de D5 deja pasar patrones de varios segundos con líneas de 200 caracteres. La premisa de D5 («el peor caso es polinómico y pequeño») no se cumple.
   - Matar un proceso es lo único portable que corta de verdad un `re.search`. 21 ms por llamada no se notan frente a una vuelta del proveedor.
@@ -77,7 +78,8 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B5 de `w
 
 - **Qué.**
   - El recorrido empieza en `path` (forma, `check_names` y `locate`, como `read`; tiene que ser una carpeta para `glob`, carpeta o fichero para `grep`) y baja en profundidad, con los nombres ordenados (`sorted`, por punto de código).
-  - Cada entrada se clasifica como en `list`: nombre inservible (su código de forma), enlace o unión (`link`), componente o nombre prohibido (`denied_component`, `denied_name`), carpeta, fichero regular u otra cosa (`not_regular`). Lo que no es una carpeta permitida no se entra; lo que no es un fichero regular permitido no se lista ni se abre. Todo se cuenta por código.
+  - Cada entrada se clasifica como en `list`: nombre inservible (su código de forma), nombre con una credencial de forma conocida (`credential_in_name`, D10), enlace o unión (`link`), componente o nombre prohibido (`denied_component`, `denied_name`), carpeta, fichero regular u otra cosa (`not_regular`). Lo que no es una carpeta permitida no se entra; lo que no es un fichero regular permitido no se lista ni se abre. Todo se cuenta por código.
+  - Cada carpeta se lista solo si sigue siendo la que se clasificó (D10); si no, se salta con `changed`.
   - `grep` lee cada candidato con `read_located` y `decode_checked`, el mismo código que `read`; un `WorkspaceRefused` salta el fichero y suma uno a su código.
   - `.gitignore` no se interpreta y no hay carpetas que se salten por su nombre (decisión 2 de `workspace-tools`).
 - **Por qué.** El mismo código que ya tiene sus mutaciones muertas (`workspace-tools` 2.12) decide qué se lee; no hay una segunda regla que pueda divergir.
@@ -89,7 +91,7 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B5 de `w
 | Qué | Tope | Constante |
 |---|---|---|
 | Entradas recorridas (ficheros, carpetas y saltadas) | 5 000 | `SEARCH_MAX_ENTRIES` |
-| Profundidad del recorrido | 32 carpetas | `SEARCH_MAX_DEPTH` |
+| Profundidad del recorrido | 32 carpetas anidadas bajo el inicio; la 33.ª se salta con `too_deep` | `SEARCH_MAX_DEPTH` |
 | `glob`: ficheros mostrados | 200 | `GLOB_MAX_RESULTS` |
 | `grep`: ficheros leídos / bytes leídos | 2 000 / 8 MiB | `GREP_MAX_FILES`, `GREP_MAX_BYTES` |
 | `grep`: coincidencias mostradas | 100 | `GREP_MAX_MATCHES` |
@@ -127,14 +129,30 @@ El motivo y las cifras están en `proposal.md`. Este change es el tramo B5 de `w
 - **Por qué.** La CLI de B1 existía para probar el confinamiento antes de la conversación; ahora la demo y los tests van por la conversación con el Mock, y cada orden más es texto de ayuda, códigos de salida y tests que mantener.
 - **Impacto.** Decisión 1; la demo usa la conversación.
 
+### D10. Lo que cambió tras la revisión independiente de #55 (2026-11-29)
+
+La revisión no encontró fugas de confinamiento ni de contenido. Cada hallazgo se comprobó antes de arreglarlo, con un test que fallaba primero.
+
+- **1. Un buscador huérfano (alta, comprobado en macOS).** Si el harness salía en mitad de una búsqueda lenta (la búsqueda va en un hilo *daemon*), el proceso seguía vivo con PPID 1 y al 100 % de un núcleo, quizá durante horas. Ahora hay tres defensas sin ramas por plataforma en el harness:
+  - **El proceso se limita a sí mismo.** El temporizador de `faulthandler` con `exit=True` es un hilo de C que no necesita el GIL. Se arma a `CHILD_BUSY_SECONDS` = 3 s durante cada búsqueda y a `CHILD_IDLE_SECONDS` = 15 s mientras espera, y lo cierra aunque `re` tenga el GIL. Donde existe `resource`, además, `RLIMIT_CPU` = 15 s. Mientras espera, una entrada cerrada lo termina.
+  - **El harness, al salir,** mata con `atexit` los procesos vivos.
+  - **Lo que queda** (Windows tras una muerte de golpe) está en la deuda 19.
+- **2. Adivinar un nombre con credencial (baja).** `glob` comparaba el patrón con el nombre en claro aunque lo mostrara redactado, así que `AKIA…E*` → 1 y `AKIA…X*` → 0 lo revelaban carácter a carácter. Ahora una entrada cuyo nombre tiene una credencial de forma conocida (`secret_kinds`) se salta y se cuenta (`credential_in_name`) antes de comparar, tanto en `glob` como en el filtro `glob` de `grep`; si es una carpeta, no se entra. Basta su propio nombre: ninguna credencial lleva `/`, y el `path` de inicio lo escribió el modelo y no se compara. Si un nombre así llega como `path`, se muestra redactado.
+- **3. El entorno del proceso.** Antes heredaba el del harness, con los tokens que hubiera. Ahora solo lleva `SYSTEMROOT` (Windows lo necesita para arrancar).
+- **4. Huecos de los tests.** Tests nuevos para la redacción de nombres, para el plazo de la llamada pasado al buscador y para el envío apagado con pasos `pattern_too_slow` y `search_failed`.
+- **5. Profundidad.** El código entraba en 31 carpetas, no en 32: un error de uno. Ahora entra en 32 y salta la 33.ª, con un test en el límite.
+- **6. La carrera del recorrido.** La carpeta se lista por un descriptor abierto con `O_NOFOLLOW | O_DIRECTORY` cuya identidad (`st_dev`, `st_ino`) es la de su `lstat` del recorrido; donde no hay listado por descriptor (Windows), la identidad se comprueba otra vez después de listar. Unas veinte líneas; lo que queda abierto en Windows está en la deuda 19.
+- **Migración.** `/undo` (#56) se fusiona antes y se queda la 015; la de este change pasa a ser la 016.
+
 ## Riesgos / límites
 
 - [El proceso buscador hereda la cuenta de la persona y podría leer cualquier fichero] → su código es una constante del harness, solo lee su entrada estándar y escribe números; lo arranca `sys.executable` con `-I -S`, sin shell. **Límite:** si alguien puede cambiar el intérprete del entorno, ya puede cambiar el harness.
 - [Un hilo abandonado por `bounded` (Ctrl+C) sigue buscando] → la llamada tiene su propio plazo de 5 s y mata el proceso al acabarlo; el hilo no escribe nada y su resultado se descarta (B2-9).
-- [Carrera entre recorrer y abrir] → la misma ventana que `read` (deuda conocida de D2 de `workspace-tools`): `read_located` comprueba identidad y que resuelve dentro; el recorrido en sí puede listar una carpeta cambiada por un enlace en ese instante, y lo que lista son solo nombres.
+- [El harness sale o muere en mitad de una búsqueda] → `atexit` y los topes del propio proceso (D10, 1). **Límite:** tras una muerte de golpe en Windows, hasta 3 s de un núcleo (deuda 19).
+- [Carrera entre recorrer y abrir] → `read_located` comprueba identidad y que resuelve dentro; cada carpeta se lista solo si sigue siendo la clasificada (D10, 6). **Límite:** en Windows, un enlace puesto y quitado dentro del propio listado; serían solo nombres (deuda 19).
 - [Coincidencias más allá del carácter 300 de una línea] → la línea se cita cortada y la coincidencia puede no verse; `read` con `offset` la muestra entera hasta 500.
 - [Un patrón de `glob` no puede nombrar un fichero con espacios ni acentos] → `*` y `?` sí casan con ellos; lo mismo que `path` en `read`.
-- [Windows] → NOT RUN: el arranque de `sys.executable` desde un entorno de `uv` y `kill`. Es el mismo código; las órdenes, en el runbook.
+- [Windows] → NOT RUN: el arranque de `sys.executable` desde un entorno de `uv` con solo `SYSTEMROOT`, `kill`, el temporizador de `faulthandler` y el listado sin descriptor. Es el mismo código; las órdenes, en el runbook.
 - **Límite que no se arregla:** el tope de 5 s cuenta también el arranque del buscador; en una máquina muy cargada una búsqueda grande puede acabar antes por tiempo y lo dice su nota.
 
 ## Decisiones del dueño (por defecto, 2026-11-28)

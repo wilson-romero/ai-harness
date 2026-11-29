@@ -52,6 +52,22 @@ Buscar en la carpeta de trabajo que la persona eligió, sin salir de ella y sin 
 - **WHEN** se pide `grep` con `path` `..`
 - **THEN** se rechaza con el mismo código que `read` daría a esa ruta
 
+### Requirement: Cada carpeta se lista solo si es la que se comprobó
+
+El recorrido SHALL listar una carpeta solo si sigue siendo la que clasificó (no es un enlace, y tiene la misma identidad), y SHALL saltarla con `changed` si no; donde el sistema lista por descriptor, SHALL listar el descriptor que abrió sin seguir enlaces.
+
+#### Scenario: Una carpeta cambiada por un enlace tras comprobarla
+- **WHEN** `docs` pasa la clasificación y, antes de listarse, se cambia por un enlace a una carpeta de fuera
+- **THEN** ninguna fila nombra nada bajo `docs/` ni `secret.txt`, y se cuenta `1 changed`
+
+### Requirement: Un nombre con credencial no se compara con el patrón
+
+Una entrada cuyo nombre tiene una credencial de forma conocida SHALL saltarse y contarse (`credential_in_name`) antes de compararla con el patrón de `glob` o con el filtro `glob` de `grep`, y una carpeta así SHALL NOT recorrerse: dos patrones que solo difieren en un carácter de la credencial SHALL dar la misma respuesta.
+
+#### Scenario: Adivinar un nombre con credencial no da nada
+- **WHEN** un fichero se llama como una clave de AWS sintética y se pide `glob` de su principio acertado y de uno equivocado
+- **THEN** las dos respuestas tienen 0 ficheros y `1 credential_in_name`
+
 ### Requirement: Lo que read rechaza se salta y se cuenta
 
 `grep` SHALL saltar sin citar ninguna línea cada fichero que `read` rechazaría (`credential_in_file`, `binary`, `too_large`, `hard_link`, `not_regular`, un fichero que cambió al abrirlo) y SHALL decir cuántos saltó por cada código. Cada línea citada SHALL pasar por la misma conversión a visible, redacción y corte que una línea de `read`.
@@ -70,7 +86,7 @@ Buscar en la carpeta de trabajo que la persona eligió, sin salir de ella y sin 
 
 ### Requirement: Topes y orden determinista
 
-Cada llamada SHALL tener topes fijos: 5 000 entradas recorridas, 200 ficheros en `glob`, 2 000 ficheros y 8 MiB leídos en `grep`, 100 coincidencias, cada línea cortada a 300 caracteres con una marca, 16 KiB de salida y 5 s. Al alcanzar uno, la llamada SHALL terminar con lo encontrado hasta ahí y una nota que dice qué tope se alcanzó y cuántos resultados más se vieron sin mostrarse. El orden SHALL ser el del recorrido por nombre, el mismo en cada llamada y en cada plataforma.
+Cada llamada SHALL tener topes fijos: 5 000 entradas recorridas, 32 carpetas anidadas, 200 ficheros en `glob`, 2 000 ficheros y 8 MiB leídos en `grep`, 100 coincidencias, cada línea cortada a 300 caracteres con una marca, 16 KiB de salida y 5 s. Al alcanzar uno, SHALL terminar con lo encontrado y una nota con el tope y cuántos resultados más se vieron sin mostrarse. El orden SHALL ser el del recorrido por nombre, el mismo en cada llamada y en cada plataforma.
 
 #### Scenario: Más resultados que el tope
 - **WHEN** una carpeta tiene 250 ficheros `.txt` y se pide `glob` de `*.txt`
@@ -88,6 +104,10 @@ Cada llamada SHALL tener topes fijos: 5 000 entradas recorridas, 200 ficheros en
 - **WHEN** la carpeta tiene más de 5 000 entradas
 - **THEN** la nota dice que el recorrido se paró en 5 000 entradas y sugiere `path`
 
+#### Scenario: La profundidad llega a 32 carpetas
+- **WHEN** un fichero está bajo 32 carpetas anidadas, y otro bajo 33
+- **THEN** `glob` lista el primero; el segundo no, y cuenta `1 too_deep`
+
 #### Scenario: Dos llamadas dan el mismo orden
 - **WHEN** se pide dos veces el mismo `grep`
 - **THEN** las dos respuestas son iguales byte a byte
@@ -104,6 +124,22 @@ La expresión regular SHALL buscarse fuera del proceso del harness, en un proces
 - **WHEN** se pide `grep` de `\w*\w*\w*\w*\w*\w*b` sobre una línea de 200 «a»
 - **THEN** la llamada se rechaza con `pattern_too_slow`
 
+### Requirement: El buscador no sobrevive al harness
+
+El proceso que busca SHALL terminar aunque nadie lo mate: SHALL salir solo pasados 3 s de una búsqueda o 15 s de espera, o al cerrarse su entrada; donde el sistema lo permite, SHALL tener un tope de tiempo de procesador. Al salir el harness, SHALL matar los que sigan vivos. SHALL arrancar sin las variables de entorno del harness, salvo `SYSTEMROOT`.
+
+#### Scenario: El harness sale en mitad de una búsqueda lenta
+- **WHEN** la búsqueda de `^(a|aa)*$` corre en un hilo *daemon* y el intérprete sale a los 0,4 s
+- **THEN** el proceso que buscaba ya no existe
+
+#### Scenario: Nadie mata un buscador ocupado
+- **WHEN** el harness espera más que el tope de una búsqueda del propio proceso
+- **THEN** el proceso sale solo y la llamada da `search_failed`
+
+#### Scenario: El buscador no ve los tokens del harness
+- **WHEN** el harness tiene una variable con un token sintético
+- **THEN** el proceso que busca no la ve
+
 ### Requirement: Búsqueda en el plan y en el bucle como las lecturas
 
 Con una carpeta elegida, `glob` y `grep` SHALL estar en el catálogo de `/plan` y de `/agent` con una descripción fija y corta, sin la ruta de la carpeta, y SHALL ejecutarse por regla, sin caja, como `read` y `list`. En `/agent` lo que devuelven SHALL enviarse con el modelo de envío de la carpeta; con `/workspace send off` SHALL NOT enviarse nada de un paso de la carpeta, tampoco un rechazo.
@@ -117,7 +153,7 @@ Con una carpeta elegida, `glob` y `grep` SHALL estar en el catálogo de `/plan` 
 - **THEN** el texto de la vuelta 2 lleva sus resultados y no se pide ninguna caja
 
 #### Scenario: Con el envío apagado no sale nada
-- **WHEN** con `/workspace send off` el modelo propone un `grep`, que casa, o un `grep` con `pattern_invalid`
+- **WHEN** con `/workspace send off` el modelo propone un `grep` que casa, o uno que termina con `pattern_invalid`, `pattern_too_slow` o `search_failed`
 - **THEN** el proveedor no recibe ninguna vuelta más y el bucle se para con `send_not_approved`
 
 ### Requirement: Auditoría de una búsqueda sin contenido

@@ -86,6 +86,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Lo que read rechaza se salta y se cuenta
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Búsqueda en el plan y en el bucle como las lecturas
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Auditoría de una búsqueda sin contenido
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Un nombre con credencial no se compara con el patrón
 **Tests:**
 - `tests/unit/test_redaction.py::test_each_format_is_masked`
 - `tests/security/test_audit_findings.py::test_a_gitlab_token_of_every_current_shape_is_masked`
@@ -125,6 +126,11 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_search.py::test_a_file_with_a_credential_is_skipped_and_counted`
 - `tests/unit/test_workspace_search_shell.py::test_with_send_off_nothing_of_a_search_leaves`
 - `tests/unit/test_workspace_search_shell.py::test_nothing_of_a_search_is_stored`
+- `tests/unit/test_workspace_search_shell.py::test_with_send_off_nothing_of_a_failed_search_leaves`
+- `tests/security/test_workspace_search_confinement.py::test_a_credential_file_name_cannot_be_guessed_with_glob`
+- `tests/security/test_workspace_search_confinement.py::test_a_credential_name_cannot_be_guessed_with_grep_s_glob`
+- `tests/unit/test_workspace_search.py::test_a_credential_in_the_start_path_is_shown_redacted`
+- `tests/unit/test_workspace_search.py::test_the_matcher_sees_no_variable_of_the_harness`
 **Control negativo:** La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. El envío sin paso de consentimiento (decisión del dueño del 2026-11-28, B2-12) cambia los tests de esta fila sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3f.5 (envío apagado que no retiene, ficheros prohibidos legibles, credencial sin comprobar). La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.2 y 8.3 (archivado); `mcp-gateway` 1.3 y 6.4; `architecture-skills-llm` 4.2; `copilot-web-provider` 6.1; `hardening` 5.1, 5.2 y 5.3 (cada test nuevo visto fallar sobre el código sin corregir); mutación SEC-01 de la tabla.
 **Windows:** la redacción es código puro, el mismo en las dos plataformas; los tests sin marca `edge` de esta fila pasaron en la ejecución de `57c413d` (ver arriba), salvo los que comprueban `0600`/`0700`, que se omiten donde no hay bits de permiso POSIX: en Windows el harness no fija ni comprueba ACL. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`.
 **Límites:** **no cubre lo que escribe la persona:** el texto de `ask` llega al proveedor tal cual y, con el Mock, se guarda en `messages` (`history` y `ask` lo muestran ya redactado). Solo se reconocen formatos conocidos; una contraseña en prosa, una cadena de conexión que no es una URL (`Server=…;Password=…`) o un token de formato desconocido pasan tal cual (la de una URL, el `usuario:contraseña` de `esquema://…@host`, se tapa desde la revisión de `workspace-tools` sobre `d0a65d8`) (lo dice el requisito «Límite declarado»); un token de GitLab de más de 300 caracteres de cuerpo tampoco se reconoce. En el log de stderr MCP se quitan las secuencias de escape antes de redactar, pero no otros caracteres invisibles: un carácter de formato metido dentro de una credencial la deja en claro allí (en el vault y en la terminal se quitan antes). Lo que no cubre la redacción del stderr lo enumera `SECURITY.md`. Ningún test comprueba la rotación a `.1`. SQLite no está cifrado y, con el Mock, guarda prompts y respuestas (sintéticos por definición).
@@ -231,6 +237,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Rutas acotadas en un plan
 - `openspec/changes/workspace-tools/specs/workspace-files/spec.md` · Carpeta suspendida si cambia
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Mismo confinamiento que las lecturas
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Cada carpeta se lista solo si es la que se comprobó
 **Tests:**
 - `tests/security/test_vault_confinement.py::test_symlink_to_outside_file_ignored`
 - `tests/security/test_vault_confinement.py::test_symlinked_directory_to_outside_ignored`
@@ -265,6 +272,9 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/security/test_workspace_search_confinement.py::test_a_path_is_refused_with_read_s_own_code`
 - `tests/security/test_workspace_search_confinement.py::test_a_replaced_folder_is_refused`
 - `tests/unit/test_workspace_search.py::test_glob_never_lists_a_denied_name`
+- `tests/security/test_workspace_search_confinement.py::test_a_folder_swapped_for_a_link_after_its_check_is_not_listed`
+- `tests/security/test_workspace_search_confinement.py::test_a_folder_replaced_by_another_after_its_check_is_not_listed`
+- `tests/security/test_workspace_search_confinement.py::test_a_credential_folder_name_cannot_be_guessed_and_is_not_walked`
 **Control negativo:** La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. La carpeta de trabajo (`feature/workspace-tools`, tramo B1) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 2.12; `project-memory` 8.5, 8.16 y 8.18 (archivado); `skill-engine` 2.2; mutación SEC-04 de la tabla.
 **Windows:** las formas de ruta de Windows (`C:\`, `\\servidor`, nombres reservados) se prueban en macOS con `PureWindowsPath`. Todo lo que crea un enlace simbólico se omite donde la cuenta no puede crearlos (Windows sin modo desarrollador): **el rechazo de enlaces está probado solo en macOS**. El resto de los tests de esta fila pasaron en la ejecución de `57c413d`. Los tests de la carpeta de trabajo (`feature/workspace-tools`, 2026-11-27) son posteriores: NOT RUN en Windows. Las uniones y los nombres cortos 8.3 se prueban simulados en macOS (`Path.is_junction` y una búsqueda que nunca se hace).
 **Límites:** el código rechaza las uniones de directorio (`is_junction`), pero ningún test crea una. Entre la comprobación de `Decisiones/` y la escritura del temporal, quien pueda escribir en el vault puede cambiar la carpeta por un enlace: el harness lo detecta después de publicar y retira la nota, pero el temporal existió un momento fuera (límite 2 de «Skills de arquitectura» en el README).
@@ -573,6 +583,7 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `openspec/changes/code-mode/specs/code-mode/spec.md` · Topes de lo que se envía
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Topes y orden determinista
 - `openspec/changes/workspace-search/specs/workspace-search/spec.md` · Un patrón lento no bloquea la sesión
+- `openspec/changes/workspace-search/specs/workspace-search/spec.md` · El buscador no sobrevive al harness
 **Tests:**
 - `tests/unit/test_skill_limits.py::test_response_too_large`
 - `tests/unit/test_skill_limits.py::test_run_time_limit`
@@ -614,8 +625,15 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_search.py::test_catastrophic_backtracking_is_cut_and_its_process_is_gone`
 - `tests/unit/test_workspace_search.py::test_a_slow_pattern_without_groups_is_cut_too`
 - `tests/unit/test_workspace_search.py::test_the_session_keeps_answering_while_a_pattern_is_slow`
+- `tests/unit/test_workspace_search.py::test_the_walk_enters_thirty_two_nested_folders`
+- `tests/unit/test_workspace_search.py::test_a_slow_pattern_is_cut_at_what_is_left_of_the_call`
+- `tests/unit/test_workspace_search.py::test_a_matcher_left_searching_ends_itself`
+- `tests/unit/test_workspace_search.py::test_a_matcher_out_of_processor_time_ends_itself`
+- `tests/unit/test_workspace_search.py::test_an_idle_matcher_ends_itself_after_its_idle_time`
+- `tests/unit/test_workspace_search.py::test_leaving_kills_a_matcher_still_searching`
+- `tests/unit/test_workspace_search.py::test_a_harness_that_exits_mid_search_leaves_no_matcher_behind`
 **Control negativo:** La búsqueda en la carpeta de trabajo (`workspace-search`, tramo B5) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-search/tasks.md` 5.1. La carpeta de trabajo en la conversación (tramo B2) añade sus requisitos y tests sin cambiar el estado; su control negativo es la tabla de mutaciones de `openspec/changes/workspace-tools/tasks.md` 3.10. `skill-engine` 2.5 y 6.1; `mcp-gateway` 3.3 y 3.6; `copilot-web-provider` 4.4 (sin el límite de lectura, su test falla); `hardening` 5.5 y 5.7; mutaciones SEC-15 de la tabla. Code mode, tramo 2: `code-mode` 4.6 (primer fallo, plazo total e interrupción).
-**Windows:** los tests de plazos usan márgenes de tiempo: en la ejecución de `57c413d`, `tests/integration/test_mcp_cli.py::test_a_tool_that_never_ends` venció una vez con la máquina cargada y pasó 5 de 5 solo; el resto de los tests sin marca `edge` de esta fila pasaron. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba).
+**Windows:** los tests de plazos usan márgenes de tiempo: en la ejecución de `57c413d`, `tests/integration/test_mcp_cli.py::test_a_tool_that_never_ends` venció una vez con la máquina cargada y pasó 5 de 5 solo; el resto de los tests sin marca `edge` de esta fila pasaron. Los tests de `tests/browser/` (marca `edge`) usan Edge contra el chat sintético local y se omiten donde Edge no se puede lanzar; en Windows se ejecutaron por primera vez sobre `a9c51fe` y pasaron, salvo un caso de `response-mode` que no es de esta fila (ver arriba). Los tests de `tests/security/test_audit_findings.py` pasaron en la ejecución de `a9c51fe`. Los tests de `code-mode` 4.x pasaron en la ejecución de `a9c51fe`, salvo un test de plazo del plan (ver arriba). De `workspace-search` (revisión de #55), en Windows se omiten el del tope de procesador (no hay `resource`) y el del harness que sale en mitad de una búsqueda (no hay una sonda de vida inofensiva para un proceso ajeno); sus otros tests de esta fila están NOT RUN en Windows.
 **Límites:** SQLite crece sin retención ni purga, y no hay rotación de logs salvo la de una generación (`.1`) de los logs de stderr MCP, que ningún test comprueba (aplazado, proyecto educativo). Con el Mock, la respuesta de `ask` no tiene tope propio (la del Mock es sintética); con Copilot, se leen como mucho 200 000 caracteres, comprobado en la página y otra vez en Python. `memory maintain --dry-run` compara como mucho 100 000 pares de nombres por pasada y avisa al pararse; la búsqueda de encabezados de un paso `validate` sigue siendo cuadrática en el peor caso (deuda conocida 13).
 
 ## SEC-16 · Escritura en la carpeta de trabajo

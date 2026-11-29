@@ -202,6 +202,8 @@ Dos lecturas más, solo en la conversación (no hay orden de la CLI), por regla 
 Lo que no hacen:
 - no siguen enlaces ni uniones, no entran en `.git`, `.ssh`, … y no listan ni abren `.env`, `*.pem`, …: los cuentan, por su código, en la primera línea (`skipped: 2 link, 1 denied_component, …`);
 - `grep` salta, sin citarlo, cada fichero que `read` rechazaría (`credential_in_file`, `binary`, `too_large`, `hard_link`, …) y también lo cuenta;
+- un fichero o carpeta cuyo **nombre** lleva una credencial de forma conocida se salta antes de compararlo con el patrón (`credential_in_name`), y una carpeta que cambió entre su comprobación y su listado, con `changed`;
+- bajan hasta 32 carpetas anidadas bajo el inicio; la 33.ª se cuenta como `too_deep`;
 - no interpretan `.gitignore`: en una carpeta con `node_modules` o `.venv`, busca en una subcarpeta con `path`.
 
 Topes: 5 000 entradas recorridas, 200 ficheros de `glob`, 2 000 ficheros y 8 MiB leídos por `grep`, 100 coincidencias, líneas cortadas a 300 caracteres, 16 KiB de salida y 5 s. Al llegar a uno, la respuesta lo dice al final: `[truncated: N more not shown; …]` o `[stopped: …; there may be more; …]`.
@@ -249,6 +251,6 @@ Qué hay que mirar allí:
 
 - (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
 - (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
-- (B5) `uv run pytest tests/unit/test_workspace_search.py tests/security/test_workspace_search_confinement.py tests/unit/test_workspace_search_shell.py -rs` y `uv run python scripts/demo_workspace_search.py`: que el proceso que busca arranca desde el entorno de `uv` y que `(a+)+$` lo deja muerto (`pattern_too_slow`) en menos de 3 s.
+- (B5) `uv run pytest tests/unit/test_workspace_search.py tests/security/test_workspace_search_confinement.py tests/unit/test_workspace_search_shell.py -rs` y `uv run python scripts/demo_workspace_search.py`: que el proceso que busca arranca desde el entorno de `uv` con solo `SYSTEMROOT`, que `(a+)+$` lo deja muerto (`pattern_too_slow`) en menos de 3 s, que el temporizador de `faulthandler` lo cierra solo (`test_a_matcher_left_searching_ends_itself`) y que el listado sin descriptor ve una carpeta cambiada (`test_a_folder_replaced_by_another_after_its_check_is_not_listed[identity-after]`). Con `-rs` se ven los dos que se omiten allí: el tope de procesador y el harness que sale en mitad de una búsqueda.
 
 Los tests de enlaces simbólicos se omiten si la cuenta no puede crearlos.
