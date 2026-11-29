@@ -38,28 +38,28 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 
 ### D1 · Una lista de palabras, sin shell
 
-- **Qué:** la orden es `argv`: la primera palabra es el programa, las demás llegan tal cual. Un `argv` vacío, de más de 64 palabras, con una palabra de más de 1024 caracteres o de más de 8 KiB en total, o con un carácter de control o NUL, se rechaza. Una palabra que es **entera** un operador de shell (`|`, `||`, `&`, `&&`, `;`, `>`, `>>`, `<`, `2>&1`, `` ` ``…) se rechaza con `shell_syntax`; dentro de una palabra (`a;b`, `$HOME`, `*.py`) es texto literal. El proceso se arranca en un único sitio, `run._execute`, con `command=<ruta absoluta>` y `args=list(argv[1:])`.
+- **Qué:** la orden es `argv`: la primera palabra es el programa, las demás llegan tal cual. Un `argv` vacío, de más de 64 palabras, con una palabra de más de 1024 caracteres o de más de 8 KiB en total, o con un carácter de control o NUL, se rechaza. Una palabra que es **entera** un operador de shell (`|`, `||`, `&`, `&&`, `;`, `>`, `>>`, `<`, `2>&1`, `` ` ``…) se rechaza con `shell_syntax`, salvo el `;` que cierra una acción `-exec`/`-execdir`/`-ok`/`-okdir` de `find` (un `;` por acción: es una palabra que lee `find`, no hay shell que la lea; revisión de #63, hallazgo 9). Dentro de una palabra (`a;b`, `$HOME`, `*.py`) es texto literal. Un espacio que no es U+0020 (categoría Zs, y el blanco braille U+2800) se rechaza: parecería separar dos palabras (hallazgo 7). El proceso se arranca en un único sitio, `run._execute`, con `command=<ruta absoluta>` y `args=list(argv[1:])`.
 - **Por qué:** sin shell no hay expansión, tuberías ni encadenado: lo que la caja muestra es exactamente lo que recibe `execve`/`CreateProcess`. Rechazar el operador suelto evita que la persona crea que `| tee` hace algo.
 - **Alternativas rechazadas:** `shell=True` o `sh -c "<texto>"` (la caja no puede mostrar lo que el shell hará: variables, globbing, alias); un parser de shell propio (otra superficie que auditar); aceptar el operador como palabra literal sin avisar (la persona cree que encadena).
 - **Impacto:** spec «Una lista de palabras sin shell»; `tests/security/test_workspace_run_structure.py` fija el único sitio y la lista; mutante M2 y M3.
 
 ### D2 · El programa se busca en el PATH del arranque, solo en entradas absolutas
 
-- **Qué:** la conversación guarda su entorno al empezar. Un nombre sin separador se busca con `shutil.which` sobre ese PATH reducido a entradas absolutas (`pinned_path`); una ruta (`./tool`, `bin/x`) se resuelve contra la carpeta de la orden. La caja muestra la ruta absoluta encontrada (`found`) y, si es un enlace, el nombre del fichero real. La identidad del fichero (`dev`, `ino`, tamaño, `mtime_ns`) entra en el hash y se comprueba otra vez justo antes de arrancar (`executable_changed`). Se arranca la ruta `found`, no el nombre.
+- **Qué (revisada tras la revisión de #63, hallazgos 2 y 5):** la conversación guarda su entorno al empezar. Un nombre sin separador se busca **a mano** (`run.find_on_path`) en las entradas absolutas de ese PATH, en orden, con las extensiones del `PATHEXT` de ese mismo entorno (separadas por `;`; sin `PATHEXT`, solo el nombre; un nombre que ya lleva una de ellas se busca tal cual). Un acierto es un fichero regular con permiso de ejecución cuya carpeta es una de esas entradas. Nunca la carpeta actual ni el entorno vivo. Antes se usaba `shutil.which`, que en Windows prueba primero la carpeta actual aunque se le pase `path=` (salvo `NoDefaultCurrentDirectoryInExePath`) y lee el `PATHEXT` vivo: un `python.exe` de un repo clonado habría ganado y la caja habría dicho «found on the PATH of the start». Una ruta (`./tool`, `bin/x`) se resuelve contra la carpeta de la orden. Las filas de la caja muestran la ruta absoluta encontrada (`found`) y el fichero real. La identidad del fichero (`dev`, `ino`, tamaño, `mtime_ns`, `ctime_ns`) entra en el hash y se comprueba otra vez justo antes de arrancar (`executable_changed`); en POSIX el `ctime` cambia con cualquier escritura o `utime`, así que reescribir el programa en el sitio con su tamaño y su `mtime` se ve. **En Windows** `st_ctime` es la hora de creación: esa reescritura solo se ve si cambia el tamaño (deuda 20). Se arranca la ruta `found`, no el nombre.
 - **Por qué:** una entrada relativa o vacía del PATH (`.`) haría que un `python` de la carpeta, escrito por el modelo, ganase al del sistema. Fijar el PATH al arranque impide que algo cambie la búsqueda durante la sesión.
 - **Alternativas rechazadas:** buscar en el PATH vivo (cambia entre la caja y el arranque); exigir siempre ruta absoluta (incómodo y no más seguro: la persona copiaría lo que viera); arrancar por nombre (el sistema volvería a buscar).
-- **Impacto:** spec «El programa se resuelve en el PATH del arranque»; mutantes M8 y M13. **Windows:** `shutil.which` busca también en la carpeta actual y usa `PATHEXT` (deuda 20).
+- **Impacto:** spec «El programa se resuelve en el PATH del arranque»; mutantes M8, M13, M17, M18 y M20. **Windows:** la búsqueda con `PATHEXT` está simulada en macOS (`tests/unit/test_workspace_run_review.py`), no ejecutada allí.
 
-### D3 · Shells, elevación y escapes rechazados por nombre
+### D3 · Shells y elevación rechazados por nombre, como comodidad
 
-- **Qué:** se rechazan con `program_refused`, por el nombre encontrado y por el del fichero real, sin mayúsculas y sin `.exe`: `sh bash zsh dash ksh mksh fish csh tcsh ash busybox cmd powershell pwsh wsl osascript`, `sudo doas su pkexec runas`, `env setsid nohup disown daemonize start-stop-daemon`, y cualquier `.bat`/`.cmd`.
-- **Por qué:** un shell como programa reabre todo lo que D1 cierra (`bash -c "..."`); la elevación pediría contraseña con stdin cerrado o correría como root; `setsid`/`nohup` sacan el proceso del grupo y burlan D7. Windows ejecuta los `.bat`/`.cmd` a través de `cmd.exe` aunque no haya shell.
+- **Qué (revisada tras la revisión de #63, hallazgo 9):** se rechazan con `program_refused`, por el nombre encontrado y por el del fichero real, sin mayúsculas y sin `.exe`, solo los nombres con un motivo claro: los shells `sh bash zsh dash ksh fish csh tcsh cmd powershell pwsh` (su argumento vuelve a ser una cadena de shell, lo que D1 descarta), las elevaciones `sudo doas su runas` (piden contraseña con stdin cerrado o corren con otra cuenta), y cualquier `.bat`/`.cmd` (Windows los ejecuta con `cmd.exe`). La lista anterior (`env`, `setsid`, `nohup`, `busybox`, `wsl`, `osascript`…) se quitó: era incoherente (`nice`, `xargs`, `script`, `perl -e`, `cscript`, `mshta`, `forfiles` pasaban) y aparentaba un control. La caja dice «the refused names (shells, sudo) are a convenience, not a control».
+- **Por qué:** un shell como programa reabre todo lo que D1 cierra (`bash -c "..."`); la elevación pediría contraseña con stdin cerrado o correría con otra cuenta. `env`, `setsid` o `nohup` no se rechazan: un programa cualquiera sale del grupo igual, y rechazarlos aparentaba un control.
 - **Alternativas rechazadas:** lista de programas permitidos (no hay una que sirva a pytest, npm, make, cargo, go…); no rechazar nada (la caja sería la única barrera contra `bash -c`).
-- **Impacto:** es un **badén**, no una frontera: `python -c "import os; os.system(...)"` o un script de la carpeta pueden lanzar un shell igualmente. La deuda 20 lo dice. Mutante M4.
+- **Impacto:** spec «Shells y elevación rechazados por nombre». Es una **comodidad**, no un control: `python -c "import os; os.system(...)"` o un script de la carpeta pueden lanzar un shell igualmente. La deuda 20 lo dice. Mutante M4.
 
 ### D4 · Un programa de la carpeta se permite, con una línea de aviso
 
-- **Qué:** si el programa es un fichero dentro de la carpeta de trabajo, la caja añade `inside: the program is a file of this work folder (<ruta>)`; si además el harness lo escribió en esta sesión (fila aplicada de `workspace_writes` de un plan de la sesión), añade `the harness wrote it in this session (its own box showed it)`. Si una palabra nombra una ruta fuera de la carpeta (absoluta o con `..`), la caja añade `paths: words N, M name paths outside the work folder`.
+- **Qué:** si el programa es un fichero dentro de la carpeta de trabajo, la caja añade `inside: the program is a file of this work folder (<ruta>)`; si además el harness lo escribió en esta sesión (fila aplicada de `workspace_writes` de un plan de la sesión), añade `the harness wrote it in this session (its own box showed it)`. Si una palabra nombra una ruta fuera de la carpeta (absoluta, de la carpeta personal o con `..`, también tras un `=` o un `@` inicial: `x=/etc`, `@/etc/passwd`), la caja añade `paths: words N, M name paths outside the work folder (best-effort)`: es un aviso aproximado (hallazgo 10). Si una palabra nombra un fichero existente de la carpeta (`t.py`), la caja añade `files: word N names a file of the folder, read when the command runs: its content is not part of this approval` (hallazgo 6): la aprobación liga el programa, no lo que lee.
 - **Por qué:** rechazar `./run_tests.sh` no protege nada: `python run_tests.py` hace lo mismo con un programa del sistema. Lo honesto es decirlo en la caja.
 - **Alternativas rechazadas:** rechazar los programas de la carpeta (falsa seguridad; rompe `./gradlew`, `node_modules/.bin/...`); no decir nada.
 - **Impacto:** spec «Una caja por ejecución ligada a lo mostrado»; `written_here` en `workspace_runs`.
@@ -79,46 +79,48 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 - **Alternativas rechazadas:** copiar todo menos una lista negra (siempre falta un nombre); configurar la lista por la persona en este corte (otra superficie; queda para el siguiente).
 - **Impacto:** spec «Entorno por lista blanca»; mutante M7.
 
-### D7 · Plazo, fin del árbol, stdin cerrado, una a la vez
+### D7 · Plazo, fin del grupo de procesos, stdin cerrado, una a la vez
 
-- **Qué:** plazo por defecto 120 s, máximo 600 s (`--timeout`), comprobado cada 20 ms junto con el código de salida y la señal de parada. Al vencer, con Ctrl+C y **también tras una salida limpia** se llama a `_end_tree` (en un `finally` protegido): lo que el programa dejó en su grupo se termina. stdin se cierra al arrancar. Tras la salida se espera como mucho 1 s a que se vacíen los flujos. Un cerrojo del módulo (`one_at_a_time`) deja una sola orden a la vez en el proceso: otra se rechaza con `workspace_busy`, igual que `/run` durante un plan.
+- **Qué:** plazo por defecto 120 s, máximo 600 s (`--timeout`), comprobado cada 20 ms junto con el código de salida y la señal de parada. Al vencer, con Ctrl+C y **también tras una salida limpia** se llama a `_end_tree` (en un `finally` protegido): lo que el programa dejó en su grupo se termina. Un programa que salió del grupo (`setsid`, una doble bifurcación, un demonio) no se sigue: la línea del resultado dice «its process group was ended; a program that left the group is not tracked» y la de límites de la caja lo mismo, en lugar de «its process tree was ended» (revisión de #63, hallazgo 4). stdin se cierra al arrancar. Tras la salida se espera como mucho 1 s a que se vacíen los flujos. Un cerrojo del módulo (`one_at_a_time`) deja una sola orden a la vez en el proceso: otra se rechaza con `workspace_busy`, igual que `/run` durante un plan.
 - **Por qué:** un `pytest -n` o un servidor de prueba dejan hijos; sin terminar el grupo seguirían vivos. Una orden que lee stdin esperaría para siempre. Dos órdenes a la vez mezclarían la salida y las cajas.
 - **Medido:** ver la tabla de Context. La cota de fin del árbol es `TREE_END_BOUND_S` = 6 s (los 4 s de `_end_tree` más el vaciado y holgura).
 - **Alternativas rechazadas:** `process.kill()` solo del líder (deja los hijos: mutante M5 lo demuestra); un pty (complica Windows y abre la puerta a programas interactivos); varias a la vez (sin caso de uso en este corte).
-- **Impacto:** spec «Plazo que termina todo el árbol»; mutantes M5, M6 y M12. **POSIX:** si el propio harness muere, nadie termina el grupo (deuda 20).
+- **Impacto:** spec «Plazo que termina el grupo de procesos»; mutantes M5, M6 y M12. **POSIX:** si el propio harness muere, nadie termina el grupo (deuda 20).
 
 ### D8 · Salida acotada como texto ajeno
 
-- **Qué:** por flujo se guardan en memoria 2 KiB de cabeza y 6 KiB de cola, y se cuentan bytes y líneas. Al mostrar: se redacta el texto entero primero (una clave privada partida en líneas), se cortan las líneas parciales del borde, se muestran como mucho 120 líneas (30 de cabeza) de 400 caracteres con los invisibles como `<U+XXXX>`, y una marca `[... N bytes and M lines not shown; the first and the last lines are kept ...]`. Cabecera por flujo `stdout: N bytes, L lines` o `stdout: empty`; prefijo `| `. Con `/run` la salida se muestra en un bloque ajeno y **no se envía**; nunca se interpreta ni se guarda.
+- **Qué:** por flujo se guardan en memoria 2 KiB de cabeza y 6 KiB de cola, y se cuentan bytes y líneas. Al mostrar: se redactan la cabeza y la cola guardadas (una clave privada partida en líneas). La clave PEM es el único patrón de `redact` que cruza líneas, así que una clave cortada por el límite entre cabeza y cola se trata aparte (revisión de #63, hallazgo 3): una cola que tiene una línea END antes que ningún BEGIN se enmascara desde su principio hasta esa END, y si la cabeza deja una clave abierta, se enmascaran las líneas base64 con que empieza la cola. Antes, la cola mostraba en claro el cuerpo base64 y la línea END. Después se cortan las líneas parciales del borde, se muestran como mucho 120 líneas (30 de cabeza) de 400 caracteres con los invisibles como `<U+XXXX>`, y una marca `[... N bytes and M lines not shown; the first and the last lines are kept ...]`. Cabecera por flujo `stdout: N bytes, L lines` o `stdout: empty`; prefijo `| `. Con `/run` la salida se muestra en un bloque ajeno y **no se envía**; nunca se interpreta ni se guarda.
 - **Por qué:** el fallo de pytest suele estar al final y el comando al principio; un terminal o un proveedor con 50 MB de salida no sirven. Redactar antes de cortar evita que una clave partida pase entera.
 - **Alternativas rechazadas:** fichero temporal para stderr (otra cosa que borrar y que puede quedar con secretos); guardar la salida en SQLite (la base crecería con contenido ajeno).
-- **Impacto:** spec «Salida acotada como texto ajeno»; mutante M14.
+- **Impacto:** spec «Salida acotada como texto ajeno»; mutantes M14 y M19.
 
 ### D9 · La caja de una ejecución
 
-- **Qué:** cabecera compacta (para que el contenido quepa y «Approve» se arme en pantalla completa) y filas de contenido. Tal como se ve en la demo:
+- **Qué (revisada tras la revisión de #63, hallazgos 8, 11 y 12):** una cabecera **sin rutas ni palabras de la orden**, para que su altura no crezca con ellas, y filas de contenido, que se desplazan: la orden, el programa y la carpeta enteros, y una fila por palabra. Con una ruta larga (un `.venv` en un worktree) la cabecera de antes se partía en tantas filas que la orden se quedaba sin sitio y «Approve» no se armaba nunca. Además, en la pantalla completa la cabecera de **cualquier** caja ocupa como mucho media caja y se desplaza (`#approval-header`, `max-height: 50%`), así que una ventana estrecha tampoco deja la propuesta sin filas. Tal como se ve en la demo:
 
   ```
   Run approval requested
-    program:  <ruta absoluta> -> python3.14 (found on the PATH of the start)
-    cwd:      . in <carpeta> (keyed hash d1d1bdb68ef87807)
+    program:  python3.14, found on the PATH of the start; its full path and the folder's are the first rows below (work folder keyed hash 662e0fb811a10ded)
     env:      HOME LOGNAME PATH SHELL USER TMPDIR LANG LC_CTYPE, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1; nothing else
-    limits:   timeout 120 s, then its whole process tree is ended; stdin closed; output kept to 120 lines a stream
+    limits:   timeout 120 s, then its process group is ended (a program that leaves the group is not tracked); stdin closed; output kept to 120 lines a stream
     source:   /run, typed by you; output shown here only, sent nowhere
-    warning:  your account, NO sandbox: it can read, change and delete your files and use the network; pytest, npm test or make run this folder's code, which the model may have written: approving the command approves that code too
+    warning:  your account, NO sandbox: it can read, change and delete your files, read your credential files under HOME (~/.ssh, ~/.aws, ~/.npmrc, ~/.netrc) and use the network; pytest, npm test or make run this folder's code, which the model may have written: approving the command approves that code too; the refused names (shells, sudo) are a convenience, not a control
+    files:    word 1 names a file of the folder, read when the command runs: its content is not part of this approval
     hash:     <64 hex>
     expires:  <ISO> (UTC)
   ------------------------------------------------------------------------
   | command: python check.py
+  | program: <ruta absoluta> -> <fichero real> (found on the PATH of the start)
+  | cwd:     . in <carpeta>
   | argv[0]  python
   | argv[1]  check.py
   ------------------------------------------------------------------------
   ```
 
-  El hash (`ai-harness/workspace-run/v1`) cubre argv, programa encontrado y real, su identidad, la carpeta relativa, el entorno exacto (nombres y SHA-256 de cada valor), el plazo, los topes de salida, la sesión, el origen y el HMAC de la carpeta de trabajo; la identidad de la carpeta se comprueba otra vez antes de arrancar (D5). Pregunta de los botones: «Approve runs this one command now, exactly as shown; Reject runs nothing.» Un rechazo pide confirmación (`confirm_rejection`).
+  El hash (`ai-harness/workspace-run/v1`) cubre argv, programa encontrado y real, su identidad, la carpeta relativa, el entorno exacto (nombres y SHA-256 de cada valor), el plazo, los topes de salida, la sesión, el origen, el HMAC de la carpeta de trabajo y **un valor aleatorio de esa caja** (`run.box_nonce`, 128 bits): antes el hash era el mismo para la misma orden en la misma sesión, y un código tecleado para una caja valía para otra igual posterior (hallazgo 8). La identidad de la carpeta se comprueba otra vez antes de arrancar (D5). Pregunta de los botones: «Approve runs this one command now, exactly as shown; Reject runs nothing.» Un rechazo pide confirmación (`confirm_rejection`).
 - **Por qué:** la persona aprueba lo que va a pasar, no una descripción. Una fila por palabra hace visible un espacio o un invisible dentro de una palabra.
 - **Alternativas rechazadas:** mostrar solo la línea (`a b` y `"a b"` se verían igual); los valores del entorno (filtraría secretos en pantalla).
-- **Impacto:** spec «Una caja por ejecución ligada a lo mostrado»; mutante M1.
+- **Impacto:** spec «Una caja por ejecución ligada a lo mostrado» y «La caja dice lo que la orden puede hacer»; mutantes M1 y M21; el cambio de `#approval-header` afecta a todas las cajas (`tests/unit/test_shell_tui_buttons.py::test_a_window_too_small_for_the_proposal_says_so` pasa de 80x24 a 80x14). **Pendiente:** PR #62 reordena la caja (fichero y qué primero, contenido exacto, luego detalles); al mergear `develop` tras #62 la caja de ejecución se alinea con ese orden y con los estilos de `/output`.
 
 ### D10 · Sin «permitir siempre» en este corte
 
@@ -157,44 +159,68 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 ## Decisiones del dueño tomadas por defecto (revisables)
 
 1. Solo argv; operadores de shell sueltos rechazados; palabras literales.
-2. PATH del arranque, solo entradas absolutas; se muestra y arranca la ruta absoluta; identidad comprobada antes de arrancar.
-3. Shells, elevación, `env`/`setsid`/`nohup` y `.bat`/`.cmd` rechazados por nombre, como badén.
+2. PATH y `PATHEXT` del arranque, búsqueda a mano solo en entradas absolutas; se muestra y arranca la ruta absoluta; identidad (con `ctime`) comprobada antes de arrancar.
+3. Shells, elevaciones y `.bat`/`.cmd` rechazados por nombre, como comodidad declarada, no como control; el `;` de `find -exec` se acepta.
 4. Un programa de la carpeta, o escrito por el harness en la sesión, se permite con una línea de aviso, no se rechaza.
 5. Carpeta de la orden: raíz o subcarpeta confinada, nunca un enlace.
 6. Entorno: `BASE_ENV_NAMES` + locale y `TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1`; sin proxies ni tokens (un `uv`/`npm install` detrás de proxy falla).
-7. Plazo 120 s por defecto, 600 s máximo; árbol terminado al vencer, con Ctrl+C y tras salir.
+7. Plazo 120 s por defecto, 600 s máximo; grupo de procesos terminado al vencer, con Ctrl+C y tras salir; lo que sale del grupo no se sigue y se dice.
 8. Salida: 2 KiB + 6 KiB y 120 líneas (30 de cabeza) por flujo, 400 caracteres por línea, con marca.
-9. Aprobación por ejecución; sin «permitir siempre» (diseño en D10).
+9. Aprobación por ejecución, con un valor aleatorio por caja; sin «permitir siempre» (diseño en D10).
 10. `/run` muestra la salida y no la envía; el bucle la enviará según `/workspace send`.
 11. Auditoría: programa en claro si es un nombre simple; argv y carpeta con HMAC; la salida nunca.
 12. Migración 018; fila SEC-17.
 13. Una ejecución a la vez por proceso; otra se rechaza con `workspace_busy`.
 14. Arranque con la utilidad del SDK y stderr por tubería.
 15. Máximo 5 ejecuciones por bucle.
+16. La cabecera de la caja sin rutas; las rutas enteras en las filas; la cabecera de toda caja de la pantalla completa, como mucho media caja y desplazable.
+17. Avisos `files:` (palabras que nombran ficheros de la carpeta) y `paths:` (aproximado), sin rechazar nada.
 
 ## Risks / Trade-offs
 
 - [Sin sandbox: la orden aprobada hace lo que la cuenta puede] -> la caja lo dice en cada ejecución; aprobación por ejecución; sin «permitir siempre»; deuda 20.
 - [Aprobar `pytest` aprueba el código de la carpeta, que el modelo pudo escribir] -> la caja lo dice; las escrituras del modelo pasaron por su propia caja con el diff; línea `inside` si el programa es de la carpeta.
-- [Un proceso que llama a `setsid` o se demoniza sobrevive al fin del árbol] -> `setsid`/`nohup` rechazados como programa; el resto, deuda 20 (igual que la deuda 9 de MCP).
+- [Un proceso que llama a `setsid` o se demoniza sobrevive al fin del grupo] -> la línea del resultado y la caja lo dicen; deuda 20 (igual que la deuda 9 de MCP).
+- [Con `HOME`, la orden lee `~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig` y el llavero] -> la caja y `SECURITY.md` lo dicen; deuda 20.
+- [Lo que el programa lee (`t.py`) no está ligado a la aprobación] -> línea `files:` en la caja; deuda 20.
 - [Si el harness muere, el grupo POSIX queda huérfano] -> la fila queda `running` y pasa a `uncertain` al recuperar; no se repite; deuda 20. En Windows el Job Object lo termina al cerrarse el handle.
 - [Ventana entre la comprobación de identidad y el arranque (milisegundos)] -> igual que la deuda 16/18: el atacante del diseño no es un proceso concurrente con la cuenta de la persona.
 - [La red no se bloquea] -> no hay forma portable desde la biblioteca estándar; deuda 20.
 - [Funciones privadas del SDK] -> deuda 5; el test estructural y los tests de árbol fallan si cambian.
-- [`shutil.which` en Windows busca en la carpeta actual] -> NOT RUN; la caja muestra la ruta absoluta encontrada.
+- [Búsqueda del programa en Windows] -> a mano, sin carpeta actual y con el `PATHEXT` fijado; simulada en macOS, NOT RUN allí.
 
 ## Windows (NOT RUN)
 
 Mismo código, sin ramas por plataforma (`tests/unit/test_portability.py`). Sin ejecutar en Windows:
 
-- fin del árbol por Job Object al vencer el plazo, con Ctrl+C y tras una salida limpia;
+- fin del grupo por Job Object al vencer el plazo, con Ctrl+C y tras una salida limpia;
 - stderr por `PIPE` con `create_windows_process` y el camino `FallbackProcess` del SDK;
-- `shutil.which` buscando también en la carpeta actual, y la resolución con `PATHEXT`;
+- la búsqueda a mano con el `PATHEXT` fijado (simulada en macOS);
+- la identidad del programa (`st_ctime` es la creación: una reescritura en el sitio con su tamaño y su `mtime` no se ve);
 - el rechazo de `.bat`/`.cmd` y de `cmd`/`powershell` en la práctica;
 - la semántica de `os.access(X_OK)` (`not_executable`);
 - la decodificación de salida con CRLF;
 - el test de pantalla completa de `/run`;
 - los tests con enlaces simbólicos, que se omiten donde la cuenta no puede crearlos.
+
+## Revisión independiente de #63 (`496db91`)
+
+Sin camino para ejecutar sin caja ni para ejecutar otro binario que el aprobado. Lo que salió de cada hallazgo (cada test se vio fallar primero; mutantes M17–M21 de `tasks.md` 9.2):
+
+| # | Hallazgo | Quedó |
+|---|---|---|
+| 1 | migración 017 repetida con #62 y #61 | `018_workspace_runs.sql`; deuda 19 → 20 (la 19 es de `workspace-search`) |
+| 2 | `shutil.which` en Windows: carpeta actual y `PATHEXT` vivo | búsqueda a mano (D2); mutantes M17, M18 |
+| 3 | clave privada cortada entre cabeza y cola | se enmascara hasta su END o el cuerpo base64 de la cola (D8); M19 |
+| 4 | «its process tree was ended» con un demonio vivo | «its process group was ended; a program that left the group is not tracked» (D7) |
+| 5 | identidad sin `ctime` | `ctime_ns` en la identidad (D2); M20; Windows documentado |
+| 6 | los ficheros que lee el programa no se ligan | frase de `SECURITY.md` corregida y línea `files:` (D4) |
+| 7 | espacios Zs y U+2800 aceptados | rechazados (`argv_invalid_character`) y mostrados como `<U+XXXX>` (D1) |
+| 8 | hash determinista por orden y sesión | valor aleatorio por caja (D9); M21 |
+| 9 | lista de nombres incoherente | reducida a shells y elevaciones, declarada comodidad (D3); `;` de `find -exec` aceptado |
+| 10 | `x=/etc`, `@/etc/passwd` sin aviso | detectados; el aviso se declara aproximado (D4) |
+| 11 | Approve no se arma con una ruta larga | cabecera sin rutas y cabecera desplazable de media caja (D9) |
+| 12 | «sin tokens» no protege las credenciales en disco | dicho en la caja, `SECURITY.md`, el runbook y la deuda 20 |
 
 ## Migration Plan
 

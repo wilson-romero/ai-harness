@@ -90,3 +90,31 @@ Estado: **primer corte implementado** en `feature/code-run` (2026-11-29): `/run`
 
 - [x] 8.1 `uv run python scripts/demo_code_run.py` (Mock, carpeta y datos temporales, órdenes sintéticas sin red): `/run` de un check que falla (exit 1) → `/plan` edita `calc.py` tras su caja → `/run` otra vez (exit 0) → los NO (rechazo, tubería, `--cwd ..`, `/ru`, respuesta del modelo que dice `/run`, terminal no interactivo) → plazo de 2 s con un hijo que se termina → la costura del bucle con send off → la auditoría sin argumentos ni salida.
   - Estado: **PASS** en macOS arm64 (2026-11-29); la última línea es `demo: PASS`. Wilson la reproduce con el SHA del PR. Windows: **NOT RUN**.
+
+## 9. Revisión independiente de #63 (`496db91`)
+
+- [x] 9.1 Hallazgos corregidos en la rama, cada uno con su test visto fallar primero (`tests/unit/test_workspace_run_review.py`, 27 tests; tabla en design, «Revisión independiente de #63»):
+  - 1: `git merge origin/develop` (`5cd89d8`), migración 018, deuda 20;
+  - 2: `run.find_on_path` a mano sobre las entradas absolutas y el `PATHEXT` del arranque, sin `shutil.which`;
+  - 3: `_key_across_the_cut` en `_kept_lines` (forma del revisor: BEGIN + cuerpo + ~25 KB + cuerpo + END; forma realista: 1,5 KB de ruido, clave de 3,2 KB, 4 KB más);
+  - 4: «its process group was ended; a program that left the group is not tracked» en la línea del resultado, en `limits:`, `SECURITY.md` y el runbook;
+  - 5: `st_ctime_ns` en `Program.identity`, Windows documentado;
+  - 6: frase de `SECURITY.md` corregida y línea `files:`;
+  - 7: espacios Zs y U+2800 rechazados y mostrados como `<U+XXXX>`;
+  - 8: `run.box_nonce()` en el hash;
+  - 9: `REFUSED_PROGRAMS` reducido a shells y elevaciones, declarado comodidad; `;` de `find -exec` aceptado;
+  - 10: `x=/etc`, `@/etc/passwd`; el aviso se declara aproximado;
+  - 11: cabecera sin rutas, `#approval-header` con `max-height: 50%` y desplazable; `test_the_full_screen_runs_with_its_buttons` sin depender de la ruta del checkout, a 80x32 con rutas de 300 y 900 caracteres y a 80x24 (fallaba en tres de los cuatro casos sobre `5cd89d8`); `test_a_window_too_small_for_the_proposal_says_so` pasa de 80x24 a 80x14;
+  - 12: credenciales de HOME dichas en la caja, `SECURITY.md`, el runbook, la deuda 20 y SEC-17.
+  - Tests ajustados: `env`/`setsid`/`nohup` ya no se rechazan; `command_hash` con `nonce`; el test estructural admite `matcher.py` (el proceso fijo de `workspace-search`, que llegó con `develop`).
+- [x] 9.2 Mutantes nuevos, sobre `2e0a65a` con los 16 anteriores: `mutants: ALL KILLED`.
+
+  | # | Mutación | Test que falla | Resultado |
+  |---|---|---|---|
+  | M17 | búsqueda con `shutil.which` | `test_workspace_run_review.py::test_the_lookup_never_uses_shutil_which`, `test_the_frozen_pathext_finds_a_windows_program_and_the_live_one_is_ignored` | KILLED (2) |
+  | M18 | la carpeta actual antes del PATH | `test_workspace_run_review.py::test_the_lookup_never_uses_shutil_which` | KILLED |
+  | M19 | una clave cortada sin enmascarar | `test_workspace_run_review.py::test_a_key_whose_middle_is_cut_shows_no_body_line_and_no_end` y 2 más | KILLED (3) |
+  | M20 | identidad sin `ctime` | `test_workspace_run_review.py::test_a_program_rewritten_in_place_with_its_size_and_mtime_kept_does_not_run` | KILLED |
+  | M21 | el mismo valor en cada caja | `test_workspace_run_review.py::test_an_approval_code_of_one_box_never_approves_another` | KILLED |
+
+- [ ] 9.3 Tras mergear #62 en `develop`: alinear la caja de ejecución con su nuevo orden (fichero y qué primero, contenido exacto, luego detalles).

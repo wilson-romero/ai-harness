@@ -741,18 +741,18 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 
 ## SEC-17 · Ejecución de órdenes en la carpeta de trabajo
 
-**Propiedad:** el harness solo ejecuta un programa en la carpeta de trabajo cuando la persona lo pide con `/run` (o, cuando se conecte, el bucle lo propone) y aprueba en su caja las palabras exactas, el programa resuelto, la carpeta, los nombres del entorno y los límites, con el aviso de que no hay sandbox; sin shell, con el entorno por lista blanca, stdin cerrado, un plazo que termina todo su árbol, una orden a la vez y la salida acotada y redactada como texto ajeno, que `/run` no envía a nadie; ni el modelo ni una salida disparan o aprueban una ejecución, y las filas no guardan palabras, rutas ni salida.
+**Propiedad:** el harness solo ejecuta un programa en la carpeta de trabajo cuando la persona lo pide con `/run` (o, cuando se conecte, el bucle lo propone) y aprueba en su caja las palabras exactas, el programa resuelto, la carpeta, los nombres del entorno y los límites, con el aviso de que no hay sandbox; sin shell, con el entorno por lista blanca, stdin cerrado, un plazo que termina su grupo de procesos, una orden a la vez y la salida acotada y redactada como texto ajeno, que `/run` no envía a nadie; ni el modelo ni una salida disparan o aprueban una ejecución, y las filas no guardan palabras, rutas ni salida.
 **Estado:** parcial
 **Requisitos:**
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Solo la persona pide una ejecución
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Una lista de palabras sin shell
 - `openspec/changes/code-run/specs/code-execution/spec.md` · El programa se resuelve en el PATH del arranque
-- `openspec/changes/code-run/specs/code-execution/spec.md` · Shells, elevación y escapes rechazados
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Shells y elevación rechazados por nombre
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Carpeta de la orden confinada
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Entorno por lista blanca
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Una caja por ejecución ligada a lo mostrado
 - `openspec/changes/code-run/specs/code-execution/spec.md` · La caja dice lo que la orden puede hacer
-- `openspec/changes/code-run/specs/code-execution/spec.md` · Plazo que termina todo el árbol
+- `openspec/changes/code-run/specs/code-execution/spec.md` · Plazo que termina el grupo de procesos
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Salida acotada como texto ajeno
 - `openspec/changes/code-run/specs/code-execution/spec.md` · /run muestra la salida y no la envía
 - `openspec/changes/code-run/specs/code-execution/spec.md` · Auditoría de una ejecución sin contenido
@@ -801,8 +801,24 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_workspace_run_step.py::test_without_a_grant_nothing_runs_whatever_the_model_wrote`
 - `tests/unit/test_workspace_run_step.py::test_plan_mode_runs_nothing_and_shows_no_box`
 - `tests/unit/test_workspace_run_step.py::test_a_loop_runs_at_most_its_limit`
+- `tests/unit/test_workspace_run_review.py::test_the_lookup_never_uses_shutil_which`
+- `tests/unit/test_workspace_run_review.py::test_the_frozen_pathext_finds_a_windows_program_and_the_live_one_is_ignored`
+- `tests/unit/test_workspace_run_review.py::test_a_hit_is_always_in_one_of_the_frozen_entries`
+- `tests/unit/test_workspace_run_review.py::test_a_key_whose_middle_is_cut_shows_no_body_line_and_no_end`
+- `tests/unit/test_workspace_run_review.py::test_a_realistic_key_across_the_cut_shows_no_body_line`
+- `tests/unit/test_workspace_run_review.py::test_body_lines_right_after_the_cut_of_an_open_key_are_masked`
+- `tests/unit/test_workspace_run_review.py::test_the_status_line_says_the_group_was_ended_not_the_tree`
+- `tests/unit/test_workspace_run_review.py::test_a_program_rewritten_in_place_with_its_size_and_mtime_kept_does_not_run`
+- `tests/unit/test_workspace_run_review.py::test_a_space_other_than_the_ascii_one_is_refused`
+- `tests/unit/test_workspace_run_review.py::test_find_exec_terminator_is_a_word_and_a_lone_semicolon_still_is_not`
+- `tests/unit/test_workspace_run_review.py::test_the_refused_names_are_the_shells_and_the_elevations_only`
+- `tests/unit/test_workspace_run_review.py::test_an_approval_code_of_one_box_never_approves_another`
+- `tests/unit/test_workspace_run_review.py::test_a_word_that_names_a_file_of_the_folder_is_said_to_be_read_at_run_time`
+- `tests/unit/test_workspace_run_review.py::test_an_outside_path_after_an_equals_or_an_at_is_noticed`
+- `tests/unit/test_workspace_run_review.py::test_the_box_says_the_home_files_are_readable`
+- `tests/unit/test_workspace_run_review.py::test_the_header_holds_no_path_so_any_path_length_fits`
 - `tests/security/test_workspace_run_structure.py::test_the_work_folder_and_the_conversation_have_one_way_to_a_process`
 - `tests/security/test_workspace_run_structure.py::test_the_command_is_started_exactly_once_with_a_list`
-**Control negativo:** la tabla de mutaciones de `openspec/changes/code-run/tasks.md` 7.1 (16 mutaciones sobre `b06c072` y `30936f0`, todas muertas: sin aprobación, `sh -c`, operadores aceptados, shells por nombre, solo el líder, stdin abierto, todo el entorno, PATH relativo, send off, carpeta sin confinar, modo plan, dos a la vez, programa sin comprobar, redacción por líneas, límite por bucle y un segundo sitio de proceso); `tests/security/test_workspace_run_structure.py::test_the_oracle_flags_every_form`.
-**Windows:** NOT RUN (`feature/code-run`, 2026-11-29). El fin del árbol por Job Object, stderr por tubería con `create_windows_process`, `shutil.which` (que en Windows busca también en la carpeta actual y usa `PATHEXT`), el rechazo de `.bat`/`.cmd`, `os.access(X_OK)`, la salida con CRLF y la pantalla completa de `/run` no se han ejecutado allí; los tests con enlaces simbólicos se omiten donde la cuenta no puede crearlos. El código no tiene ramas por plataforma.
-**Límites:** **no hay sandbox**: la orden aprobada puede leer, cambiar y borrar ficheros, usar la red y lanzar procesos, y `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo pudo escribir. Un proceso que llama a `setsid` o se demoniza sobrevive al fin del árbol; si el harness muere, en POSIX el grupo queda huérfano (la fila pasa a `uncertain`). El rechazo de shells por nombre es un badén. No hay «permitir siempre» y el bucle aún no usa la costura (`run_step`). Deuda conocida 20.
+**Control negativo:** la tabla de mutaciones de `openspec/changes/code-run/tasks.md` 7.1 y 9.2 (21 mutaciones, todas muertas sobre `2e0a65a`: sin aprobación, `sh -c`, operadores aceptados, shells por nombre, solo el líder, stdin abierto, todo el entorno, PATH relativo, send off, carpeta sin confinar, modo plan, dos a la vez, programa sin comprobar, redacción por líneas, límite por bucle, un segundo sitio de proceso, `shutil.which`, la carpeta actual primero, una clave cortada sin enmascarar, la identidad sin `ctime` y el mismo valor en cada caja); `tests/security/test_workspace_run_structure.py::test_the_oracle_flags_every_form`.
+**Windows:** NOT RUN (`feature/code-run`, 2026-11-29). El fin del grupo por Job Object, stderr por tubería con `create_windows_process`, la búsqueda a mano con el `PATHEXT` fijado (simulada en macOS), la identidad del programa (allí `st_ctime` es la creación), el rechazo de `.bat`/`.cmd`, `os.access(X_OK)`, la salida con CRLF y la pantalla completa de `/run` no se han ejecutado allí; los tests con enlaces simbólicos se omiten donde la cuenta no puede crearlos. El código no tiene ramas por plataforma.
+**Límites:** **no hay sandbox**: la orden aprobada puede leer, cambiar y borrar ficheros, leer las credenciales de HOME (`~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig`, el llavero), usar la red y lanzar procesos, y `pytest`, `npm test` o `make` ejecutan el código de la carpeta, que el modelo pudo escribir. Solo se liga el fichero del programa: lo que lee al correr (`t.py`) no (línea `files:`). Un proceso que llama a `setsid` o se demoniza sale del grupo y sobrevive; si el harness muere, en POSIX el grupo queda huérfano (la fila pasa a `uncertain`). El rechazo de shells y elevaciones por nombre es una comodidad, no un control; el aviso `paths:` es aproximado. No hay «permitir siempre» y el bucle aún no usa la costura (`run_step`). Deuda conocida 20.

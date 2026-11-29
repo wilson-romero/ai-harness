@@ -271,12 +271,14 @@ La demo completa, con los casos negativos, es `uv run python scripts/demo_worksp
 Qué mirar:
 - la caja dice `Run approval requested`, la ruta absoluta del programa (`program:`), la carpeta (`cwd:`), los **nombres** del entorno (`env:`), los límites, `source: /run, typed by you; output shown here only, sent nowhere` y el aviso `NO sandbox`;
 - debajo, `command:` y una fila `argv[n]` por palabra: un espacio o un invisible dentro de una palabra se ve;
-- tras aprobar, `run: approved; running …` y después `ran: …: exit N in X s; its process tree was ended`, y la salida de cada flujo (`stdout: N bytes, L lines`) con el prefijo `| `;
-- con un plazo vencido, `stopped at its timeout of N s`; con Ctrl+C, `interrupted (Ctrl+C)`; en los dos casos se termina todo su árbol;
-- los rechazos sin caja: `shell_syntax`, `program_refused` (`bash`, `sudo`, `env`…), `command_not_found`, `cwd_outside` (`--cwd ..`), `no_workspace`, `workspace_busy`;
+- debajo, las primeras filas son `program:` (la ruta absoluta y el fichero real) y `cwd:` (la carpeta entera); la cabecera no lleva rutas, así que una ruta larga no la alarga;
+- si una palabra nombra un fichero de la carpeta (`t.py`), una línea `files:` avisa de que se lee al correr: su contenido no forma parte de la aprobación;
+- tras aprobar, `run: approved; running …` y después `ran: …: exit N in X s; its process group was ended; a program that left the group is not tracked`, y la salida de cada flujo (`stdout: N bytes, L lines`) con el prefijo `| `;
+- con un plazo vencido, `stopped at its timeout of N s`; con Ctrl+C, `interrupted (Ctrl+C)`; en los dos casos se termina su grupo de procesos (no lo que salió de él);
+- los rechazos sin caja: `shell_syntax` (salvo el `;` de `find -exec`), `program_refused` (`bash`, `sudo`…: una comodidad, no un control), `command_not_found`, `cwd_outside` (`--cwd ..`), `argv_invalid_character` (un espacio que no es U+0020), `no_workspace`, `workspace_busy`;
 - la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT source, state, code, program, exit_code, stop_reason FROM workspace_runs"`; ninguna columna guarda una palabra, una ruta ni la salida.
 
-Lo que necesitan las herramientas habituales con la lista blanca del entorno: `uv` y `npm` usan `HOME` y `PATH`; `pytest`, solo `PATH`. Un `.venv` activado no se hereda (`VIRTUAL_ENV` no pasa): usa `uv run pytest` o `.venv/bin/python -m pytest`. Un `uv sync` o `npm install` detrás de un proxy falla: los proxies no pasan.
+`HOME` pasa: la orden puede leer `~/.ssh`, `~/.aws`, `~/.npmrc`, `~/.netrc`, `~/.gitconfig` y el llavero de macOS. Lo que necesitan las herramientas habituales con la lista blanca del entorno: `uv` y `npm` usan `HOME` y `PATH`; `pytest`, solo `PATH`. Un `.venv` activado no se hereda (`VIRTUAL_ENV` no pasa): usa `uv run pytest` o `.venv/bin/python -m pytest`. Un `uv sync` o `npm install` detrás de un proxy falla: los proxies no pasan.
 
 La demo completa, con los casos negativos y el plazo, es `uv run python scripts/demo_code_run.py` y termina en `demo: PASS`.
 
@@ -302,7 +304,7 @@ Qué hay que mirar allí:
 - un nombre corto 8.3: `dir /x` lo muestra, y tiene que dar `not_found`;
 - una raíz de más de 240 caracteres.
 
-- (code-run) `/run --timeout 2 python tree.py` de la demo: el hijo deja de escribir `beat.txt` (Job Object); `/run cmd /c dir` y `/run x.bat` dan `program_refused`; un `python.exe` en la carpeta **no** gana al del PATH;
+- (code-run) `/run --timeout 2 python tree.py` de la demo: el hijo deja de escribir `beat.txt` (Job Object); `/run cmd /c dir` y `/run x.bat` dan `program_refused`; un `python.exe` en la carpeta **no** gana al del PATH, ni con `PATHEXT` cambiado después de arrancar; un `git` reescrito en el sitio con su tamaño y su `mtime` (allí `st_ctime` es la creación) — anotar si corre;
 - (B3) editar un fichero abierto en otro programa (el Bloc de notas): tiene que dar `target_busy` y dejarlo como estaba;
 - (B3) `workspace write` en una unidad FAT o exFAT (sin enlaces duros): tiene que dar `write_failed` sin dejar temporales.
 - (B4) `/undo` de un fichero abierto en otro programa: tiene que dar `target_busy` y dejarlo como estaba.

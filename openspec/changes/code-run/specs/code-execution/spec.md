@@ -34,7 +34,7 @@ La orden SHALL ser una lista de palabras que llegan al programa tal cual, sin sh
 
 ### Requirement: El programa se resuelve en el PATH del arranque
 
-Un nombre sin ruta SHALL buscarse en las entradas absolutas del PATH que tenía la conversación al empezar; una ruta SHALL ser relativa a la carpeta de la orden. La caja SHALL mostrar la ruta absoluta encontrada y, si es un enlace, el fichero real. Un programa no encontrado SHALL rechazarse con `command_not_found`, uno sin permiso de ejecución con `not_executable`. Si el fichero del programa cambia entre la caja y el arranque, SHALL rechazarse con `executable_changed`.
+Un nombre sin ruta SHALL buscarse en las entradas absolutas del PATH del arranque, con su `PATHEXT`, nunca en la carpeta actual. Una ruta SHALL ser relativa a la carpeta de la orden. La caja SHALL mostrar la ruta absoluta encontrada y el fichero real. Un programa no encontrado SHALL rechazarse con `command_not_found`, uno sin permiso de ejecución con `not_executable`. Si el fichero del programa cambia entre la caja y el arranque, SHALL rechazarse con `executable_changed`.
 
 #### Scenario: Un nombre se busca en el PATH fijado
 - **WHEN** el PATH de la conversación cambia después de empezar y la persona pide `/run python x.py`
@@ -42,15 +42,31 @@ Un nombre sin ruta SHALL buscarse en las entradas absolutas del PATH que tenía 
 
 #### Scenario: Un programa cambiado con la caja abierta no corre
 - **WHEN** el fichero del programa se reemplaza mientras la caja está abierta y la persona aprueba
+- **THEN** no arranca ningún proceso y queda una fila `refused` con `executable_changed` (la identidad lleva `ctime`)
+
+#### Scenario: La carpeta actual y el PATHEXT vivo no cuentan
+- **WHEN** la carpeta actual tiene un `python` y el `PATHEXT` cambia después de empezar
+- **THEN** el programa encontrado es el de una entrada del PATH del arranque, con una extensión del `PATHEXT` del arranque
+
+#### Scenario: Un programa reescrito en el sitio no corre
+- **WHEN** el fichero del programa se reescribe con la caja abierta conservando su tamaño y su `mtime`
 - **THEN** no arranca ningún proceso y queda una fila `refused` con `executable_changed`
 
-### Requirement: Shells, elevación y escapes rechazados
+### Requirement: Shells y elevación rechazados por nombre
 
-Un shell, una elevación o un programa que sale del grupo de procesos (`sh`, `bash`, `cmd`, `powershell`, `sudo`, `env`, `setsid`, `nohup`…), también tras un enlace con otro nombre, y un `.bat`/`.cmd` SHALL rechazarse con `program_refused`, sin abrir caja.
+Un shell (`sh`, `bash`, `zsh`, `cmd`, `powershell`…) o una elevación (`sudo`, `doas`, `su`, `runas`), también tras un enlace con otro nombre, y un `.bat`/`.cmd` SHALL rechazarse con `program_refused`, sin abrir caja. La lista SHALL presentarse como una comodidad, no como un control. Un espacio que no es U+0020 SHALL rechazarse con `argv_invalid_character`. El `;` que cierra una acción `-exec` de `find` SHALL aceptarse como palabra.
 
 #### Scenario: Un shell con otro nombre se rechaza
 - **WHEN** `tool` es un enlace a `/bin/sh` y se pide `/run ./tool`
 - **THEN** se rechaza con `program_refused` sin abrir caja
+
+#### Scenario: Un espacio que parece separar palabras se rechaza
+- **WHEN** una palabra lleva U+00A0 o U+2800
+- **THEN** se rechaza con `argv_invalid_character` sin abrir caja
+
+#### Scenario: find -exec con su punto y coma
+- **WHEN** la persona pide `/run find . -name x -exec echo {} ;`
+- **THEN** se abre la caja; un `;` suelto sin acción se rechaza con `shell_syntax`
 
 ### Requirement: Carpeta de la orden confinada
 
@@ -94,27 +110,35 @@ Antes de arrancar, el harness SHALL mostrar una caja con la orden exacta (una fi
 
 ### Requirement: La caja dice lo que la orden puede hacer
 
-La caja SHALL decir que la orden corre con la cuenta de la persona, SIN sandbox, que puede leer, cambiar y borrar ficheros y usar la red, y que aprobar `pytest`, `npm test` o `make` aprueba el código de la carpeta. Si el programa es un fichero de la carpeta, si el harness lo escribió en esta sesión o si una palabra nombra una ruta fuera de la carpeta, la caja SHALL añadir una línea que lo dice. Los invisibles de una palabra SHALL mostrarse como `<U+XXXX>`.
+La caja SHALL decir que la orden corre con la cuenta de la persona, SIN sandbox, que puede leer las credenciales de HOME y usar la red, y que aprobar `pytest` aprueba el código de la carpeta. Un programa de la carpeta o escrito por el harness, una ruta fuera y un fichero que se lee al correr SHALL añadir cada uno su línea. La cabecera SHALL no llevar rutas, para que Approve se arme con cualquier ruta. Los invisibles de una palabra SHALL mostrarse como `<U+XXXX>`.
 
 #### Scenario: La caja dice que no hay sandbox
 - **WHEN** la persona pide `/run python check.py`
-- **THEN** la caja contiene `NO sandbox` y `approving the command approves that code too`
+- **THEN** la caja contiene `NO sandbox`, `~/.ssh` y `approving the command approves that code too`
 
 #### Scenario: Un programa de la carpeta y una ruta fuera añaden avisos
 - **WHEN** el programa es un fichero de la carpeta y una palabra es una ruta absoluta fuera de ella
 - **THEN** la caja tiene una línea `inside:` y otra `paths:` que nombra esa palabra
 
-### Requirement: Plazo que termina todo el árbol
+#### Scenario: Un fichero leído al correr se avisa
+- **WHEN** la persona pide `/run python t.py` y `t.py` es un fichero de la carpeta
+- **THEN** la caja tiene una línea `files:` que dice que su contenido no forma parte de la aprobación
 
-Cada ejecución SHALL tener un plazo de 1 a 600 s (120 s por defecto); un plazo fuera de ese rango SHALL rechazarse con `timeout_invalid`. Al vencer el plazo, con Ctrl+C y también tras una salida limpia, el harness SHALL terminar todo el grupo de procesos de la orden (Job Object en Windows) y decir si lo consiguió. stdin SHALL estar cerrado. Solo SHALL correr una orden a la vez en el proceso; otra pedida mientras tanto SHALL rechazarse con `workspace_busy`.
+#### Scenario: Approve se arma con una ruta larga
+- **WHEN** el programa está en una carpeta de cientos de caracteres y la ventana tiene 80 columnas
+- **THEN** la pantalla completa muestra la orden y Approve se arma al llegar a su final
+
+### Requirement: Plazo que termina el grupo de procesos
+
+Cada ejecución SHALL tener un plazo de 1 a 600 s (120 s por defecto); un plazo fuera de ese rango SHALL rechazarse con `timeout_invalid`. Al vencer el plazo, con Ctrl+C y también tras una salida limpia, el harness SHALL terminar el grupo de procesos de la orden (Job Object en Windows) y decir que un programa que salió del grupo no se sigue. stdin SHALL estar cerrado. Solo SHALL correr una orden a la vez en el proceso; otra pedida mientras tanto SHALL rechazarse con `workspace_busy`.
 
 #### Scenario: El plazo termina la orden y sus hijos
 - **WHEN** una orden lanza un hijo que no termina y vence su plazo de 2 s
 - **THEN** la orden se informa `stopped at its timeout of 2 s`, el hijo deja de correr y la fila tiene `stop_reason = timeout`
 
-#### Scenario: Ctrl+C termina el árbol
+#### Scenario: Ctrl+C termina el grupo
 - **WHEN** la persona pulsa Ctrl+C mientras corre una orden con hijos
-- **THEN** se informa `interrupted (Ctrl+C)` y ningún proceso de su árbol sigue corriendo
+- **THEN** se informa `interrupted (Ctrl+C)` y ningún proceso de su grupo sigue corriendo
 
 #### Scenario: Un hijo que queda tras una salida limpia se termina
 - **WHEN** una orden sale con 0 dejando un hijo vivo en su grupo
@@ -126,7 +150,7 @@ Cada ejecución SHALL tener un plazo de 1 a 600 s (120 s por defecto); un plazo 
 
 ### Requirement: Salida acotada como texto ajeno
 
-La salida de cada flujo SHALL guardarse en memoria acotada (cabeza y cola, un máximo de líneas y de caracteres por línea) con una marca que dice cuántos bytes y líneas no se muestran. SHALL redactarse sobre el texto entero antes de cortarlo en líneas, SHALL mostrar invisibles y bidi como `<U+XXXX>` y SHALL mostrarse con un prefijo `| ` como texto ajeno. Ningún texto de la salida MUST ejecutar ni aprobar nada.
+La salida de cada flujo SHALL guardarse en memoria acotada (cabeza y cola, un máximo de líneas y de caracteres por línea) con una marca que dice cuántos bytes y líneas no se muestran. SHALL redactarse sobre la cabeza y la cola guardadas antes de cortarlas en líneas, y una clave privada cortada entre las dos SHALL enmascararse entera, SHALL mostrar invisibles y bidi como `<U+XXXX>` y SHALL mostrarse con un prefijo `| ` como texto ajeno. Ningún texto de la salida MUST ejecutar ni aprobar nada.
 
 #### Scenario: Una salida grande se corta con marca
 - **WHEN** una orden escribe 50 000 líneas
@@ -135,6 +159,10 @@ La salida de cada flujo SHALL guardarse en memoria acotada (cabeza y cola, un m�
 #### Scenario: Un token en la salida se redacta
 - **WHEN** una orden imprime un token de GitHub
 - **THEN** la salida mostrada dice `[REDACTED:github]` y no contiene el token
+
+#### Scenario: Una clave cortada entre cabeza y cola no se ve
+- **WHEN** una orden imprime una clave privada cuyo centro cae en la parte no guardada
+- **THEN** la salida mostrada no contiene ninguna línea de su cuerpo ni su línea END
 
 #### Scenario: Una salida que dice /run no ejecuta
 - **WHEN** la salida de una orden contiene `/run python x.py` y `approve`
