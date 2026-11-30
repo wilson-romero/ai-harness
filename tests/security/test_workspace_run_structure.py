@@ -66,14 +66,44 @@ ALLOWED = {
     ("matcher.py", "import subprocess"),
     ("matcher.py", "call Popen"),
 }
+# shell-tui D7 (revised 2026-11-30): the conversation's one process outside `/run` is the
+# system's clipboard tool, a fixed program of `clipboard.TOOLS` with fixed arguments and the
+# shown text on its stdin; `test_the_clipboard_runs_only_its_fixed_tools` pins it.
+SHELL_ALLOWED = {
+    ("clipboard.py", "import subprocess"),
+    ("clipboard.py", "call run"),
+}
 
 
 def test_the_work_folder_and_the_conversation_have_one_way_to_a_process():
     offenders = []
     for path in [*sorted(PACKAGE.rglob("*.py")), *sorted(SHELL.rglob("*.py"))]:
+        allowed = ALLOWED if path.parent == PACKAGE else SHELL_ALLOWED
         offenders += [f"{path.name}: {p}" for p in problems(path.read_text(encoding="utf-8"))
-                      if (path.name, p) not in ALLOWED or path.parent != PACKAGE]
+                      if (path.name, p) not in allowed]
     assert offenders == []
+
+
+def test_the_clipboard_runs_only_its_fixed_tools():
+    """One `subprocess.run`, in `run_tool`, with no shell; its program comes only from
+    `clipboard.TOOLS` (a name looked up with `which`) plus that tool's fixed arguments, and
+    the text goes on stdin, never into the words."""
+    from harness.shell import clipboard
+
+    source = (SHELL / "clipboard.py").read_text(encoding="utf-8")
+    assert problems(source).count("call run") == 1
+    [call] = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute) and node.func.attr == "run"
+              and getattr(node.func.value, "id", "") == "subprocess"]
+    keywords = {k.arg for k in call.keywords}
+    assert "shell" not in keywords and "input" in keywords
+    assert [t.name for t in clipboard.TOOLS] == ["pbcopy", "clip", "wl-copy", "xclip"]
+    seen: list[list[str]] = []
+    board = clipboard.Clipboard(which=lambda name: f"/x/{name}",
+                                run=lambda argv, data, timeout, env: seen.append(argv) or 1)
+    clipboard.to_clipboard("texto; rm -rf x", board)
+    assert seen == [["/x/pbcopy"], ["/x/clip"], ["/x/wl-copy"],
+                    ["/x/xclip", "-selection", "clipboard"]]
 
 
 def test_the_command_is_started_exactly_once_with_a_list():
