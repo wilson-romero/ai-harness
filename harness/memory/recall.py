@@ -60,6 +60,12 @@ PREFERENCES_CLOSE = "PREFERENCIAS {nonce}>>>"
 # D5: what turns 2+ and the closing turn of a loop say instead of sending the section again.
 PREFERENCES_REMINDER = ("Siguen vigentes las preferencias permanentes de la persona que "
                         "recibiste en la vuelta 1 ({count} preferencia(s)).")
+# D14: what every question says, in the same place, while `/recall prefs off` or `/recall off`
+# holds and the provider's conversation already received a section: fixed text of the harness,
+# never text of a note.
+PREFERENCES_RETRACTION = ("Ya no valen las preferencias permanentes de la persona que "
+                          "recibiste antes en esta conversación: la persona las apagó; no las "
+                          "sigas.")
 # D7, cut A: without memory.search and memory.read (cut B) only its first part.
 MEMORY_RULE = ("Memoria: antes de responder con conocimiento general, mira la memoria que va "
                "abajo.")
@@ -135,11 +141,15 @@ class Recall:
     """What a question's first turn carries of the vault besides the project block, built
     again for every question (D5): the memory line of the instructions (D7), the section of
     preferences (None: `/recall prefs off`) and the start block. The service composes, in
-    order: instructions and `rule`, preferences, start block, project block, question."""
+    order: instructions and `rule`, preferences, start block, project block, question.
+    `retraction` (D14): the fixed line that closes the instructions while the preferences are
+    off and the provider's conversation already received a section; with `/recall off` it is
+    all a question carries."""
 
     rule: str | None
     preferences: PreferenceSection | None
     start: StartBlock | None
+    retraction: str | None = None
 
     @property
     def blocks(self) -> tuple[str, ...]:

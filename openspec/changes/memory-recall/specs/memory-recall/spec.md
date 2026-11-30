@@ -130,6 +130,21 @@ Con vault configurado y la memoria encendida, las instrucciones del harness SHAL
 - **WHEN** la persona apaga la memoria, cambia de sesión y vuelve con `/resume`
 - **THEN** la memoria sigue apagada en esa sesión
 
+### Requirement: Apagar las preferencias tras enviarlas las retira
+Con las preferencias apagadas (`/recall prefs off` o `/recall off`) y una sección ya recibida por la conversación remota de la sesión, cada pregunta SHALL llevar en las instrucciones del harness una línea fija que dice que ya no valen; sin sección recibida, NO SHALL llevarla. `/recall prefs on` SHALL volver a enviar la sección entera, y el apagado SHALL decir en pantalla que el proveedor ya las recibió.
+
+#### Scenario: Apagar las preferencias tras enviarlas las retira
+- **WHEN** una pregunta lleva una preferencia, la persona escribe `/recall prefs off` y hace dos preguntas más
+- **THEN** las dos llevan la línea de retirada y ninguna lleva la sección, la línea `context:` de cada una la muestra, y tras `/recall prefs on` la pregunta siguiente lleva la sección entera y no la línea
+
+#### Scenario: Sin sección enviada no hay retirada
+- **WHEN** la persona apaga las preferencias antes de que ninguna pregunta de esa conversación las lleve, o tras `/new`
+- **THEN** el envío no contiene la línea de retirada y la pantalla no dice que el proveedor las recibió
+
+#### Scenario: Memoria apagada tras enviarla
+- **WHEN** una pregunta de `demo-alpha` lleva una preferencia y la persona escribe `/recall off` y pregunta
+- **THEN** el envío es la línea de retirada y la pregunta, sin ninguna nota, línea de memoria ni fila de procedencia
+
 ### Requirement: La persona ve qué memoria se envió
 La línea `context:` de cada pregunta, el panel y `/status` SHALL contar las preferencias enviadas y omitidas, los bytes del arranque y las notas del proyecto, y `/context` SHALL mostrar la sección de preferencias y el bloque de arranque tal como se enviarían, salvo los marcadores.
 

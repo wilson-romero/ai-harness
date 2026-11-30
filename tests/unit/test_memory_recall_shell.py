@@ -492,3 +492,124 @@ def test_the_start_block_is_cleaned_of_terminal_sequences(conn, data_dir, vault)
     start = block(provider.prompts[0], "ARRANQUE")
     assert start is not None and "\x1b" not in start and "​" not in start
     assert "color" in start
+
+
+# -- the owner's trial with tab reuse: /recall … off after a section went (follow-up) -----------
+
+
+def _retracted(prompt: str) -> bool:
+    return recall.PREFERENCES_RETRACTION in prompt
+
+
+def test_prefs_off_after_a_sent_section_retracts_them_on_every_question(conn, data_dir, vault):
+    """Scenario «Apagar las preferencias tras enviarlas las retira»: the provider's
+    conversation still holds the section, so each question while off says they no longer
+    apply; `/recall prefs on` sends the whole section again."""
+    text, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall prefs off", "segunda", "tercera",
+        "/recall prefs on", "cuarta"], [CODE])
+    first, second, third, fourth = provider.prompts
+    assert block(first, "PREFERENCIAS") is not None and not _retracted(first)
+    for prompt in (second, third):
+        assert _retracted(prompt) and "<<<PREFERENCIAS" not in prompt and STYLE not in prompt
+        # in the harness's instructions, after the memory line, before every data block
+        assert prompt.index(recall.MEMORY_RULE) < prompt.index(recall.PREFERENCES_RETRACTION)
+        assert prompt.index(recall.PREFERENCES_RETRACTION) < prompt.index("<<<ARRANQUE")
+    assert block(fourth, "PREFERENCIAS") == f"- [global] {STYLE}" and not _retracted(fourth)
+    assert ("the provider already received them in this conversation: from the next question "
+            "it is told they no longer apply; /new starts a conversation that never saw them"
+            in text)
+    assert text.count(f"context: preferences off, retracted: {recall.PREFERENCES_RETRACTION}"
+                      ) == 2
+
+
+def test_prefs_off_before_any_section_sends_no_retraction(conn, data_dir, vault):
+    """Scenario «Sin sección enviada no hay retirada»: nothing to take back."""
+    text, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "/recall prefs off", "una pregunta"], [CODE])
+    (prompt,) = provider.prompts
+    assert not _retracted(prompt)
+    assert "already received them" not in text and "retracted" not in text
+
+
+def test_new_starts_a_conversation_that_never_saw_them(conn, data_dir, vault):
+    _, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/new otra", "/recall prefs off", "segunda"],
+        [CODE])
+    assert not _retracted(provider.prompts[1])
+
+
+def test_the_retraction_follows_the_conversation_across_resume(conn, data_dir, vault):
+    """What tells it is the session's own conversation, not this run's memory."""
+    _, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/new otra", "/sessions", "/resume 2",
+        "/recall prefs off", "segunda"], [CODE])
+    assert _retracted(provider.prompts[1])
+
+
+def test_recall_off_retracts_them_and_sends_nothing_of_the_vault(conn, data_dir, vault):
+    """Scenario «Memoria apagada tras enviarla»: only the fixed line; no note, no rule."""
+    text, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/remember {STYLE}", "primera", "/recall off", "segunda"], [CODE])
+    second = provider.prompts[1]
+    assert second == f"{recall.PREFERENCES_RETRACTION}\n\nsegunda"
+    assert "the provider already received them in this conversation" in text
+    per_request = rows(conn, "SELECT count(c.request_id) FROM requests r LEFT JOIN "
+                             "request_context c USING (request_id) GROUP BY r.request_id "
+                             "ORDER BY r.started_at")
+    assert per_request[0][0] > 0 and per_request[1] == (0,)  # no note went with the second
+
+
+def test_status_and_context_show_the_retraction(conn, data_dir, vault):
+    text, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall prefs off", "/status", "/context"],
+        [CODE])
+    status, context = text.split("> /status", 1)[1].split("> /context", 1)
+    assert "preferences: off for this session, retracted on each question" in status
+    # shown inside the instructions, where it is sent: before the start block
+    assert context.index(recall.PREFERENCES_RETRACTION) < context.index("<<<ARRANQUE")
+    off, _ = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall off", "/context"], [CODE])
+    shown = off.split("> /context", 1)[1]
+    assert "before each question the harness sends:" in shown
+    assert recall.PREFERENCES_RETRACTION in shown and "<<<" not in shown
+
+
+def test_the_retraction_goes_on_the_agent_s_later_turns(conn, data_dir, vault, folder):
+    provider = Recording({turn(1): plan_reply(READ_APP), turn(2): FINAL})
+    _, provider = converse(conn, data_dir, vault, [
+        f"/workspace {folder.root}", f"/remember --global {STYLE}", "lee la app",
+        "/recall prefs off", "lee la app otra vez"], [CODE], provider=provider)
+    _, reminded, first, second = provider.prompts
+    assert recall.reminder(1) in reminded
+    for prompt in (first, second):
+        assert _retracted(prompt) and recall.reminder(1) not in prompt and STYLE not in prompt
+
+
+async def test_only_the_bound_conversation_counts(conn, make_service):
+    """A section that went before the remote conversation was bound went into another one:
+    the bound conversation never saw it, so nothing is retracted there."""
+    from harness.storage import repositories as repo
+    from tests.unit.test_provider_states import scripted
+
+    service, provider, sid = scripted(make_service)
+    session = service.require_session(sid).session_id
+
+    def sent_a_section() -> None:
+        (last,) = conn.execute("SELECT request_id FROM requests ORDER BY started_at DESC "
+                               "LIMIT 1").fetchone()
+        conn.execute("INSERT INTO request_context (request_id, part, note_path, sha256, bytes, "
+                     "truncated) VALUES (?, 'preference', 'Memoria-CC/x.md', ?, 1, 0)",
+                     (last, "0" * 64))
+
+    assert not repo.preferences_in_conversation(conn, session)  # nothing asked yet
+    await service.ask(sid, "q1")  # no identifier: the session's one conversation so far
+    sent_a_section()
+    assert repo.preferences_in_conversation(conn, session)
+    provider.bind = "conv-0005"
+    await service.ask(sid, "q2")  # binds a conversation that never saw q1's section
+    assert not repo.preferences_in_conversation(conn, session)
+    sent_a_section()
+    assert repo.preferences_in_conversation(conn, session)
+    conn.execute("UPDATE request_context SET part = 'start'")  # only a section counts
+    assert not repo.preferences_in_conversation(conn, session)

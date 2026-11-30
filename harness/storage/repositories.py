@@ -249,6 +249,26 @@ def completed_in_remote(conn: sqlite3.Connection, session_id: UUID) -> int:
     return int(row[0])
 
 
+def preferences_in_conversation(conn: sqlite3.Connection, session_id: UUID) -> bool:
+    """memory-recall D14: whether a section of the owner's preferences went with a request of
+    the session's remote conversation as the provider keeps it: from the request that bound
+    it onwards, or, with none bound yet, any request of the session (the turns the service
+    expects there are counted the same way). Read from the provenance rows (D13): no text.
+    Any state counts, an uncertain or failed request too: the section may have arrived."""
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM request_context c"
+        " JOIN requests r ON r.request_id = c.request_id"
+        " WHERE r.session_id = ? AND c.part = 'preference' AND ("
+        "  (SELECT remote_ref FROM sessions WHERE session_id = ?) IS NULL"
+        "  OR r.started_at >= ("
+        "   SELECT b.started_at FROM audit_events a JOIN requests b ON b.request_id = a.request_id"
+        "   WHERE a.session_id = ? AND a.event_type = 'session.bound' AND a.outcome = 'ok'"
+        "   ORDER BY a.created_at DESC LIMIT 1)))",
+        (str(session_id), str(session_id), str(session_id)),
+    ).fetchone()
+    return bool(row[0])
+
+
 def completed_requests(conn: sqlite3.Connection, session_id: UUID) -> int:
     row = conn.execute(
         "SELECT count(*) FROM requests WHERE session_id = ? AND status = ?",

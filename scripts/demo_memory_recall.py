@@ -1,7 +1,9 @@
 """Demo of memory-recall, cut A: a preference the owner dictates with `/remember` goes to the
 provider in its own section, framed as a standing preference to apply, after the harness's
 instructions; later turns of the agent say it still holds; a global one goes also without a
-project; and a start block carries the memory the owner's `SessionStart` loads.
+project; a start block carries the memory the owner's `SessionStart` loads; and turning the
+preferences off after a section went tells the provider's conversation they no longer apply
+(D14), while turning them on sends the whole section again.
 
 Usage: uv run python scripts/demo_memory_recall.py
 
@@ -142,6 +144,26 @@ def demo() -> list[str]:
         _, provider = converse(vault, data, [f"/remember --global {STYLE}", "/recall prefs off",
                                              "una pregunta"], [CODE], show=False)
         check("<<<PREFERENCIAS" not in provider.prompts[0], "the section went with prefs off")
+        check(recall.PREFERENCES_RETRACTION not in provider.prompts[0],
+              "a conversation that never saw the section was told to drop it")
+
+        step("(5) off after the section went -> each question retracts it; on -> whole again")
+        vault, data = fresh("retract")
+        text, provider = converse(vault, data, [
+            f"/remember --global {STYLE}", "primera", "/recall prefs off", "segunda",
+            "/recall prefs on", "tercera", "/recall off", "cuarta"], [CODE], show=False)
+        first, second, third, fourth = provider.prompts
+        print(f"--- the retraction line, as sent: {recall.PREFERENCES_RETRACTION}")
+        check(block(first, "PREFERENCIAS") is not None, "the first question had no section")
+        check(recall.PREFERENCES_RETRACTION in second and STYLE not in second,
+              "prefs off did not retract the section the conversation holds")
+        check(block(third, "PREFERENCIAS") == f"- [global] {STYLE}"
+              and recall.PREFERENCES_RETRACTION not in third,
+              "prefs on did not send the whole section again")
+        check(fourth == f"{recall.PREFERENCES_RETRACTION}\n\ncuarta",
+              "recall off sent more than the retraction and the question")
+        check("the provider already received them in this conversation" in text,
+              "the /recall line did not say the provider already has them")
 
         step("(4-NO) a hostile preference leaves the box of a write as it was")
         boxes = []

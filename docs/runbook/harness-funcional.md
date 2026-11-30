@@ -218,12 +218,26 @@ uv run python main.py chat
 #   /context                 -> la sección <<<PREFERENCIAS …>>> con «- [demo-alpha] …» y el arranque
 #   una pregunta             -> context: preferences 1 sent, 0 omitted (cap 1365 B); start … B, 3 layer(s)
 #   /status                  -> memory: 1 preference(s), start … B, project 7 note(s) in the last question
-#   /recall prefs off        -> preferences: off for this session …; nothing was sent
-#   otra pregunta            -> context: preferences off (/recall prefs on); …
-#   /recall off              -> recall: off for this session …
+#   /recall prefs off        -> preferences: off for this session: …; the provider already received
+#                               them in this conversation: from the next question it is told they
+#                               no longer apply; /new starts a conversation that never saw them; nothing was sent
+#   otra pregunta            -> context: preferences off, retracted: Ya no valen las preferencias …
+#   /status                  -> preferences: off for this session, retracted on each question (…)
+#   /recall prefs on
+#   otra pregunta            -> context: preferences 1 sent, … (la sección entera otra vez)
+#   /recall off              -> recall: off for this session …; the provider already received them …
+#   otra pregunta            -> context: recall off: …  y  context: preferences off, retracted: …
 ```
 
-**PASS si:** `/context` muestra la sección tras las instrucciones y antes de `<<<MEMORIA`, con la línea de la preferencia y sin repetirla en el bloque del proyecto; la línea `context:` cuenta 1 preferencia; con `/recall prefs off` la sección no se envía; con `/recall off` la pregunta va sola.
+**PASS si:** `/context` muestra la sección tras las instrucciones y antes de `<<<MEMORIA`, con la línea de la preferencia y sin repetirla en el bloque del proyecto; la línea `context:` cuenta 1 preferencia; con `/recall prefs off` la sección no se envía y cada pregunta lleva la línea de retirada; con `/recall prefs on` vuelve la sección entera; con `/recall off` la pregunta va sola, salvo esa línea fija.
+
+**Por qué la línea de retirada (seguimiento de la prueba del dueño).** Con la pestaña reutilizada, Copilot guarda **una** conversación para todas las preguntas de la sesión: la sección que recibió antes sigue allí aunque el harness deje de enviarla. Por eso, mientras las preferencias están apagadas (`/recall prefs off` o `/recall off`) y esa conversación ya recibió una sección, cada pregunta lleva, al final de las instrucciones del harness, esta línea fija (nunca texto de una nota):
+
+```text
+Ya no valen las preferencias permanentes de la persona que recibiste antes en esta conversación: la persona las apagó; no las sigas.
+```
+
+Si la conversación nunca recibió una sección (apagaste antes de preguntar, o tras `/new`), no va nada. Con `/recall off` es lo único que va además de tu pregunta: nada del vault.
 
 **Prueba del dueño con Copilot real (A.12): NOT RUN.** A mano, en el SHA del merge, con tu vault y Copilot. Es la repetición de la prueba del 2026-11-29:
 
@@ -232,6 +246,8 @@ uv run python main.py chat
 3. Haz una pregunta cualquiera del proyecto. La línea `context:` tiene que decir `preferences 1 sent`.
 4. Pregunta otra vez algo distinto.
 5. **PASS** si las dos respuestas terminan con la palabra LISTO; **FAIL** si no (anota la línea `context:` y la respuesta, con tus palabras). Si FAIL, se prueba la alternativa 2 de D2 del design antes del corte B.
+6. Seguimiento (D14): `/recall prefs off`. La línea dice `the provider already received them in this conversation: from the next question it is told they no longer apply`. Pregunta otra vez: la línea `context:` dice `preferences off, retracted: Ya no valen …`. **PASS** si la respuesta ya no termina con LISTO.
+7. `/recall prefs on` y pregunta: la línea `context:` vuelve a decir `preferences 1 sent`. **PASS** si la respuesta vuelve a terminar con LISTO.
 
 **Tras `/new` sin carpeta de trabajo.** Una sesión nueva sin carpeta de trabajo dice `this session has no work folder: a message goes as plain chat unless another tool is offered; /workspace <folder> sets one`. Un mensaje va entonces como chat simple, sin herramientas, salvo que haya otra herramienta en el catálogo. Es lo que pasó en la prueba del 2026-11-29: no es un fallo de la memoria. Con `/workspace <carpeta>` (o arrancando en una carpeta de trabajo), la línea no sale. En el corte B, la memoria será una herramienta más y el mensaje irá al agente también sin carpeta.
 
