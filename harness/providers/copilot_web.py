@@ -13,7 +13,12 @@ Rules this module keeps:
 - `on_sent` is called just before the key press. From then on every failure is `uncertain` and
   nothing is sent again, with one exception proved on the real page: if after a few seconds no
   user turn was added and the editor still holds exactly the prompt, the key press was lost and
-  is repeated once (the prompt cannot leave twice when it never left).
+  is repeated once (the prompt cannot leave twice when it never left). If that one is lost too,
+  the prompt is reported not sent at once, never `uncertain` after the whole deadline; an
+  editor that emptied without a question on the page is in doubt and stays `uncertain`, and
+  that doubt is reported within USER_TURN_WAIT_S (change copilot-turn-speed, D13).
+- Right before the key press the editor still holds exactly the prompt and, sending with the
+  button, the send control is shown and enabled; until then nothing is sent (D13).
 - The remote identifier is learned from the URL when the platform assigns it, reported at once
   with `events.bound`, and checked in the URL before anything is typed when reopening.
 - A response mode is set with the measured selector before anything is typed and read back
@@ -63,6 +68,7 @@ from harness.providers.base import (
     ProviderError,
     ProviderEvents,
     ProviderTimeout,
+    PromptNotSent,
     PromptTooLong,
     ProviderUncertain,
     RemoteConversationLost,
@@ -93,6 +99,12 @@ NOT_READY_READ_S = 1.0  # at most, for what the page showed when it was not read
 STATE_PERSIST_S = 3.0  # a sign-in or guest page must stay that long (redirects pass through)
 SETTLE_S = 2.0  # the page's element count unchanged that long before typing
 RESUBMIT_AFTER_S = 4.0  # nothing left the editor and no turn was added: the key press was lost
+# D13: right before the key press, how long the page may take to be ready to send (the editor
+# holding the prompt, the send control shown and enabled); and after it, how long a question
+# may take to show on the page once the editor no longer holds the prompt as typed (a slow
+# machine) before the request is reported `uncertain` instead of waiting the whole deadline.
+SEND_READY_S = 5.0
+USER_TURN_WAIT_S = 30.0
 ID_WAIT_AFTER_END_S = 10.0  # the identifier arrives about 2 s after the reply ends (D6)
 CLOSE_RESERVE_S = SHUTDOWN_S  # of the request deadline, kept for putting the browser away
 # With the browser held for a conversation a question closes nothing on its way out; the
@@ -117,6 +129,28 @@ EDITOR_LENGTH_JS = (
     "el => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value : el.textContent)"
     ".replace(/[\\u200B-\\u200D\\u2060\\uFEFF\\r\\n]/g, '').length"
 )
+# Whether an editor element holds exactly the given text, counted as EDITOR_LENGTH_JS counts
+# (`editor_text`): a no-break space is the space it was (a rich editor without `pre-wrap`
+# stores leading, trailing and repeated spaces so). Compared in the page: nothing of what it
+# holds crosses to Python (D13).
+EDITOR_HOLDS_JS = (
+    "(el, expected) => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value"
+    " : el.textContent).replace(/[\\u200B-\\u200D\\u2060\\uFEFF\\r\\n]/g, '')"
+    ".replace(/\\u00A0/g, ' ') === expected"
+)
+# Whether `typed` is still in the page and is the editor the composer locator finds first.
+SAME_EDITOR_JS = "(editors, typed) => typed.isConnected && editors[0] === typed"
+# Why the send control cannot be clicked now: 0 it can, 1 not on the page, 2 hidden, 3 disabled.
+SEND_STATE_JS = """(controls) => {
+  const c = controls[0];
+  if (!c) return 1;
+  if (c.hidden || c.getClientRects().length === 0) return 2;
+  if (c.disabled || c.closest('[aria-disabled="true"]')) return 3;
+  return 0;
+}"""
+SEND_STATES = {1: "the send control is not on the page", 2: "the send control is hidden",
+               3: "the send control is disabled"}
+EDITOR_LOST = "the editor no longer holds the prompt"
 # The reply rebuilt as Markdown from the structure of the page, capped in the page: what
 # crosses to Python is never larger than the cap. Read only; nothing is changed in the page.
 # The page renders the Markdown the model wrote (measured on the real page on 2026-11-26, by
@@ -327,6 +361,13 @@ async def read_reply(turn: Locator | ElementHandle, code_label: str) -> tuple[st
 def editor_length(text: str) -> int:
     """`EDITOR_LENGTH_JS` for a Python string."""
     return sum(1 for c in text if c not in "​‌‍⁠﻿\r\n")
+
+
+def editor_text(text: str) -> str:
+    """The text `EDITOR_HOLDS_JS` compares: the characters `editor_length` counts, with a
+    no-break space as a space."""
+    kept = "".join(c for c in text if c not in "​‌‍⁠﻿\r\n")
+    return kept.replace(" ", " ")
 
 
 def clean_reply(text: str) -> str:
@@ -718,6 +759,9 @@ class CopilotWebProvider:
         except ProviderUncertain:
             timings.outcome = "uncertain"
             raise
+        except PromptNotSent:
+            timings.outcome = "not_sent"
+            raise
         except asyncio.CancelledError:
             timings.outcome = "cancelled"
             raise
@@ -767,7 +811,7 @@ class CopilotWebProvider:
             if turn.gave_up is not None and not turn.sent:
                 cancel.__context__ = turn.gave_up
             raise
-        except ProviderUncertain:
+        except (ProviderUncertain, PromptNotSent):
             raise
         except (ProviderError, HarnessError):
             if turn.sent:
@@ -866,6 +910,11 @@ class _Turn:
         label = self.locators.code_language
         self.code_label = label.css_selector() if label is not None else None
         self.assistants_at_send = 0
+        self.users_at_send = 0
+        # D13: the editor element the prompt was typed into, taken right before the key press,
+        # and the text it must hold (as `EDITOR_HOLDS_JS` compares it).
+        self.typed_into: ElementHandle | None = None
+        self.expected_text = editor_text(request.prompt)
         self.sent = False
         self.bound = request.remote_ref is not None
         self.bound_id: str | None = None
@@ -894,6 +943,7 @@ class _Turn:
         # (review 2026-11-27, finding 5).
         self.confirmed_mode = None
         self.memory_after = None
+        self.typed_into = None
         self._clock = self._fired = None
         self.gave_up = None  # a reason from an earlier attempt never travels with this one
         timings = self.timings
@@ -920,6 +970,7 @@ class _Turn:
         # late is inserted above and moves them (review 2026-11-26, defect 2).
         last_user = await users.last.element_handle() if users_before else None
         self.assistants_at_send = await assistants.count()
+        self.users_at_send = users_before
         composer = self.locators.composer.resolve(page).first
         expected = editor_length(self.request.prompt)
         with timings.phase("type"):
@@ -1318,19 +1369,89 @@ class _Turn:
         )
 
     async def send(self, composer: Locator) -> None:
+        await self.ready_to_send(composer)
         if self.confirmed_mode is not None:
             self.on_mode(self.confirmed_mode)  # the mode this attempt confirmed (finding 5)
+        self.stage = "while sending"
         self.sent = True
         self.on_sent()  # just before the key press: a failure during it counts as sent
         await self.submit(composer)
 
-    async def submit(self, composer: Locator) -> None:
+    async def ready_to_send(self, composer: Locator) -> None:
+        """Right before the key press (D13): the editor the composer locator finds still holds
+        exactly the prompt and, sending with the button, the send control is shown and
+        enabled. A page still switching back after the last answer (a fast end returns as
+        soon as the reply is complete) may take a moment; at most SEND_READY_S. An editor
+        that lost the prompt (replaced, emptied) gets it typed once more: nothing was sent.
+        The element found ready is the one the checks after the press read."""
+        page = composer.page
+        until = min(self.deadline, time.monotonic() + SEND_READY_S)
+        refilled = False
+        while True:
+            typed = await composer.element_handle(timeout=_ms(min(SEND_READY_S,
+                                                                  self.remaining())))
+            problem = await self.send_blocker(page, composer, typed)
+            if problem is None:
+                self.typed_into = typed
+                return
+            with contextlib.suppress(PlaywrightError):
+                await typed.dispose()
+            if problem == EDITOR_LOST and not refilled:
+                refilled = True
+                await self.put_prompt(page, composer, editor_length(self.request.prompt))
+                continue
+            if time.monotonic() >= until:
+                raise ProviderError(
+                    f"the Copilot page was not ready to send within {SEND_READY_S:g} s "
+                    f"({problem}); nothing was sent. Ask again"
+                )
+            await asyncio.sleep(POLL_S)
+
+    async def send_blocker(self, page: Page, composer: Locator,
+                           typed: ElementHandle) -> str | None:
+        """Why the prompt cannot be sent now, in fixed words; None when it can."""
+        if not await typed.evaluate(EDITOR_HOLDS_JS, self.expected_text):
+            return EDITOR_LOST
+        if not await composer.is_editable(timeout=_ms(min(SEND_READY_S, self.remaining()))):
+            return "the editor is not editable"
         if self.locators.send_with == "enter":
-            await composer.press("Enter", timeout=_ms(self.remaining()))
+            return None
+        assert self.locators.send is not None  # the schema requires it
+        state = await self.locators.send.resolve(page).evaluate_all(SEND_STATE_JS)
+        return SEND_STATES.get(state, "the send control cannot be read") if state != 0 else None
+
+    async def submit(self, composer: Locator) -> None:
+        # Bounded: the page was ready a moment ago, and a press that waits longer would hold
+        # the whole deadline (D13).
+        timeout = _ms(min(SEND_READY_S, self.remaining()))
+        if self.locators.send_with == "enter":
+            await composer.press("Enter", timeout=timeout)
         else:
             assert self.locators.send is not None  # the schema requires it
             page = composer.page
-            await self.locators.send.resolve(page).first.click(timeout=_ms(self.remaining()))
+            await self.locators.send.resolve(page).first.click(timeout=timeout)
+
+    async def still_lost(self, page: Page, composer: Locator, users: Locator,
+                         last_user: ElementHandle | None, assistants: Locator) -> bool:
+        """Whether, read now and all of it, nothing shows the prompt left (D13): no question of
+        it on the page, no user or assistant turn added or removed since sending, and the
+        editor typed into still in the page, still the page's editor, still holding exactly
+        the prompt and still taking a press (editable; the send control shown and enabled).
+        Anything else, including any error of the page, is doubt: False. It is the last read
+        before the second press and before `PromptNotSent` (review of PR #69, findings 1, 2
+        and 4)."""
+        typed = self.typed_into
+        if typed is None:
+            return False
+        try:
+            return (await users.evaluate_all(NEW_USER_JS, last_user) < 0
+                    and await users.count() == self.users_at_send
+                    and await assistants.count() == self.assistants_at_send
+                    and bool(await self.locators.composer.resolve(page).evaluate_all(
+                        SAME_EDITOR_JS, typed))
+                    and await self.send_blocker(page, composer, typed) is None)
+        except PlaywrightError:
+            return False
 
     # -- after sending ----------------------------------------------------------------------
 
@@ -1363,8 +1484,10 @@ class _Turn:
         done_since: float | None = None  # the fast signal done without interruption since then
         timings = self.timings
         sent_at, first_text_at = self._clock or (time.monotonic(), None)
-        confirmed = resubmitted = False
-        expected = editor_length(self.request.prompt)
+        # Back here after an early end (`run`), the question was already found on the page.
+        confirmed, resubmitted = self._clock is not None, False
+        unchanged = True
+        pressed_at = sent_at
         digest, since = None, time.monotonic()
         new_user: ElementHandle | None = None
         turn: ElementHandle | None = None
@@ -1401,20 +1524,40 @@ class _Turn:
                     done_since = None
                 elif done is True and seen_busy and done_since is None:
                     done_since = time.monotonic()
-            if not confirmed:
-                confirmed = new_user is not None or await _editor_length(composer) == 0
-                if (
-                    not confirmed
-                    and not resubmitted
-                    and turn is None
-                    # The thread did not change at all: a page that shows an error or a usage
-                    # notice as a turn and puts the prompt back is never sent to twice.
-                    and await assistants.count() == self.assistants_at_send
-                    and time.monotonic() - sent_at >= RESUBMIT_AFTER_S
-                    and await _editor_length(composer) == expected
-                ):
+            if new_user is not None:
+                confirmed = True  # the question is on the page: it left
+            if not confirmed and turn is None:
+                # D13. `unchanged`: since the press, every read showed the prompt still lost
+                # (`still_lost`). Once anything else is seen it stays False: the state is in
+                # doubt for good, and doubt is never pressed again nor reported not sent.
+                # A page that shows an error or a usage notice as a turn and puts the prompt
+                # back is never sent to twice, nor reported not sent.
+                waited = time.monotonic() - pressed_at
+                if unchanged:
+                    # The last read before acting: nothing is read between it and the press
+                    # or the report (review of PR #69, finding 4).
+                    unchanged = await self.still_lost(page, composer, users, last_user,
+                                                      assistants)
+                if unchanged and waited >= RESUBMIT_AFTER_S:
+                    if resubmitted:
+                        raise PromptNotSent(
+                            "the page still holds the prompt and shows no question after two "
+                            "key presses"
+                        )
                     resubmitted = True  # the prompt never left: press once more, never again
+                    self.events.warn(
+                        "the key press seemed lost (no question appeared on the page and the "
+                        "editor still held the prompt); it was pressed once more"
+                    )
                     await self.submit(composer)
+                    pressed_at = time.monotonic()
+                elif not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S:
+                    raise ProviderUncertain(
+                        f"no question appeared on the page within {USER_TURN_WAIT_S:g} s of "
+                        "sending, and what the page shows does not prove the prompt stayed "
+                        "behind; it may have reached Copilot. In the Edge window, if your last "
+                        "message is not there, it did not arrive and you can repeat it"
+                    )
             if turn is not None:
                 read_at = time.monotonic()
                 text, cut = await read_reply(turn, self.code_label)

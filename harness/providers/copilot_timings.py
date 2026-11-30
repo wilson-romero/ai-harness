@@ -48,7 +48,7 @@ MAX_ATTEMPTS = 2
 MAX_EARLY = 100
 MAX_ID = 64
 MAX_LINE = 4096
-OUTCOMES = ("answered", "failed", "uncertain", "cancelled")
+OUTCOMES = ("answered", "failed", "not_sent", "uncertain", "cancelled")
 PATHS = ("reload", "reuse")
 ENDS = ("signal", "window", "none")
 # Why a held tab was not asked again without reloading (D2): fixed words only.

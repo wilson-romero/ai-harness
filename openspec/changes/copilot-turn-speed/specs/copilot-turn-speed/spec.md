@@ -263,3 +263,56 @@ El proveedor y la sonda SHALL leer la respuesta por su elemento, tomado después
 #### Scenario: Una conversación larga en una pestaña reutilizada
 - **WHEN** la página conserva solo cuatro preguntas y respuestas y quita la más antigua al terminar cada respuesta, y el coordinador hace seis preguntas en una sesión con la pestaña reutilizada encendida o apagada
 - **THEN** las seis preguntas terminan completas con su respuesta entera, ninguna `uncertain`
+
+### Requirement: Un prompt que no salió se dice en segundos
+Tras pulsar enviar, mientras el prompt no aparece en la página, ningún turno cambió y el editor en que se escribió sigue en la página como su editor, con exactamente el prompt y aceptando la pulsación, la pregunta SHALL pulsarse como mucho una vez más y, si tampoco sale, SHALL terminar en segundos como `failed` con el código `not_sent`, sin cambiar el estado de la sesión, con un mensaje que no afirma certeza: que probablemente no salió y que se mire la ventana de Edge antes de repetirlo.
+
+#### Scenario: Dos pulsaciones perdidas
+- **WHEN** con la pestaña reutilizada y el fin rápido, la página no envía nada durante 12 s tras una respuesta, con botón o con Enter
+- **THEN** se pulsa dos veces, nunca tres, la pregunta termina `failed` con `not_sent` antes de 25 s (el plazo es 40 s) sin que el servidor la reciba, la sesión sigue `active` y la tercera pregunta se responde
+
+#### Scenario: Una página que retiene sin marcar un prompt enviado
+- **WHEN** la página envía el prompt pero lo deja en el editor, editable y con el botón activo, ignora las pulsaciones y no muestra nada durante 10 s
+- **THEN** la pregunta termina `failed` con `not_sent` (el límite documentado: el servidor sí lo recibió) y el mensaje dice «probably not sent» y que se mire Edge antes de repetirlo, sin afirmar que nada llegó
+
+#### Scenario: Una pulsación perdida un momento
+- **WHEN** la página no envía nada durante 2,5 s tras una respuesta
+- **THEN** se pulsa una vez más, la pregunta se responde entera, el servidor la recibe una vez y la persona ve el aviso de que se pulsó otra vez
+
+### Requirement: Una pregunta en duda se dice sin esperar el plazo
+Tras pulsar enviar, si sin pregunta en la página el editor se vació, se sustituyó o cambió su texto, dejó de aceptar la pulsación, o un turno cambió, la pregunta SHALL quedar en duda para siempre: nunca `not_sent`, nunca pulsada otra vez ni reenviada; si la pregunta no aparece, SHALL terminar `uncertain` a los 30 s del envío, no al final del plazo.
+
+#### Scenario: El editor se vacía sin pregunta en la página
+- **WHEN** la página vacía el editor y envía el prompt, pero la pregunta no aparece en la página
+- **THEN** la pregunta queda `uncertain` con el mensaje de que no apareció ninguna pregunta, se pulsó una sola vez y no espera el plazo entero
+
+#### Scenario: El editor se sustituye con el prompt dentro
+- **WHEN** con la pestaña reutilizada y el fin rápido, la segunda pregunta se escribe justo tras la primera respuesta en un editor que la página no envía y sustituye a los 3 s por otro vacío
+- **THEN** la pregunta termina `uncertain` sin pulsarse otra vez y sin esperar el plazo entero, y el servidor no la recibe
+
+#### Scenario: La página envía y sustituye el editor
+- **WHEN** la página envía el prompt, pone un editor nuevo vacío en lugar del que lo tenía y pinta la pregunta 6 s después
+- **THEN** la pregunta se responde, con una sola pulsación, y el servidor la recibe una vez
+
+#### Scenario: La página envía y retiene el prompt
+- **WHEN** la página envía el prompt pero lo deja en el editor 6 s con el botón de enviar desactivado
+- **THEN** la pregunta se responde, con una sola pulsación, y el servidor la recibe una vez
+
+#### Scenario: La página cambia algo tras la pulsación sin enviar
+- **WHEN** tras la pulsación la página añade un turno antiguo arriba, desactiva el botón un momento o cambia el texto del editor, sin enviar nada
+- **THEN** la pregunta termina `uncertain`, nunca `not_sent`, con una sola pulsación
+
+#### Scenario: Una pregunta que aparece tarde
+- **WHEN** la pregunta aparece en la página 6 s después de salir del editor
+- **THEN** se responde con una sola pulsación
+
+### Requirement: Listo para enviar antes de pulsar
+Justo antes de pulsar, el editor SHALL tener exactamente el prompt y, al enviar con botón, el botón SHALL estar visible y activo; un editor que perdió el prompt SHALL recibirlo una vez más antes de pulsar, y una página que no está lista en 5 s SHALL terminar la pregunta sin enviar nada.
+
+#### Scenario: Código sangrado en un editor enriquecido
+- **WHEN** el prompt lleva espacios al principio, al final o una línea sangrada, y el editor enriquecido los guarda como espacios de no separación
+- **THEN** la pregunta se envía y se responde
+
+#### Scenario: El botón de enviar desactivado se espera
+- **WHEN** la página marca el botón de enviar desactivado mientras vuelve de una respuesta y entonces sustituye el editor
+- **THEN** el prompt se escribe otra vez en el editor nuevo, se pulsa una sola vez y la pregunta se responde

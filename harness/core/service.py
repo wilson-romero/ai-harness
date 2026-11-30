@@ -15,6 +15,8 @@ from uuid import UUID, uuid7
 from harness.core.answer_style import with_notice
 from harness.core.contracts import (
     HistoryEntry,
+    NOT_SENT,
+    NOT_SENT_ADVICE,
     LLMRequest,
     LLMResponse,
     RequestStatus,
@@ -39,6 +41,7 @@ from harness.providers.base import (
     AuthenticationRequired,
     LLMProvider,
     ModeUnavailable,
+    PromptNotSent,
     PromptTooLong,
     ProviderUncertain,
     RemoteConversationLost,
@@ -748,6 +751,7 @@ class SessionService:
                 detail=detail,
                 warnings=tuple(warnings),
                 truncated=bool(cut) and text is not None,
+                error_code=error_code,
             )
 
         try:
@@ -780,6 +784,15 @@ class SessionService:
             else:
                 finish(RequestStatus.FAILED, error_code="interrupted_before_send")
             raise
+        except PromptNotSent as exc:
+            # Everything the page shows says the prompt never left (copilot-turn-speed D13):
+            # failed, not uncertain, so the session stays as it was. Never a certainty on the
+            # screen (owner's decision of 2026-11-30, D13 limit 3): where to look first.
+            return finish(
+                RequestStatus.FAILED,
+                error_code=NOT_SENT,
+                detail=f"probably not sent: {exc}. {NOT_SENT_ADVICE}",
+            )
         except (ProviderUncertain, AuthenticationRequired, RemoteConversationLost) as exc:
             # After `on_sent` the prompt may have arrived: whatever the reason, it is uncertain
             # and never resent (D5). Before it, each has its own state.

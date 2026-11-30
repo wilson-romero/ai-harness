@@ -6,6 +6,7 @@ identifier in the address, and four rules the tests did not defend (M1 to M4).""
 from __future__ import annotations
 
 import sqlite3
+import time
 
 import pytest
 from playwright.async_api import Error as PlaywrightError
@@ -167,9 +168,15 @@ def test_m3_a_lost_key_press_is_repeated_only_once(cli, env, data_dir, app, monk
 
     monkeypatch.setattr(copilot_web._Turn, "submit", counting)
     session = new_session(cli, env)
-    deaf = env | {"HARNESS_COPILOT_URL": app.url("/app", deaf="1"), "HARNESS_REQUEST_TIMEOUT_S": "20"}
+    deaf = env | {"HARNESS_COPILOT_URL": app.url("/app", deaf="1"), "HARNESS_REQUEST_TIMEOUT_S": "60"}
+    started = time.monotonic()
     code, out, err = cli("ask", session, "sorda ZQX-END-1", **deaf)
-    assert request_states(data_dir, session) == ["uncertain"]
+    # copilot-turn-speed D13: both presses lost, the editor still holding the prompt and the
+    # thread unchanged prove it never left: `failed`/`not_sent` about 8 s after the first
+    # press, not `uncertain` at the deadline. Still pressed only twice.
+    assert request_states(data_dir, session) == ["failed"], err
+    assert "probably not sent" in err and "if your message is not there, repeat it" in err
+    assert time.monotonic() - started < 45
     assert len(calls) == 2 and app.prompt_count == 0
 
 
