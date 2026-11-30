@@ -32,6 +32,7 @@ from harness.core.errors import UsageError
 from harness.mcp.plan import Plan, Refusal
 from harness.mcp.plan_prompt import Catalogue, loop_reminder, loop_rules
 from harness.mcp.plan_run import PlanReport
+from harness.memory.recall import reminder
 from harness.skills.approvals import normalise_content
 from harness.text.safe_text import neutralise_delimiters, safe_foreign_text, safe_line
 
@@ -341,16 +342,26 @@ def _checked(text: str) -> str:
 # -- the turns -----------------------------------------------------------------------------------
 
 
+def _reminded(preferences: int) -> list[str]:
+    """memory-recall D5: the fixed line that says the preferences of turn 1 still hold, right
+    after the harness's notice of a later turn; nothing when turn 1 sent none."""
+    line = reminder(preferences)
+    return [] if line is None else [line]
+
+
 def results_turn(block: Block, *, turn: int, turns: int, marker: str, nonce: str,
-                 catalogue: Catalogue, anchor: int | None = None) -> str:
+                 catalogue: Catalogue, anchor: int | None = None,
+                 preferences: int = 0) -> str:
     """Turn `turn` (2 or later): the previous plan's results as data, then the grammar and
     the catalogue; or, with `anchor` (loop-prompt-economy D1: the provider's conversation
-    still holds them from that turn), only the short contract with the new nonce."""
+    still holds them from that turn), only the short contract with the new nonce.
+    `preferences`: how many preferences turn 1 sent (memory-recall D5)."""
     _check_marker(marker, block)
     if anchor is not None and not 1 <= anchor < turn:
         raise ValueError("the anchor must be an earlier turn of the loop")
     text = "\n".join([
         RESULTS_NOTICE.format(turn=turn, turns=turns, marker=marker),
+        *_reminded(preferences),
         *_framed(block, marker),
         RESULTS_NEXT.format(turn=turn, turns=turns),
         loop_rules(nonce, catalogue) if anchor is None else loop_reminder(nonce, anchor=anchor),
@@ -359,22 +370,23 @@ def results_turn(block: Block, *, turn: int, turns: int, marker: str, nonce: str
 
 
 def correction_turn(refusal: Refusal, *, turn: int, turns: int, nonce: str,
-                    catalogue: Catalogue) -> str:
+                    catalogue: Catalogue, preferences: int = 0) -> str:
     """The one correction a loop allows: the reader's reason (a word of its closed list and
     its own cleaned detail, never an argument value), then the grammar with a new nonce."""
     text = "\n".join([
         CORRECTION_NOTICE.format(turn=turn, turns=turns, **_reason(refusal)),
+        *_reminded(preferences),
         loop_rules(nonce, catalogue),
     ])
     return _checked(text)
 
 
 def closing_turn(*, turns: int, marker: str, block: Block | None = None,
-                 refusal: Refusal | None = None) -> str:
+                 refusal: Refusal | None = None, preferences: int = 0) -> str:
     """The one turn after the cap: no catalogue, no grammar, no nonce; its reply is never
     read for a plan. It carries the last plan's results, if one ran, or why it was refused."""
     _check_marker(marker, block)
-    parts = [CLOSING_NOTICE.format(turns=turns)]
+    parts = [CLOSING_NOTICE.format(turns=turns), *_reminded(preferences)]
     if block is not None:
         parts += [CLOSING_RESULTS.format(marker=marker), *_framed(block, marker)]
     if refusal is not None:

@@ -214,6 +214,18 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado en el primer corte (decisiones por defecto del dueño, `openspec/changes/code-run/design.md`, revisables): la puerta es la caja por ejecución, que dice todo lo anterior.
 - **Dueño:** Wilson.
 
+## 21. Preferencias y arranque: lo que viaja en cada pregunta y una procedencia ligada a la clave local (rama `feature/memory-recall-a`)
+
+- **Qué:**
+  - **Se envía en cada pregunta.** La sección de preferencias (hasta 1500 bytes de líneas) y el arranque (hasta 4500 bytes) van en cada pregunta de la conversación y en la vuelta 1 de cada `/agent`, no una vez por sesión. Con Copilot, el texto se repite mientras la conversación del proveedor ya lo tiene, hasta que `prompt-economy` D4 sepa que la conversación sigue siendo la misma. `/recall off` lo quita todo.
+  - **La procedencia es de este equipo.** Una nota es preferencia solo si sus bytes casan con una fila `applied` de `memory_notes` firmada con `keys/mcp-args.key`. Sin la clave, con otra base de datos o desde otro equipo que sincroniza el vault, la nota vale como dato, sin aviso de cambio.
+  - **El nombre de la nota en la procedencia.** `request_context` guarda la ruta de la preferencia, cuyo nombre sale de la primera línea dictada (`feedback_<slug>-<id8>.md`); igual que hoy con el bloque del proyecto, no con HMAC.
+  - **El modelo.** Que Copilot real aplique la preferencia está sin medir (runbook, «Preferencias y arranque», NOT RUN). Un texto del arranque puede seguir convenciendo al modelo, como cualquier nota del bloque del proyecto (SEC-03).
+  - **Windows.** NOT RUN: HMAC sobre bytes con CRLF, rutas con `\` y nombres con acentos.
+- **Riesgo:** bajo: el texto es tuyo o de tu vault y ya viajaba como dato del proyecto; ahora viaja también sin proyecto.
+- **Decisión:** aceptado en el corte A (decisiones del dueño del 2026-11-29, `openspec/changes/memory-recall/design.md`).
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:

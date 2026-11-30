@@ -85,22 +85,41 @@ def test_without_the_machine_variable_it_says_which_one(conn, data_dir, vault):
 
 
 def test_a_project_note_enters_the_next_question_of_that_project(conn, data_dir, vault):
+    # memory-recall D1, D2: a feedback note goes in the preference section, not as data of
+    # the project block; a reference note stays data there, counted as before.
     text, provider = converse(conn, data_dir, vault, [
         "/new demo-alpha", "primera pregunta", f"/remember {TEXT}", "segunda pregunta",
         "/status"], [CODE])
     counts = [line for line in text.splitlines() if line.startswith("context: demo-alpha, ")]
     first, second = (int(line.split(", ")[1].split()[0]) for line in counts)
+    assert second == first  # it is not data of the project block
+    assert "it enters the questions of a session of project demo-alpha as a preference" in text
+    assert "context: preferences 1 sent, 0 omitted" in text
+    assert TEXT in provider.prompts[1] and TEXT not in provider.prompts[0]
+    assert "memory: 1 preference(s)" in text  # /status counts it
+
+
+def test_a_reference_note_enters_the_project_block(conn, data_dir, vault):
+    text, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", "primera pregunta", f"/remember --type reference {TEXT}",
+        "segunda pregunta", "/status"], [CODE])
+    counts = [line for line in text.splitlines() if line.startswith("context: demo-alpha, ")]
+    first, second = (int(line.split(", ")[1].split()[0]) for line in counts)
     assert second == first + 1  # the note is counted, recall itself unchanged
     assert "tagged demo-alpha: today's memory sends it" in text
     assert TEXT in provider.prompts[1] and TEXT not in provider.prompts[0]
-    assert f"  {MEMORY_DIR}/feedback_prefiero" in text  # /status lists it
+    assert f"  {MEMORY_DIR}/reference_prefiero" in text  # /status lists it
 
 
 def test_a_global_note_does_not_enter_the_project_context(conn, data_dir, vault):
     text, provider = converse(conn, data_dir, vault, [
         "/new demo-alpha", f"/remember --global {TEXT}", "una pregunta"], [CODE])
-    assert "a global note (no project): no question sends it yet" in text
-    assert TEXT not in provider.prompts[0]
+    # memory-recall D1: a global feedback note is a preference of every question, outside
+    # the project block.
+    assert "a global note: it enters every question as a preference" in text
+    assert TEXT in provider.prompts[0]
+    marked = provider.prompts[0].split("<<<MEMORIA", 1)[1]
+    assert TEXT not in marked
 
 
 def test_type_and_project_options(conn, data_dir, vault):
@@ -242,7 +261,8 @@ def test_in_every_output_style_the_box_shows_the_whole_note_and_its_context_line
     before = fingerprint(vault)
     lines = [f"línea {n:02d} de una nota sintética" for n in range(25)]
     text, _ = converse(conn, data_dir, vault, [
-        "/new demo-alpha", f"/output {style}", "/remember " + TEXT + " " + " ".join(lines)],
+        "/new demo-alpha", f"/output {style}",
+        "/remember --type reference " + TEXT + " " + " ".join(lines)],
         [CODE])
     (new,) = added(before, vault)
     written = (vault / new).read_text(encoding="utf-8")

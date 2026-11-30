@@ -98,18 +98,21 @@ def compose_prompt(context: ProjectContext, question: str) -> str:
 
 
 def build_context(
-    root: Path, slug: str, max_bytes: int, *, nonce: str | None = None
+    root: Path, slug: str, max_bytes: int, *, nonce: str | None = None,
+    exclude: frozenset[str] = frozenset(),
 ) -> ProjectContext:
     """Select, order, redact, cut and mark the memory of project `slug`.
 
-    `root` must be the real vault root. `nonce` is injected only by tests.
+    `root` must be the real vault root. `nonce` is injected only by tests. `exclude`: vault
+    paths left out (memory-recall D2: the conversation's checked preferences, which go in
+    their own section); the CLI never passes it.
     """
     resolve_project(root, slug)
     nonce = new_nonce() if nonce is None else nonce
     if not _NONCE_RE.fullmatch(nonce):
         raise ValueError("the nonce must be 16 lowercase hexadecimal characters")
 
-    groups, skipped, truncated_walk = _select(root, slug)
+    groups, skipped, truncated_walk = _select(root, slug, exclude)
     opening = [NOTICE.format(slug=slug), OPEN_MARKER.format(nonce=nonce)]
     closing = CLOSE_MARKER.format(nonce=nonce)
 
@@ -198,7 +201,7 @@ class _Slot:
 
 
 def _select(
-    root: Path, slug: str
+    root: Path, slug: str, exclude: frozenset[str] = frozenset()
 ) -> tuple[list[tuple[str, list[Note]]], dict[str, int], bool]:
     """The project's notes by section, in priority order; empty sections are left out.
 
@@ -213,6 +216,8 @@ def _select(
     for file in walk.files:
         top = file.relative.split("/")[0]
         if not (file.relative.startswith(project_prefix) or top in CURATED_DIRS):
+            continue
+        if file.relative in exclude:
             continue
         identity = (file.device, file.inode)
         if identity in seen:

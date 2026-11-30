@@ -32,6 +32,7 @@ from harness.core.errors import (
     SessionNotFound,
 )
 from harness.memory.context import ProjectContext, compose_prompt
+from harness.memory.recall import Recall
 from harness.memory.paths import validate_project_slug
 from harness.core.response_mode import ResponseMode, parse_mode
 from harness.text.safe_text import safe_foreign_line
@@ -75,11 +76,15 @@ RequestLink = Callable[[sqlite3.Connection, UUID], None]
 
 
 def _own_share(sent_text: str, prompt: str, context: ProjectContext | None,
-               notice: str | None, notice_name: str = CONCISE_NOTICE_NAME) -> str:
+               notice: str | None, notice_name: str = CONCISE_NOTICE_NAME,
+               recall: Recall | None = None) -> str:
     """How much of an over-long prompt is the person's and how much the harness's own, so the
     size error does not blame the question for the notice and the memory block."""
-    own = [name for name, present in ((notice_name, notice is not None),
-                                      ("the project memory", context is not None)) if present]
+    own = [name for name, present in (
+        (notice_name, notice is not None),
+        ("the preferences and the start block (/recall off stops them)",
+         recall is not None and bool(recall.blocks)),
+        ("the project memory", context is not None)) if present]
     if not own:
         return f"All {len(sent_text)} characters are your text"
     hint = (" (HARNESS_CONCISE_ANSWERS=off removes the notice)"
@@ -88,6 +93,23 @@ def _own_share(sent_text: str, prompt: str, context: ProjectContext | None,
         hint = f" ({notice_name}: {len(notice)} characters)"
     return (f"Your text is {len(prompt)} characters; the other {len(sent_text) - len(prompt)} "
             f"are the harness's own: {' and '.join(own)}{hint}")
+
+
+def _provenance(context: ProjectContext | None,
+                recall: Recall | None) -> list[tuple[str, str, str, int, bool]]:
+    """(part, path, sha256, bytes, truncated) of every note a request sends (memory-recall
+    D13): never their text."""
+    rows: list[tuple[str, str, str, int, bool]] = []
+    if recall is not None and recall.preferences is not None:
+        rows += [("preference", p.relative, p.sha256, p.size, False)
+                 for p in recall.preferences.included]
+    if recall is not None and recall.start is not None:
+        rows += [("start", layer.relative, layer.sha256, layer.size, layer.truncated)
+                 for layer in recall.start.layers]
+    if context is not None:
+        rows += [("project", note.relative, note.sha256, note.size, note.truncated)
+                 for note in context.included]
+    return rows
 
 
 def accepts_events(provider: LLMProvider) -> bool:
@@ -379,10 +401,13 @@ class SessionService:
         context: ProjectContext | None = None,
         *,
         attachment: str | None = None,
+        recall: Recall | None = None,
     ) -> LLMResponse:
         """`ask` for a caller that holds the session (`take_session`), with the same checks,
         states, deadline and no-resend rules. `attachment` goes to the provider between the
-        memory block and the question and, like the memory block, is never stored."""
+        memory block and the question and, like the memory block, is never stored. `recall`
+        (memory-recall): the memory line, the preferences and the start block of the
+        conversation, before the project block."""
         session = self._require_session(str(session_id))
         if not prompt.strip():
             raise InvalidInput("the prompt must not be empty")
@@ -394,7 +419,8 @@ class SessionService:
             self._check_project(session, context.project)
         sent = prompt if attachment is None else f"{attachment}\n\n{prompt}"
         return await self._ask_locked(session.session_id, provider, sent, context,
-                                      stored_text=prompt, notice=self._answer_notice)
+                                      stored_text=prompt, notice=self._answer_notice,
+                                      recall=recall)
 
     async def ask_plan(
         self,
@@ -407,6 +433,7 @@ class SessionService:
         attachment: str | None = None,
         stored_text: str,
         link: RequestLink | None = None,
+        recall: Recall | None = None,
     ) -> LLMResponse:
         """A `/plan` question (code-mode D8) from a caller that holds the session: `ask_taken`
         with the harness's plan instructions in the place of the answer notice (the answer
@@ -425,7 +452,7 @@ class SessionService:
         sent = question if attachment is None else f"{attachment}\n\n{question}"
         return await self._ask_locked(session.session_id, provider, sent, context,
                                       stored_text=stored_text, notice=instructions,
-                                      notice_name=PLAN_NOTICE_NAME, link=link)
+                                      notice_name=PLAN_NOTICE_NAME, link=link, recall=recall)
 
     async def ask_loop_turn(
         self,
@@ -488,6 +515,7 @@ class SessionService:
         notice_name: str = CONCISE_NOTICE_NAME,
         set_mode: ResponseMode | None = None,
         link: RequestLink | None = None,
+        recall: Recall | None = None,
     ) -> LLMResponse:
         # Read under the session lock: nobody else can change the session until it is released.
         session = repo.get_session(self._conn, session_id)
@@ -508,6 +536,12 @@ class SessionService:
         # question is ever stored, and only when the provider's content is synthetic (D7). The
         # notice is inside the request's prompt, so the provider's size check counts it.
         sent_text = compose_prompt(context, prompt) if context is not None else prompt
+        # memory-recall D2, D6, D7: the memory line closes the harness's instructions, then the
+        # preferences and the start block go, before the project block and the question.
+        if recall is not None and recall.blocks:
+            sent_text = "\n\n".join([*recall.blocks, sent_text])
+        if recall is not None and recall.rule:
+            notice = recall.rule if notice is None else f"{notice}\n{recall.rule}"
         sent_text = with_notice(notice, sent_text)
         check = getattr(provider, "check", None)
         if check is not None:
@@ -515,7 +549,7 @@ class SessionService:
                 check(sent_text)  # configuration, measurement, size: before anything is recorded
             except PromptTooLong as exc:
                 raise PromptTooLong(f"{exc}. "
-                                    f"{_own_share(sent_text, prompt, context, notice, notice_name)}"
+                                    f"{_own_share(sent_text, prompt, context, notice, notice_name, recall)}"
                                     ) from None
         check_mode(provider, mode)  # a mode the provider cannot set: refused, nothing recorded
         if set_mode is not None:
@@ -558,16 +592,18 @@ class SessionService:
                 role="user",
                 content=question if store_content else None,
             )
-            if context is not None:
-                for note in context.included:
-                    repo.insert_request_context(
-                        self._conn,
-                        request_id=request.request_id,
-                        note_path=note.relative,
-                        sha256=note.sha256,
-                        size_bytes=note.size,
-                        truncated=note.truncated,
-                    )
+            parts = _provenance(context, recall)
+            for part, path, sha256, size, truncated in parts:
+                repo.insert_request_context(
+                    self._conn,
+                    request_id=request.request_id,
+                    note_path=path,
+                    sha256=sha256,
+                    size_bytes=size,
+                    truncated=truncated,
+                    part=part,
+                )
+            if context is not None or parts:
                 repo.insert_audit(
                     self._conn,
                     event_type="memory.context",

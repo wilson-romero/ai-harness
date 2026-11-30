@@ -50,6 +50,10 @@ class Session(_Contract):
     # loop-prompt-economy D6: what the conversation shows of its own work; display only.
     # None: the default (HARNESS_OUTPUT, else concise).
     output_style: Literal["concise", "normal", "explain"] | None = None
+    # memory-recall D8: `/recall off|on` (everything of the vault towards the provider) and
+    # `/recall prefs off|on` (the owner's preferences only), kept with the session.
+    recall: Literal["on", "off"] = "on"
+    prefs: Literal["on", "off"] = "on"
 
     @field_validator("name")
     @classmethod

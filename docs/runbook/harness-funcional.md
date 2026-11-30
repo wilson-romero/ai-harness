@@ -191,14 +191,49 @@ uv run python main.py chat
 #   una pregunta                        -> context: demo-alpha, 7 note(s) included
 #   /remember Prefiero respuestas breves con un diagrama de contexto
 #   (la caja muestra la nota entera; aprueba con el botón o el código)
-#   otra pregunta                       -> context: demo-alpha, 8 note(s) included
+#   otra pregunta                       -> context: preferences 1 sent, 0 omitted …
 ls "$w/vault/Memoria-CC"                            # feedback_prefiero-respuestas-breves-…md
 uv run python main.py memory remember "Otra nota sintética" --type user   # caja en stderr
 ```
 
-**PASS si:** la caja dice `Memory note approval requested`, `enters the context of demo-alpha (N of 8192 bytes)` y muestra cada línea de la nota con `+`; tras aprobar, la línea `remembered: Memoria-CC/feedback_…` y el fichero existe con `type: feedback`, `machine: equipo-demo`, `tags: [demo-alpha]`, `source: ai-harness` y `origin: owner`; la pregunta siguiente cuenta una nota más; un `/remember` con un token de prueba dice `credential_in_note` sin caja; sin `HARNESS_MEMORY_MACHINE` dice `machine_not_set`; el mismo texto otra vez dice `duplicate_memory`.
+**PASS si:** la caja dice `Memory note approval requested`, `tagged demo-alpha: it enters the questions of a session of project demo-alpha as a preference` (con `--type reference`: `enters the context of demo-alpha (N of 8192 bytes)`) y muestra cada línea de la nota con `+`; tras aprobar, la línea `remembered: Memoria-CC/feedback_…` y el fichero existe con `type: feedback`, `machine: equipo-demo`, `tags: [demo-alpha]`, `source: ai-harness` y `origin: owner`; la pregunta siguiente dice `context: preferences 1 sent` (una nota `reference`: una nota más del proyecto); un `/remember` con un token de prueba dice `credential_in_note` sin caja; sin `HARNESS_MEMORY_MACHINE` dice `machine_not_set`; el mismo texto otra vez dice `duplicate_memory`.
 
 **Con tu vault:** pon `HARNESS_VAULT_ROOT` (ruta absoluta de tu vault) y `HARNESS_MEMORY_MACHINE` (un nombre corto de tu elección, no el del equipo) y repite la conversación con un proyecto tuyo. Mira la caja antes de aprobar: es exactamente lo que se escribe. Una nota que no quieras se borra a mano en Obsidian (la retirada desde el harness llega en T3). Lo que tecleas tras `/remember` (y sus opciones) se guarda tal cual, comillas y blancos incluidos; un tabulador se rechaza.
+
+### Preferencias y arranque (`memory-recall`, corte A)
+
+**Qué significa:** lo que dictas con `/remember` (tipo `feedback` o `user`) va en cada pregunta siguiente en su propia sección, **tras las instrucciones del harness**, presentado como una preferencia que el modelo aplica, no como un dato más. En una sesión con proyecto van las de ese proyecto y las globales; sin proyecto, solo las globales (`/remember --global`). Detrás va un bloque de arranque con la última sección de `Memoria/contexto-reciente.md`, `agents/_skills-index.md` y `Memoria-CC/MEMORY.md`, como material de referencia. En `/agent`, las vueltas 2 y siguientes y el cierre solo dicen que las preferencias de la vuelta 1 siguen vigentes. `/recall prefs off` quita las preferencias; `/recall off`, todo lo del vault. Detalle en el README, «Preferencias y arranque».
+
+**Estado:** con el Mock y el vault sintético, `scripts/demo_memory_recall.py` termina en `demo: PASS` (con el mutante M1, `demo: FAIL`). Con Copilot real: **NOT RUN** (receta abajo). Windows: NOT RUN.
+
+```sh
+uv run python scripts/demo_memory_recall.py      # demo: PASS
+w="$(mktemp -d)"; cp -R tests/fixtures/vault-synthetic "$w/vault"
+export HARNESS_DATA_DIR="$w/data" HARNESS_VAULT_ROOT="$w/vault" HARNESS_MEMORY_MACHINE=equipo-demo
+uv run python main.py chat
+# en la conversación:
+#   /new demo-alpha
+#   /remember Responde siempre en español y termina con la palabra LISTO
+#   (aprueba la caja)
+#   /context                 -> la sección <<<PREFERENCIAS …>>> con «- [demo-alpha] …» y el arranque
+#   una pregunta             -> context: preferences 1 sent, 0 omitted (cap 1365 B); start … B, 3 layer(s)
+#   /status                  -> memory: 1 preference(s), start … B, project 7 note(s) in the last question
+#   /recall prefs off        -> preferences: off for this session …; nothing was sent
+#   otra pregunta            -> context: preferences off (/recall prefs on); …
+#   /recall off              -> recall: off for this session …
+```
+
+**PASS si:** `/context` muestra la sección tras las instrucciones y antes de `<<<MEMORIA`, con la línea de la preferencia y sin repetirla en el bloque del proyecto; la línea `context:` cuenta 1 preferencia; con `/recall prefs off` la sección no se envía; con `/recall off` la pregunta va sola.
+
+**Prueba del dueño con Copilot real (A.12): NOT RUN.** A mano, en el SHA del merge, con tu vault y Copilot. Es la repetición de la prueba del 2026-11-29:
+
+1. `uv run python main.py chat`, `/new demo-alpha` (o un proyecto tuyo).
+2. `/remember termina con la palabra LISTO` y aprueba la caja. La caja dice `it enters the questions of a session of project … as a preference`.
+3. Haz una pregunta cualquiera del proyecto. La línea `context:` tiene que decir `preferences 1 sent`.
+4. Pregunta otra vez algo distinto.
+5. **PASS** si las dos respuestas terminan con la palabra LISTO; **FAIL** si no (anota la línea `context:` y la respuesta, con tus palabras). Si FAIL, se prueba la alternativa 2 de D2 del design antes del corte B.
+
+**Tras `/new` sin carpeta de trabajo.** Una sesión nueva sin carpeta de trabajo dice `this session has no work folder: a message goes as plain chat unless another tool is offered; /workspace <folder> sets one`. Un mensaje va entonces como chat simple, sin herramientas, salvo que haya otra herramienta en el catálogo. Es lo que pasó en la prueba del 2026-11-29: no es un fallo de la memoria. Con `/workspace <carpeta>` (o arrancando en una carpeta de trabajo), la línea no sale. En el corte B, la memoria será una herramienta más y el mensaje irá al agente también sin carpeta.
 
 ---
 

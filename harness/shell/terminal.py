@@ -108,6 +108,10 @@ class PanelState:
     workspace: str = "-"
     # workspace-tools B2-12: whether /agent sends what it reads of it, in plain words, else "-"
     workspace_send: str = "-"
+    # memory-recall D8: the memory of the last question, counted (preferences, start block,
+    # project notes), and the lines under it: preferences off, omitted, changed. "" before.
+    memory: str = ""
+    memory_notes: tuple[str, ...] = ()
 
 
 @runtime_checkable
