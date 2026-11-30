@@ -156,6 +156,9 @@ class Refusal:
     reason: str
     detail: str
     step: str | None = None
+    # A fixed text of the step's internal server that says how to write the refused argument
+    # (`InternalServer.refusal_hint`); never from the reply. The correction turn carries it.
+    hint: str | None = None
 
     def __post_init__(self) -> None:
         assert self.reason in REFUSAL_REASONS
@@ -401,6 +404,7 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         if item.id in seen:
             return Refusal("duplicate_step_id", f"step id {item.id} is used twice", item.id)
         seen.add(item.id)
+    model = model.model_copy(update={"steps": [_spelled(item, config) for item in model.steps]})
     steps: list[PlanStep] = []
     for item in model.steps:
         if any(isinstance(v, dict) and REFERENCE_KEY in v for v in item.args.values()):
@@ -414,7 +418,10 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         by_diff = (decision.reason == "write_requires_approval"
                    and isinstance(server, InternalServer) and server.writes_by_diff)
         if not decision.allowed and not by_diff:
-            return Refusal(_POLICY_REASONS[decision.reason], _clean(decision.detail), item.id)
+            hint = (server.refusal_hint(item.tool, decision.reason, decision.detail)
+                    if isinstance(server, InternalServer) else None)
+            return Refusal(_POLICY_REASONS[decision.reason], _clean(decision.detail), item.id,
+                           hint)
         tool = config.servers[item.server].tools[item.tool]
         entry = entry_sha256(config, item.server, item.tool)
         assert entry is not None  # the policy allowed it: the server and the tool are listed
@@ -431,6 +438,17 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
                                      "propose the next one after seeing its result")
     whole = canonical_json(model.model_dump(mode="python"))
     return Plan(model.nonce, tuple(steps), whole, plan_hash(whole))
+
+
+def _spelled(item: _StepModel, config: LoadedConfig) -> _StepModel:
+    """The step with the arguments its internal server reads the same way spelled as it
+    checks them (`InternalServer.plan_arguments`), so that what is shown, hashed and run is
+    one thing. An MCP server's step is never changed."""
+    server = config.servers.get(item.server)
+    if not isinstance(server, InternalServer):
+        return item
+    arguments = server.plan_arguments(item.tool, item.args)
+    return item if arguments is item.args else item.model_copy(update={"args": dict(arguments)})
 
 
 def _clean(text: str) -> str:

@@ -87,6 +87,17 @@ class LLMResponse(_Contract):
     # The provider read only part of the answer (a size or structure bound): a person gets it
     # with a warning; a Skill never takes it as a step's output.
     truncated: bool = False
+    # The request row's error code, when it did not complete (`not_sent`, `timeout_after_send`,
+    # an exception's name...): fixed words, for a caller that tells the person what to do.
+    error_code: str | None = None
+
+
+# The error code of a request whose prompt, by everything the page showed, never left
+# (copilot-turn-speed D13): the request failed and the session is unchanged. A page can still
+# hide a prompt it took (D13, limit 3), so the person is told where to look before repeating.
+NOT_SENT = "not_sent"
+NOT_SENT_ADVICE = ("Look at the Edge window: if your message is not there, repeat it; if it is "
+                   "there, do not repeat it (its answer stays in Edge)")
 
 
 class HistoryEntry(_Contract):

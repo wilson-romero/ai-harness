@@ -60,6 +60,17 @@ PREFERENCES_CLOSE = "PREFERENCIAS {nonce}>>>"
 # D5: what turns 2+ and the closing turn of a loop say instead of sending the section again.
 PREFERENCES_REMINDER = ("Siguen vigentes las preferencias permanentes de la persona que "
                         "recibiste en la vuelta 1 ({count} preferencia(s)).")
+# D14: what every question says, in the same place, while `/recall prefs off` or `/recall off`
+# holds and the provider's conversation already received a section: fixed text of the harness,
+# never text of a note.
+PREFERENCES_RETRACTION = ("Ya no valen las preferencias permanentes de la persona que "
+                          "recibiste antes en esta conversación: la persona las apagó; no las "
+                          "sigas.")
+# D14: what a question says, in the same place, when the section it sends is not the one the
+# provider's conversation received last (a preference went away): it replaces that one.
+PREFERENCES_REPLACEMENT = ("Las preferencias permanentes de la persona que van abajo sustituyen "
+                           "a las que recibiste antes en esta conversación: las que ya no estén "
+                           "ya no valen.")
 # D7, cut A: without memory.search and memory.read (cut B) only its first part.
 MEMORY_RULE = ("Memoria: antes de responder con conocimiento general, mira la memoria que va "
                "abajo.")
@@ -135,11 +146,19 @@ class Recall:
     """What a question's first turn carries of the vault besides the project block, built
     again for every question (D5): the memory line of the instructions (D7), the section of
     preferences (None: `/recall prefs off`) and the start block. The service composes, in
-    order: instructions and `rule`, preferences, start block, project block, question."""
+    order: instructions and `rule`, preferences, start block, project block, question.
+    D14: `retraction`, the fixed line that closes the instructions when the provider's
+    conversation received a section and this question sends none (preferences off, or none
+    left); with `/recall off` it is all a question carries. `replacement`, the fixed line
+    when the section sent is not the one received last. `withheld`, the checked preferences
+    `/recall prefs off` keeps from the provider: neither sent nor left in the project block."""
 
     rule: str | None
     preferences: PreferenceSection | None
     start: StartBlock | None
+    retraction: str | None = None
+    replacement: str | None = None
+    withheld: PreferenceSection | None = None
 
     @property
     def blocks(self) -> tuple[str, ...]:

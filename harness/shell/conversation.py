@@ -38,7 +38,7 @@ from harness.core.errors import (
 )
 from harness.core.answer_style import with_notice
 from harness.core.response_mode import describe_mode
-from harness.core.service import SessionService
+from harness.core.service import SessionService, accepts_events
 from harness.core.strict_json import decode_text_limited
 from harness.mcp.audit import args_key
 from harness.mcp.config import LoadedConfig, load_config
@@ -166,6 +166,13 @@ NO_FOLDER = ("this session has no work folder: a message goes as plain chat unle
              "tool is offered; /workspace <folder> sets one")
 RECALL_OFF_SAID = ("nothing of the vault goes to the provider in this session (preferences, "
                    "start block, project block, memory line)")
+# memory-recall D14: what `/recall prefs off` and `/recall off` add when the provider's
+# conversation of the session already received a section of preferences.
+RETRACTION_STILL = ("; the provider is still told on each question that they no longer apply "
+                    "(/new starts a conversation that never saw them)")
+RETRACTION_SAID = ("; the provider already received them in this conversation: from the next "
+                   "question it is told they no longer apply; /new starts a conversation that "
+                   "never saw them")
 FILE_OPEN = "<<<FICHERO {nonce}"
 FILE_CLOSE = "FICHERO {nonce}>>>"
 
@@ -894,8 +901,14 @@ class Conversation:
         """The lines under the memory count: preferences off, each one left out by the cap
         (named, owner decision 4) and those changed outside the harness. Cleaned already."""
         lines: list[str] = []
-        if session.recall == "on" and session.prefs == "off":
+        if self._retraction(session) is not None:
+            lines.append("preferences: off for this session, retracted on each question (the "
+                         "provider received them earlier in this conversation)")
+        elif session.recall == "on" and session.prefs == "off":
             lines.append("preferences: off for this session (/recall prefs on)")
+        elif self._recall is not None and self._recall.retraction is not None:
+            lines.append("preferences: none sent, retracted on each question (the provider "
+                         "received them earlier in this conversation)")
         section = self._recall.preferences if self._recall is not None else None
         if section is not None:
             lines += [f"omitted preference: {p.title} (cap {section.cap} B)"
@@ -947,9 +960,11 @@ class Conversation:
     def _build_context(self, project: str,
                        recall: memory_recall.Recall | None = None) -> ProjectContext:
         """The project block; without the checked preferences, which go in their own section
-        (memory-recall D2) unless `/recall prefs off` left them as data."""
+        (memory-recall D2), or, with `/recall prefs off`, go nowhere (D14)."""
         memory = self._check_memory()
         section = recall.preferences if recall is not None else None
+        if section is None and recall is not None:
+            section = recall.withheld
         return build_context(memory.vault_root, project, memory.context_max_bytes,
                              exclude=section.paths if section is not None else frozenset())
 
@@ -966,7 +981,15 @@ class Conversation:
             said = (f"preferences {len(section.included)} sent, {len(section.omitted)} "
                     f"omitted (cap {section.cap} B)")
         else:
-            said = "preferences off (/recall prefs on)"
+            withheld = recall.withheld
+            for preference in (*withheld.included, *withheld.omitted) if withheld else ():
+                self._say(f"omitted preference: {preference.relative} (preferences off)")
+            said = ("preferences off" if recall.retraction is not None
+                    else "preferences off (/recall prefs on)")
+        if recall.retraction is not None:
+            said += f", retracted: {recall.retraction}"
+        if recall.replacement is not None:
+            said += f", replacing the section received before: {recall.replacement}"
         start = recall.start
         layers = len(start.layers) if start is not None else 0
         size = start.size if start is not None else 0
@@ -985,17 +1008,52 @@ class Conversation:
 
     def _build_recall(self, session: Session,
                       memory: MemorySettings) -> memory_recall.Recall:
-        """memory-recall D1-D7: the memory line, the checked preferences (unless
-        `/recall prefs off`) and the start block, built from the vault for this question."""
+        """memory-recall D1-D7: the memory line, the checked preferences (sent, or withheld
+        with `/recall prefs off`) and the start block, built from the vault for this question;
+        D14: the line that takes back or replaces the section the conversation received."""
         root = memory.vault_root
-        section = None
-        if session.prefs == "on":
-            checker = provenance_checker(self._deps.conn, args_key(self._deps.data_dir))
-            section = memory_recall.preference_section(
-                root, checker, session.project_id, context_max_bytes=memory.context_max_bytes)
+        checker = provenance_checker(self._deps.conn, args_key(self._deps.data_dir))
+        section = memory_recall.preference_section(
+            root, checker, session.project_id, context_max_bytes=memory.context_max_bytes)
+        withheld = None
+        if session.prefs == "off":
+            section, withheld = None, section
+        received = self._received(session)
+        sent = frozenset((p.relative, p.sha256) for p in section.included) if section else None
+        retraction = replacement = None
+        if received is not None and not sent:
+            retraction = memory_recall.PREFERENCES_RETRACTION
+        elif received is not None and sent != received:
+            replacement = memory_recall.PREFERENCES_REPLACEMENT
         start = memory_recall.start_block(root)
         return memory_recall.Recall(memory_recall.MEMORY_RULE, section,
-                                    start if start.text else None)
+                                    start if start.text else None, retraction, replacement,
+                                    withheld)
+
+    def _received(self, session: Session) -> frozenset[tuple[str, str]] | None:
+        """memory-recall D14: the last section the provider's conversation of the session
+        received, as (path, sha256), or None. A provider that reports its conversation opens
+        a new one for each question until one is bound."""
+        return repo.preferences_received(self._deps.conn, session.session_id,
+                                         bound_only=accepts_events(self._deps.provider))
+
+    def _retraction(self, session: Session) -> str | None:
+        """memory-recall D14: the fixed line of each question while the preferences are off
+        (`/recall prefs off` or `/recall off`) and the provider's conversation of the session
+        already received a section of them; None otherwise. With them on, the question's
+        own recall says it (`_build_recall`)."""
+        if session.recall == "on" and session.prefs == "on":
+            return None
+        if self._received(session) is None:
+            return None
+        return memory_recall.PREFERENCES_RETRACTION
+
+    def _off_recall(self, session: Session) -> memory_recall.Recall | None:
+        """What a question carries with `/recall off`: nothing of the vault; only the
+        retraction (D14), when it applies."""
+        retraction = self._retraction(session)
+        return None if retraction is None else memory_recall.Recall(None, None, None,
+                                                                    retraction)
 
     def _context_for_question(self, text: str) -> ProjectContext | None:
         """Same checks, refusals and audit as `ask --project` with the session's project.
@@ -1006,6 +1064,9 @@ class Conversation:
         session = self._service.require_session(str(self._session_id))
         if session.recall == "off":
             self._say(f"context: recall off: {RECALL_OFF_SAID} (/recall on)")
+            self._recall = self._off_recall(session)
+            if self._recall is not None:
+                self._say(f"context: preferences off, retracted: {self._recall.retraction}")
             return None
         if session.project_id is None:
             memory = self._vault_settings()
@@ -1301,14 +1362,26 @@ class Conversation:
             raise UsageError("/recall takes on, off, prefs on or prefs off")
         with transaction(self._deps.conn):
             repo.set_recall(self._deps.conn, self._session_id, column, value)
+        # D14: off after a section went: say what the provider's conversation still holds.
+        retracted = value == "off" and self._retraction(
+            self._service.require_session(str(self._session_id))) is not None
         if column == "recall":
-            said = (RECALL_OFF_SAID if value == "off" else
-                    "the preferences, the start block and the project block go with each "
-                    "question")
+            if value == "off":
+                said = RECALL_OFF_SAID + (RETRACTION_SAID if retracted else "")
+            elif session.prefs == "off":  # BAJA 5 of #70: the preferences stay off
+                said = ("the start block and the project block go with each question; your "
+                        "dictated preferences stay off (/recall prefs on)")
+                if self._retraction(self._service.require_session(str(self._session_id))):
+                    said += RETRACTION_STILL
+            else:
+                said = ("the preferences, the start block and the project block go with each "
+                        "question")
             self._say(f"recall: {value} for this session: {said}; nothing was sent")
             return
         said = ("your dictated preferences no longer go in their own section" if value == "off"
-                else "your dictated preferences go in their own section")
+                else "your dictated preferences go in their own section" if session.recall == "on"
+                else "your dictated preferences will go in their own section after /recall on")
+        said += RETRACTION_SAID if retracted else ""
         self._say(f"preferences: {value} for this session: {said}; nothing was sent")
 
     def _cmd_context(self) -> None:
@@ -1316,6 +1389,9 @@ class Conversation:
         notice = self._service.answer_notice
         if session.recall == "off":
             self._say(f"recall: off for this session: {RECALL_OFF_SAID} (/recall on)")
+            retraction = self._retraction(session)  # D14: the one line that still goes
+            if retraction is not None:
+                notice = retraction if notice is None else f"{notice}\n{retraction}"
             if notice is not None:
                 self._say("before each question the harness sends:")
                 self._foreign(notice)
@@ -1325,6 +1401,9 @@ class Conversation:
         recall = self._build_recall(session, memory) if memory is not None else None
         if recall is not None and recall.rule:
             notice = recall.rule if notice is None else f"{notice}\n{recall.rule}"
+        for line in (recall.retraction, recall.replacement) if recall is not None else ():
+            if line:  # D14, where the service puts them
+                notice = f"{notice}\n{line}"
         blocks = list(recall.blocks) if recall is not None else []
         context = (self._build_context(session.project_id, recall)
                    if session.project_id is not None else None)

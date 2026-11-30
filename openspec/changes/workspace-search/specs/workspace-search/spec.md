@@ -156,6 +156,10 @@ Con una carpeta elegida, `glob` y `grep` SHALL estar en el catálogo de `/plan` 
 - **WHEN** con `/workspace send off` el modelo propone un `grep` que casa, o uno que termina con `pattern_invalid`, `pattern_too_slow` o `search_failed`
 - **THEN** el proveedor no recibe ninguna vuelta más y el bucle se para con `send_not_approved`
 
+#### Scenario: La carpeta entera como path
+- **WHEN** el modelo propone un `grep`, un `glob` o un `list` con `path` igual a `.`, `./` o vacío
+- **THEN** el paso se lee, se muestra y se ejecuta por regla como el mismo paso sin `path`, mientras que `..`, una ruta absoluta, `~` o `./src` se siguen rechazando con `argument_invalid`, igual que `.` en un `read`, y la corrección dice cómo es un `path` válido
+
 ### Requirement: Auditoría de una búsqueda sin contenido
 
 Cada llamada de `glob` o `grep` SHALL dejar una fila en `tool_calls` y otra en `workspace_events` con su código, y SHALL NOT guardar la ruta, el patrón ni texto de ningún fichero fuera de un HMAC. Un `pattern_invalid` SHALL auditarse como un argumento inválido (`denied`, `argument_invalid`).
