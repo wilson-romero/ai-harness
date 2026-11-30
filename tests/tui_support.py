@@ -8,12 +8,14 @@ alone: `until` polls a condition with a deadline.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 from textual.widgets import Static
 
+from harness.shell.clipboard import Clipboard, Search
 from harness.shell.tui import ApprovalScreen, HarnessApp, TuiTerminal
 from harness.storage.database import open_database
 from tests.shell_support import CountingProvider, make_conversation
@@ -21,12 +23,53 @@ from tests.shell_support import CountingProvider, make_conversation
 SIZE = (110, 32)
 
 
+class FakeClipboard:
+    """The system's clipboard tools, faked: no test runs `pbcopy`, `clip` or `xclip`.
+    `tools`: the names found, each with the exit code its run returns. `before_run`: called
+    in the run (a test can block it there, or raise)."""
+
+    def __init__(self, tools: dict[str, int] | None = None) -> None:
+        self.tools = dict(tools or {})
+        self.taken: list[tuple[str, bytes]] = []
+        self.threads: list[str] = []  # the thread each run ran in
+        self.refused: list[tuple[Path, ...]] = []  # the folders each run was told to refuse
+        self.before_run = None
+
+    def run(self, tool, data: bytes, search: Search, refused: tuple[Path, ...]) -> int | None:
+        """The whole runner, faked: it gets a table entry and the text, never a program."""
+        if tool.name not in self.tools:
+            return None
+        self.threads.append(threading.current_thread().name)
+        self.refused.append(refused)
+        if self.before_run is not None:
+            self.before_run()
+        self.taken.append((tool.name, data))
+        return self.tools[tool.name]
+
+    def board(self) -> Clipboard:
+        return Clipboard(search=Search(), run=self.run)
+
+
+class RealClipboard:
+    """The real runner over a search the test froze (a folder of its own on the PATH): for
+    the tests that plant a program and check that it is or is not started."""
+
+    def __init__(self, search: Search) -> None:
+        self.search = search
+        self.taken: list = []
+
+    def board(self) -> Clipboard:
+        return Clipboard(search=self.search)
+
+
 class Tui:
     """One full-screen conversation over a temporary data directory."""
 
     def __init__(self, data_dir: Path, provider=None, *, arm_s: float = 0.0,
-                 session: str | None = None, **options) -> None:
+                 session: str | None = None, clipboard: FakeClipboard | None = None,
+                 **options) -> None:
         self.data_dir = data_dir
+        self.clipboard = clipboard if clipboard is not None else FakeClipboard()
         self.provider = provider if provider is not None else CountingProvider()
         self.terminal = TuiTerminal()
         self.conversation = None
@@ -45,7 +88,8 @@ class Tui:
             finally:
                 conn.close()
 
-        self.app = HarnessApp(self.terminal, body, arm_s=arm_s)
+        self.app = HarnessApp(self.terminal, body, arm_s=arm_s,
+                              clipboard=self.clipboard.board())
 
     # -- reading the screen -------------------------------------------------------------------
 

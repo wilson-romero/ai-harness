@@ -58,6 +58,7 @@ from harness.memory.paths import is_within
 from harness.skills.approvals import is_invisible
 from harness.text.redaction import _PEM_BEGIN, _PEM_END, private_key_spans, redact
 from harness.workspace.codes import WorkspaceRefused
+from harness.workspace.lookup import find_on_path  # noqa: F401 - also `run.find_on_path`
 from harness.workspace.paths import (
     LINE_SEPARATORS,
     Root,
@@ -266,32 +267,6 @@ def _identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def find_on_path(word: str, *, entries: tuple[str, ...], pathext: str) -> Path | None:
-    """A bare program name looked up by hand in `entries` (absolute folders, in order), with
-    the extensions of `pathext` (the PATHEXT frozen at start; empty where there is none). Never
-    the current directory and never the live environment. A hit is a regular file with the
-    execute permission whose folder is one of `entries`."""
-    if not word or "/" in word or "\\" in word or word in (".", ".."):
-        return None
-    extensions = [ext for ext in pathext.split(";") if ext] if pathext else []  # always ";"
-    if extensions and not any(word.casefold().endswith(ext.casefold()) for ext in extensions):
-        names = [word + ext for ext in extensions]
-    else:
-        names = [word]
-    for entry in entries:
-        folder = Path(entry)
-        if not folder.is_absolute():
-            continue
-        for name in names:
-            candidate = folder / name
-            try:
-                info = os.stat(candidate)
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode) and os.access(candidate, os.X_OK) and \
-                    candidate.parent == folder:
-                return candidate
-    return None
 
 
 def resolve_program(word: str, *, search_path: str, cwd: Path, root: Root,

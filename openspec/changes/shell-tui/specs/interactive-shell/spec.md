@@ -112,18 +112,45 @@ En la pantalla completa, `ctrl+c` SHALL interrumpir la pregunta en curso, que qu
 - **THEN** la conversación cierra el proveedor y sale con el código 130
 
 ### Requirement: Nada escrito queda en disco
-La pantalla completa SHALL guardar lo que la persona escribe solo en memoria y SHALL NOT escribir registros, capturas de pantalla ni historial en disco.
+La pantalla completa SHALL guardar lo que la persona escribe solo en memoria y SHALL NOT escribir registros, capturas de pantalla ni historial en disco. La única excepción es la copia que la persona pide ella misma (requisito «Copiar lo que se muestra»).
 
 #### Scenario: Captura pedida
 - **WHEN** algo pide a la pantalla completa una captura de pantalla
 - **THEN** la pantalla la rechaza y no se escribe ningún fichero
 
 ### Requirement: Nada sale de la pantalla
-La pantalla completa SHALL NOT guardar ficheros, abrir enlaces, suspenderse ni escribir en el portapapeles de la terminal. Si la pantalla falla por dentro, SHALL imprimir un mensaje fijo y SHALL NOT imprimir nada del contenido mostrado ni variables del programa.
+La pantalla completa SHALL NOT guardar ficheros, abrir enlaces, suspenderse ni escribir en el portapapeles de la terminal por su cuenta: solo la copia que pide la persona (requisito «Copiar lo que se muestra») sale de la pantalla. Si la pantalla falla por dentro, SHALL imprimir un mensaje fijo y SHALL NOT imprimir nada del contenido mostrado ni variables del programa.
 
 #### Scenario: Fallo interno
 - **WHEN** la pantalla completa se detiene por un error interno
 - **THEN** la salida de error tiene solo el mensaje fijo, sin traza ni texto de la conversación
+
+#### Scenario: Copiar de Textual sin petición
+- **WHEN** una acción de Textual (el copiar de `Input` o de la selección) pide copiar al portapapeles
+- **THEN** el texto queda solo dentro de la aplicación y no se escribe nada hacia la terminal
+
+### Requirement: Copiar lo que se muestra
+Cuando la persona lo pide (`/copy`, `/copy all`, `/copy file` o una selección con el ratón), la pantalla completa SHALL copiar el texto tal como lo muestra, ya enmascarado, al portapapeles del sistema o, si no lo alcanza, a un fichero solo del propietario bajo el directorio de datos. SHALL NOT pedir aprobación, enviar nada ni detener la conversación si falla.
+
+#### Scenario: Copiar la última respuesta
+- **WHEN** la persona escribe `/copy` tras una respuesta que contenía una credencial
+- **THEN** el portapapeles recibe la respuesta con la credencial enmascarada y una línea dice cuántos caracteres se copiaron
+
+#### Scenario: Sin herramienta de portapapeles
+- **WHEN** la persona escribe `/copy` y no hay ninguna herramienta de portapapeles que funcione
+- **THEN** el texto queda en un fichero bajo el directorio de datos y la línea dice por qué y dónde
+
+#### Scenario: Selección con el ratón
+- **WHEN** la persona selecciona texto de la conversación con el ratón y suelta el botón
+- **THEN** ese texto se copia y un aviso de una línea lo dice; un clic sin selección no copia nada
+
+#### Scenario: Herramienta plantada en la carpeta
+- **WHEN** la carpeta donde se arrancó `chat` o la de trabajo tiene un programa con el nombre de una herramienta de portapapeles (también `.cmd` o `.bat`), y el PATH tiene `.` o una entrada vacía
+- **THEN** ese programa no se ejecuta, y la herramienta, si se usa, recibe solo el entorno de la lista blanca
+
+#### Scenario: Texto plano
+- **WHEN** la persona escribe `/copy` en la conversación de texto plano
+- **THEN** una línea le dice que seleccione con su terminal, y no se escribe ningún fichero
 
 ### Requirement: Consola que no admite la pantalla completa
 Si la pantalla completa no puede arrancar en la consola, la conversación SHALL seguir en texto plano tras decirlo en una línea, sin traza, y antes de haber abierto nada.

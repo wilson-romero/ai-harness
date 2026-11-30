@@ -131,6 +131,18 @@ uv run python main.py chat --plain
 
 Dentro: `/new Prueba`, `hola`, `/status`, `/exit`. **PASS si** la respuesta sale con `| ` delante, `/status` dice `last request: … completed` y `/exit` vuelve al shell con código 0. La demo automática de lo mismo: `uv run python scripts/demo_interactive_shell.py` → `demo: PASS`.
 
+### Copiar texto de la conversación
+
+La pantalla completa recibe el ratón, así que la terminal no selecciona por su cuenta. Para sacar texto (una respuesta, un aviso, la caja de aprobación) sin capturas:
+
+- **Con el ratón:** selecciona el texto dentro de la conversación o de la caja y suelta el botón. Se copia solo y un aviso dice `copy: copied N chars to the clipboard`.
+- **`/copy`:** el último bloque que se ve. **`/copy all`:** toda la conversación de esta sesión en la pantalla. **`/copy file`:** lo mismo, a un fichero.
+- Se copia lo que se ve: saneado y con las credenciales enmascaradas, nunca el texto original del proveedor. No se envía nada ni se pide aprobación.
+- Sale por la herramienta del sistema que haya (`pbcopy` en macOS, `clip` en Windows, `wl-copy` o `xclip` en Linux) y, además, por OSC 52 para las terminales que lo admiten (Terminal.app no lo admite). Si ninguna herramienta lo toma, se guarda en `HARNESS_DATA_DIR/copies/<sesión>/copy-….txt` (solo legible por ti) y la línea da la ruta: `copy: could not reach the clipboard: …; saved to …`.
+- En `--plain` la conversación es texto de la terminal: se selecciona con ella.
+
+Prueba en un minuto: `HARNESS_PROVIDER=mock uv run python main.py chat`, escribe `hola`, luego `/copy`, y pega (Cmd+V / Ctrl+V) en otra aplicación: debe salir la respuesta del Mock. Después selecciona con el ratón una línea de la respuesta y pégala.
+
 ### Comprobación de salida con Copilot real [no verificado]
 
 Sigue el §5 de `copilot.md`: `HARNESS_PROVIDER=copilot_web`, `session create`, `ask` con `Responde solo con la palabra ALFA.`, y otra terminal con `BETA` en la misma sesión.

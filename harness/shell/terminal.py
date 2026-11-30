@@ -16,6 +16,7 @@ import threading
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
@@ -86,6 +87,9 @@ class ShellState:
     sessions: Callable[[], list[str]] | None = None  # what /sessions lists; sets /resume numbers
     # command-completion D2: harness data for the list under the input, read between actions.
     completion: Callable[[], CompletionData] | None = None
+    # shell-tui D7 (revised 2026-11-30): where a copy that no clipboard took is saved, the
+    # folder of the session held now under the data directory. Computed, no database read.
+    copies: Callable[[], Path] | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,16 @@ class ApprovalTerminal(Protocol):
 
     def expect_approval(self, shown: str, header: list[str], content: list[str],
                         details: list[str] | tuple[str, ...] = ()) -> None: ...
+
+
+@runtime_checkable
+class CopyingTerminal(Protocol):
+    """A terminal that keeps what it shows and copies it out (shell-tui D7, revised): the
+    newest block (`last`), the whole session (`all`) or the whole session to a file
+    (`file`), each exactly as shown. A plain terminal's text is the terminal's own, and so
+    is its selection."""
+
+    def copy_shown(self, which: str) -> None: ...
 
 
 @runtime_checkable

@@ -20,7 +20,8 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/run {}", "/run --cwd {} x", "/run --timeout {} x",  # code-run: refused
              "/detail {}", "/output {}",  # loop-prompt-economy D3, D6
              "/remember {}", "/remember --type {} x",  # memory-remember
-             "/recall {}"]  # memory-recall
+             "/recall {}",  # memory-recall
+             "/copy {}"]  # shell-tui D7, revised 2026-11-30
 
 
 def test_every_command_that_takes_arguments_is_covered():

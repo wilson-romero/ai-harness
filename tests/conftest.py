@@ -95,6 +95,18 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
         request.getfixturevalue("edge_ready")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_clipboard(monkeypatch: pytest.MonkeyPatch,
+                       tmp_path_factory: pytest.TempPathFactory) -> None:
+    """No test reaches the system's clipboard (shell-tui D7): `pbcopy` is looked for in an
+    empty folder, never /usr/bin, and `clip` needs a SYSTEMROOT, which no test's search takes
+    from the real environment on POSIX. A test that plants its own tool says so."""
+    from harness.shell import clipboard
+
+    monkeypatch.setattr(clipboard, "USR_BIN_DIR", str(tmp_path_factory.mktemp("no-usr-bin")))
+    monkeypatch.delenv("SYSTEMROOT", raising=False)
+
+
 @pytest.fixture(scope="session")
 def edge_ready(tmp_path_factory: pytest.TempPathFactory) -> str:
     """Edge's version, or a visible skip when Edge genuinely cannot be launched here."""

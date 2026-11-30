@@ -63,7 +63,60 @@ Cada `[x]` lleva su recibo debajo, con fecha y plataforma. Los oráculos se nomb
     - después: 0 de 45 con la carga de CPU (las dos, junto con la del doble clic), 0 de 30 con el bucle ralentizado, y la unitaria pasa con el envío retrasado 1 s;
     - controles negativos (mutantes del producto): Ctrl+C cierra la pantalla → `1 failed` (en las dos); una petición enviada e interrumpida queda `failed`, no `uncertain` → `1 failed`;
     - sin carga: los 16 ficheros que usan `tui_support.py` y `test_chat_tui_terminal.py`, 410 passed; tanda `-m "not edge and not copilot"` con `caffeinate -i`: `3002 passed, 247 deselected in 455.36s`, código 0; `openspec validate --all --strict` → 31 passed; `public-safety: PASS`. Edge no se ejecutó: no toca el proveedor ni el navegador.
-- [ ] 4.6 Windows (Wilson): lo que dice «Supuestos de Windows» en `design.md`. Además, en Windows PowerShell 5.1 (`powershell.exe`) y en 7 (`pwsh`), las líneas de `respuestas.json` del README: `Get-Content -Raw $w\respuestas.json` debe empezar por `{` y `(Get-Content -Raw $w\respuestas.json | ConvertFrom-Json).'tarea: architecture-memory/extract'.GetType().Name` debe dar `String`; y `/skill architecture-memory` debe llegar a la caja de aprobación. Resultado: PASS, FAIL o NOT RUN con lo que se vio.
+- [x] 4.12 Copiar texto de la conversación (fallo de uso, rama `bugfix/chat-copy-text`; `design.md` D7, «Revertido en parte el 2026-11-30»; spec «Copiar lo que se muestra»). Hecho cuando `/copy`, `/copy all`, `/copy file` y una selección con el ratón dejan el texto mostrado en el portapapeles, o en un fichero de `HARNESS_DATA_DIR/copies/<sesión>/` si no hay herramienta, y Ctrl+C sigue interrumpiendo. Oráculo: `tests/unit/test_shell_clipboard.py` y `tests/unit/test_shell_tui_copy.py` (herramientas falsas: ninguna prueba ejecuta `pbcopy`, `clip` ni `xclip`, y las de `clipboard.py` fallan si se llega a `subprocess.run`); `test_every_command_of_d10_and_nothing_else` cuenta `/copy`; `tests/unit/test_portability.py` (sin ramas por plataforma). Doc: README (tabla de comandos y formas cortas) y runbook («Copiar texto de la conversación»).
+  - Recibo (2026-11-30, macOS arm64, Python 3.14.8): las pruebas nuevas fallaron antes del código (colección sin `harness.shell.clipboard`; `unknown command /copy`; `HarnessApp` sin `clipboard=`) y pasan después. Controles negativos, aplicados con un guion fuera del repositorio (mutación, prueba, restauración), 10 de 10 → `failed`:
+    - el `| ` sin quitar y sin OSC 52 → `test_copy_takes_the_newest_block_as_shown_redacted`;
+    - la línea `/copy` dentro de lo copiado → `test_copy_all_takes_the_session_before_the_line`;
+    - el código de salida ignorado → `test_a_tool_that_fails_or_hangs_gives_way_to_the_next`;
+    - sin `on_text_selected` → `test_a_mouse_selection_released_is_copied`;
+    - fichero escrito aunque el portapapeles lo tomara, y sin fichero de respaldo → `test_deliver_says_in_one_line_what_happened`;
+    - `clip` en UTF-8 → `test_clip_takes_utf16_with_its_mark`;
+    - fichero 0644 → `test_the_copy_file_is_owner_only_under_the_given_folder`;
+    - `/copy` en texto plano por la vía de la pantalla → `test_copy_in_plain_text_points_to_the_terminal`.
+  - El control estructural `tests/security/test_workspace_run_structure.py` dijo NO en la primera pasada de la puerta: la conversación no tenía ningún proceso fuera de `/run`, y `clipboard.py` añade uno. No se esquiva moviendo el módulo. La excepción tiene nombre (`SHELL_ALLOWED`: solo `clipboard.py`, `import subprocess` y una `run`) y la fija `test_the_clipboard_runs_only_its_fixed_tools`: una sola `subprocess.run`, sin `shell`, el texto por `input` y como programas solo los de `TOOLS` con sus argumentos fijos. Controles negativos: `shell=True` en `run_tool` → `2 failed`; `import subprocess` en `tui.py` → `1 failed`.
+  - Revisión independiente de #71 (`07b19b2`), corregida en la misma rama y con las pruebas primero (`design.md` D7, «Endurecida tras la revisión independiente de #71»; `SECURITY.md`, «Copiar lo que se muestra»). Oráculos:
+    - **ALTA 1, programa de la carpeta:** `test_a_tool_in_the_current_folder_is_never_found`, `test_a_tool_inside_the_launch_or_work_folder_is_refused`, `test_a_batch_file_is_never_a_tool`, `test_pbcopy_and_clip_come_only_from_their_system_folder`, `test_the_search_is_frozen_at_start`.
+    - **MEDIA 2, entorno:** `test_the_environment_passed_is_the_whitelist_frozen_at_start` y la ejecución real de `_run` (una variable de token sintética no llega).
+    - **MEDIA 3, estructura:** `test_the_clipboard_names_subprocess_only_plainly`, `test_the_clipboard_runner_is_one_call_with_a_timeout_stdin_and_no_shell`, `test_only_the_clipboard_reaches_its_runner`, `test_the_clipboard_tools_are_the_table_with_its_fixed_words`, y `test_the_runner_starts_the_program_alone_with_the_text_on_stdin` / `test_the_runner_keeps_its_timeout` / `test_the_runner_takes_only_a_tool_of_the_table`, que ejecutan `_run` con el Python de la prueba leyendo un guion por la entrada estándar.
+    - **BAJAS:** `test_copy_twice_copies_the_reply_both_times`, `test_an_unexpected_failure_still_ends_with_one_line`, `test_a_long_text_skips_osc52_and_says_so`, `test_the_copy_file_is_capped_and_says_so`, `test_copy_file_sends_nothing_to_the_terminal`, `test_a_linked_copies_folder_is_refused`, `test_the_tool_runs_off_the_screen_thread_in_a_worker_that_cannot_end_the_app`, `test_a_click_copies_nothing_and_says_nothing`.
+    - **Ctrl+C durante una copia:** `test_ctrl_c_still_interrupts_while_a_copy_runs`.
+  - Recibo (2026-11-30, macOS arm64): las pruebas nuevas fallaron antes del código, por la colección sin `search_at_start` y `locate`, y por 3 fallos de la pantalla (el segundo `/copy`, el fallo inesperado y OSC 52 sin tope); las de pantalla que ya pasaban quedan como fijación. Mutantes, 25 de 25 → `failed` (guion fuera del repositorio):
+    - (R1) `conversation.py` importa `_run`;
+    - (R2) argv tomado de una variable;
+    - (R3) el texto en argv;
+    - (R4) `import subprocess as sp`;
+    - (R5) `getattr(subprocess, 'run')`;
+    - (R6) `r = subprocess.run`;
+    - (R7) entradas relativas del PATH;
+    - (R8) sin `timeout`;
+    - (R9) `shutil.which`;
+    - (R10) todo el entorno;
+    - (R11) entorno vacío;
+    - (R12) sin DEVNULL;
+    - (R13) sin rechazar la carpeta de trabajo;
+    - (R15) `pbcopy` desde el PATH;
+    - (R16) enlaces seguidos;
+    - (R17) sin tope del fichero;
+    - (R18) las vueltas de `/copy` cuentan;
+    - (R19) sin captura general;
+    - (R20) OSC 52 sin tope;
+    - (R21) copia en el hilo de la pantalla;
+    - (R22) `exit_on_error` por defecto;
+    - (R23) un clic copia texto vacío;
+    - (R24) sin `LC_CTYPE`;
+    - (R25) OSC 52 con `/copy file`;
+    - (R26) `_run` acepta cualquier herramienta.
+
+    La puerta rápida sobre `5bdaa3c` dijo NO una vez: `test_the_cli_does_not_import_the_sdk_for_other_commands` vio que importar `find_on_path` de `workspace/run.py` cargaba el SDK de MCP en toda orden de la CLI. `find_on_path` pasa, sin cambios, a `harness/workspace/lookup.py`, y `run.py` lo importa de ahí (sigue siendo `run.find_on_path`).
+    El rechazo de `.bat`/`.cmd` por sufijo es una segunda defensa equivalente: `find_on_path` con `PATHEXT` vacío nunca añade extensión, y `clip` es siempre `.exe`.
+  - Re-revisión independiente de #71 (`768af4e`, «merge sí» con restos), tras fusionar `origin/develop` (`f8120df`, sin conflictos). Pruebas primero:
+    - **MEDIA, `_run` comprueba la herramienta y no el programa:** ahora `_run(tool, data, search, refused)` busca el programa él mismo y `Clipboard` no tiene `find`. Oráculos: `test_the_runner_takes_no_program_and_only_a_tool_of_the_table` (la llamada del revisor da `TypeError`; un `sh` plantado en el PATH no corre con ningún nombre), `test_the_board_has_no_way_to_name_a_program`, `test_the_runner_never_starts_a_planted_tool_in_a_refused_folder`, la prueba de estructura del ejecutor (argumentos `tool, data, search, refused`; `program = locate(...)` como única ligadura) y `test_no_test_reaches_the_system_pbcopy` (guarda de la suite). Las ejecuciones reales usan un `xclip` de la prueba en un PATH congelado (solo POSIX: lo arranca su línea `#!`).
+    - **BAJA, fijar la ruta real y la carpeta de trabajo:** `test_a_link_on_the_path_into_the_work_folder_is_refused` (también con la carpeta de trabajo nombrada por un enlace), `test_the_screen_tells_the_runner_to_refuse_the_work_folder` y `test_a_tool_planted_in_the_work_folder_on_the_path_is_never_started` (arrancado en otro sitio, `/workspace` a una carpeta con un `xclip` plantado que está en el PATH: no corre, la copia va al fichero; control: sin esa carpeta de trabajo, corre).
+    - **BAJA, huecos del escáner:** 15 muestras nuevas en `test_the_oracle_flags_every_form`. Ningún código existente del harness las dispara.
+    - Recibo (2026-11-30, macOS arm64): 17 pruebas en rojo antes del código. Mutantes, 13 de 13 → `failed` (guion fuera del repositorio): sin `refused` en `_run`; sin la ruta real; la carpeta de trabajo sin resolver; sin rechazar herramientas ajenas a la tabla; sin el `TypeError`; `usr_bin` fijo en `/usr/bin`; todo el entorno; `_copy_out` sin la carpeta de trabajo; y el escáner sin `fork`, sin `__import__`/`import_module`, sin `webbrowser`/`importlib`, sin `webbrowser.open*` y sin `spawn*e`. Dos sobrevivieron a la primera pasada (la carpeta de trabajo por enlace y `usr_bin` fijo) y las mataron dos aserciones nuevas.
+    - Aviso: antes de la guarda de la suite, una pasada en rojo de la prueba del `xclip` plantado llegó al `/usr/bin/pbcopy` real de la máquina de desarrollo con el texto sintético del Mock. La guarda lo impide desde entonces.
+  - Tres pruebas existentes cambian por el comando nuevo: la cuenta de comandos (`test_shell_parser.py`, `test_shell_input.py`, la lista de `/` en `test_shell_tui_completion.py`, de 21 a 22) y `/c`, que ya no es solo `/context`.
+- [ ] 4.6 Windows (Wilson): lo que dice «Supuestos de Windows» en `design.md`. Además, en Windows PowerShell 5.1 (`powershell.exe`) y en 7 (`pwsh`), las líneas de `respuestas.json` del README: `Get-Content -Raw $w\respuestas.json` debe empezar por `{` y `(Get-Content -Raw $w\respuestas.json | ConvertFrom-Json).'tarea: architecture-memory/extract'.GetType().Name` debe dar `String`; y `/skill architecture-memory` debe llegar a la caja de aprobación. En Windows Terminal (4.12): una pregunta con el Mock cuya respuesta lleve acentos, `/copy` y pegar en el Bloc de notas debe dar el mismo texto (`clip` recibe UTF-16), y seleccionar con el ratón y soltar debe copiar igual. Resultado: PASS, FAIL o NOT RUN con lo que se vio.
 
 ## 5. Archivo
 

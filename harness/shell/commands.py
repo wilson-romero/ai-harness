@@ -36,6 +36,8 @@ RECALL = "recall"  # /recall: on, off, or prefs on|off (memory-recall D8)
 RECALL_WORDS: tuple[str, ...] = ("on", "off", "prefs")
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
+COPY = "copy"  # /copy: what to copy (shell-tui D7, revised): one of COPY_WORDS
+COPY_WORDS: tuple[str, ...] = ("all", "file")
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,12 @@ TABLE: tuple[CommandSpec, ...] = (
                 "what this session shows of its work (nothing is sent)", positional=(OUTPUT,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
+    # shell-tui D7 (revised 2026-11-30): what the screen shows, as shown (redacted), to the
+    # clipboard, else to a file under the data directory; nothing is sent.
+    CommandSpec("copy", 0, 1, "/copy [all|file]",
+                "copy the newest block shown to the clipboard (all: this session's whole "
+                "conversation; file: save it under the data folder instead); nothing is sent",
+                positional=(COPY,)),
     CommandSpec("exit", 0, 0, "/exit", "leave (end of input leaves too)"),
 )
 
@@ -171,6 +179,7 @@ Short forms: the start of a command's name is enough when only one command start
 and /run have no short form.
 In the full screen, / opens a list of the commands and their arguments: tab or the arrows and
 enter complete, esc closes it; nothing is sent until enter is pressed with the list closed.
+There, text selected with the mouse is copied when the button is released, as /copy copies.
 Ctrl+C interrupts a question in progress; it is never resent. Ctrl+C at the approval prompt
 leaves the approval undecided. At that prompt, n asks for the word reject to confirm; any other
 answer leaves the approval pending."""
