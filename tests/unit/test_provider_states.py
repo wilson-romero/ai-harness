@@ -109,9 +109,10 @@ async def test_a_prompt_proved_not_sent_fails_as_not_sent_and_leaves_the_session
     service, _, sid = scripted(make_service, raise_after=PromptNotSent("no question appeared"))
     response = await service.ask(sid, "q")
     assert response.status == "failed" and response.error_code == "not_sent"
-    assert response.detail.startswith("not sent: no question appeared")
-    assert "nothing reached the provider" in response.detail
-    assert "you can repeat the message" in response.detail
+    # Owner's decision of 2026-11-30 (D13, limit 3): never a certainty, always where to look.
+    assert response.detail == (
+        "probably not sent: no question appeared. Look at the Edge window: if your message is "
+        "not there, repeat it; if it is there, do not repeat it (its answer stays in Edge)")
     assert states(conn) == (["failed"], ("created", None))
     assert [r[0] for r in conn.execute("SELECT error_code FROM requests")] == ["not_sent"]
 

@@ -92,9 +92,12 @@ class LLMResponse(_Contract):
     error_code: str | None = None
 
 
-# The error code of a request whose prompt provably never left (copilot-turn-speed D13): the
-# request failed, nothing reached the provider, and the person may repeat it.
+# The error code of a request whose prompt, by everything the page showed, never left
+# (copilot-turn-speed D13): the request failed and the session is unchanged. A page can still
+# hide a prompt it took (D13, limit 3), so the person is told where to look before repeating.
 NOT_SENT = "not_sent"
+NOT_SENT_ADVICE = ("Look at the Edge window: if your message is not there, repeat it; if it is "
+                   "there, do not repeat it (its answer stays in Edge)")
 
 
 class HistoryEntry(_Contract):

@@ -79,6 +79,8 @@
     hold_post=0         with hold_ms, nothing is sent: after N ms the prompt is still in the
                         editor and the send control is usable again (default 1: the prompt
                         reaches the server when the hold starts)
+    hold_ignore=0       with hold_ms, a press while holding is taken and sends the prompt again
+                        (default 1: presses are ignored while holding)
     insert_on_send=R    a press sends nothing and inserts an older turn of role R (user or
                         assistant) at the top of the thread 300 ms later; nothing is sent
     mangle_on_send=1    a press sends nothing and turns the editor's text to upper case (the
@@ -181,6 +183,7 @@
   const holdMs = Number(params.get("hold_ms") || 0);
   const holdMark = params.get("hold_mark") || "disabled";
   const holdPost = params.get("hold_post") !== "0";
+  const holdIgnore = params.get("hold_ignore") !== "0";
   const insertOnSend = params.get("insert_on_send") || "";
   const mangleOnSend = params.get("mangle_on_send") === "1";
   let holding = false;
@@ -427,7 +430,7 @@
   }
   async function submit() {
     if (performance.now() < busyUntil) return;  // still switching back: nothing happens
-    if (holding) return;
+    if (holding && holdIgnore) return;  // hold_ignore=0: a press while holding sends again
     const prompt = composer.value;
     if (!prompt) return;
     const sentMode = modesShape ? mode : null;

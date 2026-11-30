@@ -37,6 +37,13 @@ ENTER = {"composer": {"css": "#synthetic-composer"}, "send_with": "enter",
          "code_language": {"test_id": "synthetic-code-identity"}}
 
 
+# The exact screen text of `not_sent` (owner's decision of 2026-11-30, D13 limit 3).
+NOT_SENT_DETAIL = (
+    "probably not sent: the page still holds the prompt and shows no question after two key "
+    "presses. Look at the Edge window: if your message is not there, repeat it; if it is "
+    "there, do not repeat it (its answer stays in Edge)")
+
+
 def setup(data_dir, method: str) -> dict[str, str]:
     """The measurement with reuse and the fast end on, sent by the button or by Enter; the
     page's matching parameters."""
@@ -117,7 +124,7 @@ async def test_a_page_that_ignores_both_presses_is_not_sent(talk, copilot_app, d
         await asyncio.sleep(max(0.0, 12.5 - took))  # the third question after the busy time
         assert second.status is RequestStatus.FAILED, second.detail
         assert row(t, second.request_id) == ("failed", "not_sent")
-        assert "not sent" in second.detail and "you can repeat the message" in second.detail
+        assert second.detail == NOT_SENT_DETAIL, second.detail
         assert session_status(t, s) == "active"
         assert t.timings[1].outcome == "not_sent"
         third = await t.ask(s, "tres ZQX-END-3")
@@ -319,3 +326,39 @@ async def test_indented_prompts_go_through_the_feed_editor(talk, copilot_app, da
             r = await t.ask(s, f"{text} ZQX-END-{n}" if n != 3 else f"ZQX-END-{n} {text}")
             assert r.status is RequestStatus.COMPLETED, (n, r.detail)
     assert copilot_app.prompt_count == len(SPACED)
+
+
+# -- the documented limit of `not_sent` (D13, limit 3; re-review of PR #69) --------------------
+
+
+async def test_limit_a_page_that_holds_a_sent_prompt_unmarked_is_called_probably_not_sent(
+        talk, copilot_app, data_dir, monkeypatch):
+    """Pinned limit: the page sends at once but keeps the prompt in an editable editor, with the
+    send control enabled, ignores presses and shows nothing for 10 s. Nothing on the page tells
+    it from a lost press, so at 8 s it is reported `not_sent` though the server has it. The
+    owner kept the timing (2026-11-30); the message never claims certainty and says to look in
+    Edge before repeating."""
+    calls = presses(monkeypatch)
+    setup(data_dir, "button")
+    async with talk(copilot_app.url(hold_ms="10000", hold_mark="none", hold_ignore="1")) as t:
+        s = t.session()
+        second, took = await second_question(t, s)
+        assert second.status is RequestStatus.FAILED, second.detail
+        assert row(t, second.request_id) == ("failed", "not_sent")
+    assert second.detail == NOT_SENT_DETAIL
+    assert took < 15, took
+    assert len(calls) == 1 + 2
+    assert copilot_app.prompt_count == 2  # the server did get it: the limit
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "known duplicate, the same on develop (tasks 17.3): a page that sends, keeps the prompt in "
+    "an editable editor with nothing marked and takes a second press sends it twice; nothing "
+    "on the page tells it from a lost press"))
+async def test_limit_a_page_that_takes_a_second_press_while_it_holds_gets_the_prompt_once(
+        talk, copilot_app, data_dir):
+    setup(data_dir, "button")
+    async with talk(copilot_app.url(hold_ms="6000", hold_mark="none", hold_ignore="0")) as t:
+        s = t.session()
+        await second_question(t, s)
+    assert copilot_app.prompt_count == 2

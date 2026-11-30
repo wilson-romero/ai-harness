@@ -42,11 +42,12 @@ class ProviderUncertain(ProviderError):
 
 
 class PromptNotSent(ProviderError):
-    """The key press happened, but the provider proved the prompt never left (change
-    copilot-turn-speed, D13): no question appeared and the editor typed into still holds
-    exactly the prompt, with nothing else changed. Nothing reached the remote side and
-    nothing was resent; the person may repeat it. Never raised when the state is in doubt:
-    that stays `ProviderUncertain`."""
+    """The key press happened, but everything the page shows says the prompt never left
+    (change copilot-turn-speed, D13): after two presses no question appeared and the editor
+    typed into is still the page's, holding exactly the prompt and taking presses, with
+    nothing else changed. Nothing was resent. A page that took the prompt without showing it
+    cannot be told apart (D13, limit 3), so the person is told to look before repeating.
+    Never raised when the state is in doubt: that stays `ProviderUncertain`."""
 
 
 class RemoteConversationTaken(ProviderUncertain):

@@ -175,7 +175,7 @@ def test_m3_a_lost_key_press_is_repeated_only_once(cli, env, data_dir, app, monk
     # thread unchanged prove it never left: `failed`/`not_sent` about 8 s after the first
     # press, not `uncertain` at the deadline. Still pressed only twice.
     assert request_states(data_dir, session) == ["failed"], err
-    assert "not sent" in err and "you can repeat the message" in err
+    assert "probably not sent" in err and "if your message is not there, repeat it" in err
     assert time.monotonic() - started < 45
     assert len(calls) == 2 and app.prompt_count == 0
 

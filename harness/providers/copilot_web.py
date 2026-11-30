@@ -1541,14 +1541,12 @@ class _Turn:
                 if unchanged and waited >= RESUBMIT_AFTER_S:
                     if resubmitted:
                         raise PromptNotSent(
-                            f"no question appeared on the page {round(waited)} s after a "
-                            "second key press, and the editor typed into is still the page's "
-                            "editor, holding exactly the prompt and taking presses, so it "
-                            "never left"
+                            "the page still holds the prompt and shows no question after two "
+                            "key presses"
                         )
                     resubmitted = True  # the prompt never left: press once more, never again
                     self.events.warn(
-                        "the key press was lost (no question appeared on the page and the "
+                        "the key press seemed lost (no question appeared on the page and the "
                         "editor still held the prompt); it was pressed once more"
                     )
                     await self.submit(composer)

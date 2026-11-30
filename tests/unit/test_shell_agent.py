@@ -351,7 +351,7 @@ def test_a_prompt_that_never_left_stops_the_loop_and_says_it_can_be_repeated(con
                                                                              mcp):
     """copilot-turn-speed D13: the provider proved the turn's prompt never left. The loop
     stops as for any reply that did not complete, the turn's request is `failed` with
-    `not_sent`, and the person is told nothing reached the provider and it can be repeated."""
+    `not_sent`, and the person is told where to look before repeating it."""
     provider = LoopMock({turn(1): plan_reply(ALPHA), turn(2): plan_reply(BETA)}, not_sent=2)
     terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE])
     assert provider.calls == 2  # never resent
@@ -359,8 +359,10 @@ def test_a_prompt_that_never_left_stops_the_loop_and_says_it_can_be_repeated(con
     assert statuses_of_turns(conn) == ["completed", "failed"]
     codes = [r[0] for r in conn.execute("SELECT error_code FROM requests ORDER BY started_at")]
     assert codes == [None, "not_sent"]
-    assert "ended as failed: not sent:" in terminal.text
-    assert "nothing reached the provider; you can repeat the message" in terminal.text
+    assert "ended as failed: probably not sent:" in terminal.text
+    assert ("if your message is not there, repeat it; if it is there, do not repeat it"
+            in terminal.text)
+    assert "nothing reached" not in terminal.text
     assert "repeating the command starts the whole loop again from turn 1" in terminal.text
     assert "never read or resent" not in terminal.text
 
