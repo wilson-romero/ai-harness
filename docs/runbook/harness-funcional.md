@@ -239,6 +239,8 @@ Ya no valen las preferencias permanentes de la persona que recibiste antes en es
 
 Si la conversación nunca recibió una sección (apagaste antes de preguntar, o tras `/new`), no va nada. Con `/recall off` es lo único que va además de tu pregunta: nada del vault.
 
+Las preferencias apagadas tampoco van como dato. En una sesión de proyecto, la nota de la preferencia sale del bloque del proyecto, y la línea `context:` la nombra: `omitted preference: Memoria-CC/feedback_… (preferences off)`. La misma línea de retirada va también con las preferencias encendidas si ya no queda ninguna que enviar, por ejemplo porque borraste la nota o la editaste fuera del harness. Si quedan algunas pero no las mismas que la conversación recibió la última vez, la sección va entera y, antes de ella, otra línea fija: `Las preferencias permanentes de la persona que van abajo sustituyen a las que recibiste antes en esta conversación: las que ya no estén ya no valen.`
+
 **Prueba del dueño con Copilot real (A.12): NOT RUN.** A mano, en el SHA del merge, con tu vault y Copilot. Es la repetición de la prueba del 2026-11-29:
 
 1. `uv run python main.py chat`, `/new demo-alpha` (o un proyecto tuyo).

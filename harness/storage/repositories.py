@@ -249,24 +249,32 @@ def completed_in_remote(conn: sqlite3.Connection, session_id: UUID) -> int:
     return int(row[0])
 
 
-def preferences_in_conversation(conn: sqlite3.Connection, session_id: UUID) -> bool:
-    """memory-recall D14: whether a section of the owner's preferences went with a request of
-    the session's remote conversation as the provider keeps it: from the request that bound
-    it onwards, or, with none bound yet, any request of the session (the turns the service
-    expects there are counted the same way). Read from the provenance rows (D13): no text.
-    Any state counts, an uncertain or failed request too: the section may have arrived."""
-    row = conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM request_context c"
-        " JOIN requests r ON r.request_id = c.request_id"
-        " WHERE r.session_id = ? AND c.part = 'preference' AND ("
-        "  (SELECT remote_ref FROM sessions WHERE session_id = ?) IS NULL"
-        "  OR r.started_at >= ("
+def preferences_received(conn: sqlite3.Connection, session_id: UUID, *,
+                         bound_only: bool) -> frozenset[tuple[str, str]] | None:
+    """memory-recall D14: the preferences (path, sha256) of the last section the session's
+    remote conversation received, or None when it received none. Read from the provenance
+    rows (D13), never text. Only a request the provider got or may have got counts
+    (`completed`, `uncertain`), and only within the conversation in use: from the request
+    that bound it onwards; with none bound, every request of the session when the provider
+    keeps one conversation per session (`bound_only` False: it reports none), and none when
+    it reports them (`bound_only` True: each such question opened its own)."""
+    sid = str(session_id)
+    rows = conn.execute(
+        "WITH conversation AS (SELECT r.request_id, r.started_at FROM requests r"
+        " WHERE r.session_id = ? AND r.status IN (?, ?) AND CASE"
+        "  WHEN (SELECT remote_ref FROM sessions WHERE session_id = ?) IS NULL THEN NOT ?"
+        "  ELSE r.started_at >= ("
         "   SELECT b.started_at FROM audit_events a JOIN requests b ON b.request_id = a.request_id"
         "   WHERE a.session_id = ? AND a.event_type = 'session.bound' AND a.outcome = 'ok'"
-        "   ORDER BY a.created_at DESC LIMIT 1)))",
-        (str(session_id), str(session_id), str(session_id)),
-    ).fetchone()
-    return bool(row[0])
+        "   ORDER BY a.created_at DESC LIMIT 1) END)"
+        " SELECT note_path, sha256 FROM request_context WHERE part = 'preference'"
+        " AND request_id = (SELECT v.request_id FROM conversation v"
+        "  WHERE EXISTS (SELECT 1 FROM request_context x WHERE x.request_id = v.request_id"
+        "   AND x.part = 'preference') ORDER BY v.started_at DESC LIMIT 1)",
+        (sid, RequestStatus.COMPLETED.value, RequestStatus.UNCERTAIN.value, sid,
+         int(bound_only), sid),
+    ).fetchall()
+    return frozenset((row[0], row[1]) for row in rows) if rows else None
 
 
 def completed_requests(conn: sqlite3.Connection, session_id: UUID) -> int:

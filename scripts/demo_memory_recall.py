@@ -165,6 +165,17 @@ def demo() -> list[str]:
         check("the provider already received them in this conversation" in text,
               "the /recall line did not say the provider already has them")
 
+        step("(5-NO) in demo-alpha, prefs off: the preference goes neither obeyed nor as data")
+        vault, data = fresh("retract-project")
+        text, provider = converse(vault, data, [
+            "/new demo-alpha", f"/remember {STYLE}", "primera", "/recall prefs off", "segunda"],
+            [CODE], show=False)
+        second = provider.prompts[1]
+        check(STYLE not in second and recall.PREFERENCES_RETRACTION in second
+              and block(second, "MEMORIA") is not None,
+              "with prefs off the project preference still went, or was not retracted")
+        check("(preferences off)" in text, "the context line did not name it as left out")
+
         step("(4-NO) a hostile preference leaves the box of a write as it was")
         boxes = []
         for name, lines in (("plain", []), ("hostile", [f"/remember --global {HOSTILE}"])):

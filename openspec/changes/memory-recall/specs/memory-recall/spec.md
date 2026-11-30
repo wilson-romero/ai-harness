@@ -122,6 +122,10 @@ Con vault configurado y la memoria encendida, las instrucciones del harness SHAL
 - **WHEN** la persona escribe `/recall prefs off` y pregunta en una sesión con una preferencia comprobada
 - **THEN** el envío no contiene la sección de preferencias y el panel dice que están apagadas
 
+#### Scenario: Una preferencia de proyecto apagada no va como dato
+- **WHEN** en una sesión de `demo-alpha` con una preferencia del proyecto la persona escribe `/recall prefs off` y pregunta
+- **THEN** el texto de la preferencia no está en ninguna parte del envío, tampoco en el bloque del proyecto, y la línea `context:` y `/context` la nombran como dejada fuera
+
 #### Scenario: Memoria apagada
 - **WHEN** la persona escribe `/recall off` y pregunta en una sesión de `demo-alpha`
 - **THEN** el envío no contiene preferencias, arranque, bloque del proyecto, línea de memoria ni herramientas `memory.*`, y `/recall off` no envió nada
@@ -131,7 +135,7 @@ Con vault configurado y la memoria encendida, las instrucciones del harness SHAL
 - **THEN** la memoria sigue apagada en esa sesión
 
 ### Requirement: Apagar las preferencias tras enviarlas las retira
-Con las preferencias apagadas (`/recall prefs off` o `/recall off`) y una sección ya recibida por la conversación remota de la sesión, cada pregunta SHALL llevar en las instrucciones del harness una línea fija que dice que ya no valen; sin sección recibida, NO SHALL llevarla. `/recall prefs on` SHALL volver a enviar la sección entera, y el apagado SHALL decir en pantalla que el proveedor ya las recibió.
+Si la conversación remota de la sesión recibió una sección y la pregunta no envía ninguna, por el motivo que sea, la pregunta SHALL llevar en las instrucciones del harness una línea fija que dice que ya no valen; sin sección recibida, NO SHALL llevarla. Si envía una sección distinta de la última recibida, SHALL decir que la sustituye. `/recall prefs on` SHALL volver a enviar la sección entera.
 
 #### Scenario: Apagar las preferencias tras enviarlas las retira
 - **WHEN** una pregunta lleva una preferencia, la persona escribe `/recall prefs off` y hace dos preguntas más
@@ -144,6 +148,18 @@ Con las preferencias apagadas (`/recall prefs off` o `/recall off`) y una secci�
 #### Scenario: Memoria apagada tras enviarla
 - **WHEN** una pregunta de `demo-alpha` lleva una preferencia y la persona escribe `/recall off` y pregunta
 - **THEN** el envío es la línea de retirada y la pregunta, sin ninguna nota, línea de memoria ni fila de procedencia
+
+#### Scenario: Una preferencia que ya no existe se retira
+- **WHEN** una pregunta lleva una preferencia global, la nota se borra o se edita fuera del harness y la persona vuelve a la sesión y pregunta con las preferencias encendidas
+- **THEN** el envío no lleva la sección y sí la línea de retirada
+
+#### Scenario: Una sección más pequeña sustituye a la anterior
+- **WHEN** una pregunta lleva dos preferencias, una desaparece y la persona pregunta dos veces más
+- **THEN** la primera de esas preguntas lleva la sección con la que queda y la línea de sustitución antes de ella, y la segunda solo la sección
+
+#### Scenario: Solo cuenta lo que el proveedor pudo recibir
+- **WHEN** la solicitud que llevó la sección falló antes de enviarse, o fue a una conversación remota distinta de la atada
+- **THEN** la pregunta siguiente no lleva la línea de retirada
 
 ### Requirement: La persona ve qué memoria se envió
 La línea `context:` de cada pregunta, el panel y `/status` SHALL contar las preferencias enviadas y omitidas, los bytes del arranque y las notas del proyecto, y `/context` SHALL mostrar la sección de preferencias y el bloque de arranque tal como se enviarían, salvo los marcadores.
