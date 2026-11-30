@@ -206,6 +206,8 @@ def read_vault_file(file: VaultFile) -> bytes:
             file.inode,
         ):
             raise SkippedRead(file.relative, SKIP_CHANGED)
+        if info.st_nlink > 1:  # a second name made since the walk looked (review of #73)
+            raise SkippedRead(file.relative, SKIP_HARD_LINK)
         chunks: list[bytes] = []
         remaining = FILE_MAX_BYTES + 1
         while remaining > 0:

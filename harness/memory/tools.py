@@ -9,9 +9,10 @@ junction (file or folder), no hidden entry, nothing under `Memoria/Archivo/`, on
 nothing over the size limit. A path the model names is checked on its string first (no `..`,
 no `.`, no empty part, no absolute path, no `\\`, no `:`, no control), then each component
 must be one the folder lists, exactly (so another case of a name on a file system that
-ignores case is not that name), and only then is anything opened. The caller's `denied`
-refuses the names that are never read anywhere (the work folder's list: `.env`, keys,
-credentials), and its `provenance` says which notes are the owner's checked preferences.
+ignores case is not that name), and only then is anything opened. A name of a secret is
+never read (`denied_name`, on every route), and neither is what the caller's `denied`
+refuses (the work folder's list); `provenance` says which notes are the owner's checked
+preferences, which `prefs_off` keeps out.
 
 What they return is foreign text for the results block of the loop: the harness's own line
 first, then every line of the vault after `| `, cleaned of control characters, redacted, with
@@ -36,6 +37,7 @@ from harness.memory.paths import (
     PROJECTS_DIR,
     SKIP_ARCHIVE,
     SKIP_HIDDEN,
+    WALK_MAX_FILES,
     SkippedRead,
     VaultFile,
     _dir_skip_reason,
@@ -67,6 +69,8 @@ CODES = (
     "offset_out_of_range",
     "timeout",  # cut by its time
     "interrupted",  # cut by Ctrl+C or the plan's deadline
+    "prefs_off",  # the owner's checked preference, while `/recall prefs off` holds
+    "recall_off",  # `/recall off` holds for the session now: nothing was read
 )
 
 # The arguments (D9, revised: every one bounded, so that both run by rule, code-mode A3-12).
@@ -82,6 +86,18 @@ READ_MAX_OFFSET = 100_000
 READ_MAX_OUTPUT_BYTES = 8192
 LINE_MAX_CHARS = 400
 LINE_CUT_MARK = " [… línea cortada]"
+# What a header or a row shows of a note's own fields: its frontmatter `type` and its path are
+# the note's text too, so they are cleaned like it and cut (independent review of #73, BAJA 1).
+FIELD_MAX_CHARS = 40
+SHOWN_PATH_MAX_CHARS = 200
+FIELD_CUT_MARK = "…"
+# The names never read in the vault (D17, revised by the independent review of #73, M1): the
+# reader only opens Markdown, so the work folder's list of exact names and of suffixes of key
+# files misses `credentials.md` or `server.key.md`. Compared without case, on each part of
+# the path, without its `.md`.
+DENIED_STEM_PREFIXES = ("credential", "secret", "password", "passwd", "contrase", ".env",
+                        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+DENIED_STEM_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".env")
 # What `id` may be: the `memory_id` of a note the harness wrote, or the handle a search
 # printed for any note (the first 12 hexadecimal digits of the SHA-256 of its vault path).
 MEMORY_ID_PATTERN = r"mem-[0-9a-f]{16}"
@@ -120,6 +136,21 @@ class _Refused(Exception):
 def _refusal(refused: _Refused) -> ToolAnswer:
     return ToolAnswer(refused.code, f"refused: {refused.code}: {refused.detail}",
                       skip=refused.skip)
+
+
+def denied_name(parts: tuple[str, ...]) -> bool:
+    """Whether a vault path names what is never read: a part whose name without `.md`, in
+    any case, starts like a credential or a secret, or ends like a key file."""
+    for part in parts:
+        name = part.casefold()
+        stem = name.removesuffix(NOTE_SUFFIX)
+        if stem.startswith(DENIED_STEM_PREFIXES) or stem.endswith(DENIED_STEM_SUFFIXES):
+            return True
+    return False
+
+
+def _refused_name(parts: tuple[str, ...], denied: Denied | None) -> bool:
+    return denied_name(parts) or (denied is not None and denied(parts))
 
 
 def handle(relative: str) -> str:
@@ -188,16 +219,37 @@ def _field(note: Note, name: str) -> str:
     return value if isinstance(value, str) and value else "-"
 
 
+def _encodable(text: str) -> str:
+    """A name that is not UTF-8 reaches Python with surrogates, which no provider takes."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _shown(text: str) -> tuple[str, int]:
     """One line of the vault as the model gets it: cleaned, redacted, withheld if it still
-    looks like a credential, the delimiters neutralised."""
-    line = safe_line(text)
+    looks like a credential (on the whole line, before any cut), the delimiters
+    neutralised."""
+    line = safe_line(_encodable(text))
     kept, withheld = _withheld(line.text)
     return neutralise_delimiters(kept), line.count + withheld
 
 
+def _cut(text: str, most: int) -> str:
+    return text if len(text) <= most else text[:most] + FIELD_CUT_MARK
+
+
+def _meta(note: Note, name: str) -> tuple[str, int]:
+    """A frontmatter field for a header or a row: shown as a line, then cut."""
+    text, count = _shown(_field(note, name))
+    return _cut(text, FIELD_MAX_CHARS), count
+
+
+def _shown_path(relative: str) -> tuple[str, int]:
+    text, count = _shown(relative)
+    return _cut(text, SHOWN_PATH_MAX_CHARS), count
+
+
 def _bytes(text: str) -> int:
-    return len(text.encode("utf-8"))
+    return len(text.encode("utf-8", "replace"))
 
 
 # -- memory.search --------------------------------------------------------------------------------
@@ -216,11 +268,12 @@ def _terms(raw: str) -> tuple[str, ...]:
 
 def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
                  provenance: Provenance | None = None,
-                 denied: Denied | None = None) -> ToolAnswer:
+                 denied: Denied | None = None, prefs_off: bool = False) -> ToolAnswer:
     """The notes that hold every term in their path, frontmatter or body, ordered as `memory
     search` orders them (matches desc, `updated` desc, path asc), one line each:
     `| <layer> <path> <handle> (<type>, <updated>) <matches>: <snippet>`, bounded by `limit`
-    and by SEARCH_MAX_OUTPUT_BYTES. `root` is the real vault root."""
+    and by SEARCH_MAX_OUTPUT_BYTES. `root` is the real vault root. `prefs_off`: `/recall
+    prefs off` holds, so the owner's checked preferences are left out and counted."""
     try:
         words = _terms(terms)
         if not isinstance(limit, int) or not 1 <= limit <= SEARCH_MAX_LIMIT:
@@ -229,9 +282,10 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         return _refusal(refused)
     walk = walk_vault(root)
     skipped = len(walk.skipped)
+    omitted = 0
     found: list[tuple[int, str, str, Note, bool]] = []
     for file in walk.files:
-        if denied is not None and denied(tuple(file.relative.split("/"))):
+        if _refused_name(tuple(file.relative.split("/")), denied):
             skipped += 1
             continue
         try:
@@ -242,9 +296,12 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         folded = f"{note.relative}\n{note.text}".casefold()
         if not all(term in folded for term in words):
             continue
+        preference = _is_preference(note, raw, provenance)
+        if preference and prefs_off:
+            omitted += 1
+            continue
         matches = sum(folded.count(term) for term in words)
-        found.append((matches, note.updated or "", note.relative, note,
-                      _is_preference(note, raw, provenance)))
+        found.append((matches, note.updated or "", note.relative, note, preference))
     found.sort(key=lambda hit: hit[2])
     found.sort(key=lambda hit: hit[1], reverse=True)
     found.sort(key=lambda hit: hit[0], reverse=True)
@@ -254,21 +311,29 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
     cut = False
     for matches, _updated, relative, note, preference in found[:limit]:
         snippet, replaced = _snippet(note.text, words)
-        snippet, withheld = _shown(snippet[:SNIPPET_MAX_CHARS])
-        path, path_count = _shown(relative)
+        # Withheld on the whole line, then cut: a cut never shows the start of a value.
+        snippet, withheld = _shown(snippet)
+        snippet = _cut(snippet, SNIPPET_MAX_CHARS)
+        path, path_count = _shown_path(relative)
+        kind, kind_count = _meta(note, "type")
         row = (f"| {layer(relative, preference)} {path} {handle(relative)} "
-               f"({_shown(_field(note, 'type'))[0]}, {note.updated or '-'}) {matches}: {snippet}")
-        if used + _bytes(row) + 1 > SEARCH_MAX_OUTPUT_BYTES - 256:  # room for the two lines
+               f"({kind}, {note.updated or '-'}) {matches}: {snippet}")
+        if used + _bytes(row) + 1 > SEARCH_MAX_OUTPUT_BYTES - 384:  # room for the other lines
             cut = True
-            break
+            continue  # a row that does not fit is left out; a shorter one may still fit
         rows.append(row)
         used += _bytes(row) + 1
-        redactions += replaced + withheld + path_count
+        redactions += replaced + withheld + path_count + kind_count
     more = len(found) - len(rows)
     head = (f"search: {len(rows)} result(s) for {len(words)} term(s), {more} more not shown, "
             f"{skipped} entr{'y' if skipped == 1 else 'ies'} skipped, {redactions} "
             "credential(s) withheld or redacted")
+    if omitted:
+        head += f", {omitted} preference(s) omitted (preferences off)"
     tail = []
+    if walk.truncated:
+        tail.append(f"[the vault walk stopped at {WALK_MAX_FILES} files: some notes were not "
+                    "searched]")
     if cut:
         tail.append(f"[output cut at {SEARCH_MAX_OUTPUT_BYTES} bytes; narrow the terms]")
     elif more:
@@ -358,10 +423,11 @@ def _by_id(root: Path, ident: str) -> VaultFile:
 def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
               offset: int = 1, limit: int = READ_DEFAULT_LINES,
               provenance: Provenance | None = None,
-              denied: Denied | None = None) -> ToolAnswer:
+              denied: Denied | None = None, prefs_off: bool = False) -> ToolAnswer:
     """The numbered lines of one note, by its vault `path` or by `ident` (exactly one),
-    from line `offset`, at most `limit` lines and READ_MAX_OUTPUT_BYTES. `root` is the real
-    vault root."""
+    from line `offset`, at most `limit` lines and READ_MAX_OUTPUT_BYTES, its header
+    included. `root` is the real vault root. `prefs_off`: `/recall prefs off` holds, so
+    the owner's checked preference is refused (`prefs_off`) whatever route named it."""
     relative = path
     try:
         if (path is None) == (ident is None):
@@ -372,13 +438,13 @@ def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
             raise _Refused("bad_arguments", f"limit goes from 1 to {READ_MAX_LINES}")
         if path is not None:
             parts = _check_path(path)
-            if denied is not None and denied(parts):
+            if _refused_name(parts, denied):
                 raise _Refused("denied_name", "this name is never read by the harness")
             file = _by_path(root, parts)
         else:
             file = _by_id(root, ident)
             relative = file.relative
-            if denied is not None and denied(tuple(file.relative.split("/"))):
+            if _refused_name(tuple(file.relative.split("/")), denied):
                 raise _Refused("denied_name", "this name is never read by the harness")
         try:
             note, raw = _load(file)
@@ -390,7 +456,12 @@ def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
         return ToolAnswer(answer.code, answer.text, skip=answer.skip,
                           relative=relative if refused.code not in ("bad_arguments",
                                                                     "unsafe_path") else None)
-    cleaned = safe_text(note.text)
+    preference = _is_preference(note, raw, provenance)
+    if preference and prefs_off:
+        return ToolAnswer("prefs_off", "refused: prefs_off: this note is one of the owner's "
+                          "dictated preferences, and /recall prefs off holds for the session",
+                          relative=file.relative)
+    cleaned = safe_text(_encodable(note.text))
     kept, withheld = _withheld(cleaned.text)
     lines = neutralise_delimiters(kept).split("\n")
     if lines and lines[-1] == "":
@@ -399,9 +470,14 @@ def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
     if offset > max(total, 1):
         return ToolAnswer("offset_out_of_range", f"refused: offset_out_of_range: the note has "
                           f"{total} lines", relative=file.relative)
-    preference = _is_preference(note, raw, provenance)
-    shown_path = _shown(file.relative)[0]
-    redactions = cleaned.count + withheld
+    shown_path, path_count = _shown_path(file.relative)
+    kind, kind_count = _meta(note, "type")
+    redactions = cleaned.count + withheld + path_count + kind_count
+    meta = (f"read: {shown_path} ({layer(file.relative, preference)}, {kind}, "
+            f"{note.updated or '-'})")
+    # The header counts in the bound: its fixed part now, and room for its span, its count
+    # and the continuation line.
+    budget = READ_MAX_OUTPUT_BYTES - _bytes(meta) - 256
     rows: list[str] = []
     used = 0
     last = offset - 1
@@ -411,16 +487,14 @@ def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
         if len(text) > LINE_MAX_CHARS:
             text = text[:LINE_MAX_CHARS] + LINE_CUT_MARK
         row = f"| {number:>6}  {text}".rstrip() if text else f"| {number:>6}"
-        if used + _bytes(row) + 1 > READ_MAX_OUTPUT_BYTES - 512:  # room for the two lines
+        if used + _bytes(row) + 1 > budget:
             cut = True
             break
         rows.append(row)
         used += _bytes(row) + 1
         last = number
     span = f"lines {offset}-{last} of {total}" if rows else f"no lines of {total}"
-    head = (f"read: {shown_path} ({layer(file.relative, preference)}, "
-            f"{_shown(_field(note, 'type'))[0]}, {note.updated or '-'}), {span}, "
-            f"{redactions} credential(s) withheld or redacted")
+    head = f"{meta}, {span}, {redactions} credential(s) withheld or redacted"
     tail = []
     if cut:
         tail.append(f"[output cut at {READ_MAX_OUTPUT_BYTES} bytes; continue with offset "
