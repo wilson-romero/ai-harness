@@ -111,6 +111,22 @@ Lo que el harness garantiza, comprobado por `tests/unit/test_memory_recall.py` y
 
 Lo que **no** garantiza: que un modelo real aplique una preferencia, o que no obedezca un texto del arranque (los marcadores son una mitigación; con Copilot real, NOT RUN). Tampoco que la procedencia valga en otro equipo o tras cambiar la clave local (`keys/mcp-args.key`): sin la clave, las preferencias pasan a ser datos. Ver `docs/security/known-debt.md` §21.
 
+### El modelo busca y lee la segunda memoria (change `memory-recall`, corte B)
+
+**Lo que cambia en lo que sale de la máquina.** Con un vault configurado y `/recall` encendido, el agente (un mensaje, `/agent`) y `/plan` ofrecen al modelo dos lecturas, `memory.search` y `memory.read`, **sin caja**: el modelo decide qué notas de tu vault busca y lee, y lo que devuelven va a Copilot en la vuelta siguiente sin que lo veas antes (decisión del dueño, design D11; `/output whole` lo muestra entero). Es más personal que la carpeta de trabajo: perfil, personas, diarios. Con vault, un mensaje va al agente **también sin carpeta de trabajo**. Lo que el harness garantiza, comprobado por `tests/unit/test_memory_tools.py` y `tests/unit/test_memory_tools_shell.py`:
+
+- **Solo dentro del vault.** La ruta se comprueba como texto antes de abrir nada (sin `..`, `.`, nombres ocultos, `\`, `:`, controles ni ruta absoluta), cada parte tiene que ser exactamente un nombre que la carpeta lista (otra mayúscula no vale), y se aplica el lector confinado de siempre: ni enlaces ni uniones (fichero o carpeta), ni enlaces duros, ni `Memoria/Archivo/`, solo Markdown, con tope de tamaño.
+- **Nombres que nunca se leen.** La lista cerrada de la carpeta de trabajo (`.env*`, `id_rsa*`, `*.pem`, `*.key`, `credentials*`…): `memory.read` responde `denied_name` y la búsqueda no los devuelve.
+- **Credenciales.** Todo pasa por el redactor (una clave privada se sustituye entera) y cada línea que aún parece una credencial se retiene, con el mismo detector que las preferencias y la salida de `/run`. De mejor esfuerzo: una contraseña en prosa pasa.
+- **Datos, no órdenes.** Lo que devuelven va dentro del bloque `RESULTADOS` con su aviso, cada línea tras `| `, con `<<<`/`>>>` neutralizados. Una nota leída nunca entra en la sección de preferencias. Una orden escrita en una nota que el modelo obedezca sigue pasando por su caja (`workspace.run`, `write`, `edit`).
+- **Con topes.** Términos: 64 caracteres y 10 palabras; resultados: 10 (hasta 20) y 4 KiB; lectura: 64 caracteres de ruta, 100 líneas (hasta 200) y 8 KiB.
+- **Se apaga.** Con `/recall off`, `memory.*` no está en el catálogo (un plan que las nombre se rechaza) y no se recorre el vault. La línea al abrir lo dice.
+- **Qué se guarda.** `memory_reads` (migración 022): código, motivo del lector, HMAC de la ruta, número de resultados y de credenciales retenidas. Nunca los términos, la ruta ni el texto. La historia de la conversación guarda, como siempre, la respuesta del modelo, y el plan que propone lleva sus términos.
+- **`memory` es un nombre reservado**: una lista MCP local que lo declare se rechaza.
+- **Un skill con `memory: project` no corre con `/recall off`**: se rechaza antes de enviar nada (tarea A.15).
+
+Lo que **no** garantiza: que una nota inyectada no consiga que el modelo **lea** otra nota y la envíe (es una lectura sin caja: lo aceptó el dueño; lo acotan los topes, la línea al abrir y `/recall off`), ni que el modelo no obedezca un texto de una nota (es una mitigación; con Copilot real, NOT RUN).
+
 ## Servidores MCP
 
 Lo que el harness garantiza con un servidor MCP:
