@@ -25,11 +25,18 @@ def _stored_text(conn) -> str:
     return "\n".join(chunks)
 
 
+# These scenarios are plain chat with the vault's memory. Since memory-recall cut B (D12), a
+# message with a vault is the agent (the memory reads are its tools); the agent off keeps the
+# chat these scenarios describe. The agent's side: tests/unit/test_memory_tools_shell.py.
+PLAIN_CHAT = {"HARNESS_LOOP_PROVIDERS": "none"}
+
+
 async def _run(conn, data_dir, lines, *, vault=None, provider=None, project=None,
                session=None, notice=None):
     terminal = ScriptedTerminal(lines)
     conversation, service, provider = make_conversation(conn, data_dir, terminal, provider,
-                                                        vault=vault, answer_notice=notice)
+                                                        vault=vault, answer_notice=notice,
+                                                        environ=PLAIN_CHAT)
     assert await conversation.run(session, project) == 0
     return terminal, service, provider
 
@@ -78,6 +85,9 @@ async def test_context_shows_the_block_of_memory_context(conn, data_dir, vault, 
     assert out.startswith(CONCISE_NOTICE + "\n\nLo que sigue es memoria local")
     assert code == 0
     shown = "\n".join(line[len(FOREIGN_PREFIX):] for line in terminal.foreign())
+    # Cut B: with a vault, the catalogue has the memory reads, so /context then also shows
+    # what a `/plan` question sends first (`_plan_context`); that block is not this one.
+    shown = shown.split("\nInstrucciones del harness para esta pregunta")[0]
     # memory-recall: /context also shows the memory line and the start block, which
     # `memory context` (the project block of `ask --project`) does not send.
     block = "Lo que sigue es memoria local del proyecto"

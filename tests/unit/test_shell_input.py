@@ -42,7 +42,9 @@ async def test_a_bad_argument_prints_an_error_and_the_conversation_goes_on(conn,
     assert await conversation.run(None, "demo-alpha") == 0
     assert sum(line.startswith("last request:") for line in terminal.shown) == len(HOSTILE)
     assert "leaving the conversation" in terminal.shown
-    if not template.startswith("/skill"):
+    # With a vault, `/plan` and `/agent` have the memory reads to plan with (memory-recall cut
+    # B): a hostile text is then a question to the model, not a refusal.
+    if not template.startswith(("/skill", "/plan", "/agent")):
         assert provider.calls == 0
 
 
