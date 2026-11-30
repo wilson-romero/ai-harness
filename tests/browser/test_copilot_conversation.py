@@ -11,7 +11,9 @@ import pytest
 
 from harness.browser.edge import BROWSER_LOCK, EdgeLauncher
 from harness.config import Settings
+from harness.core.errors import MemoryNotConfigured
 from harness.core.service import SessionService
+from harness.memory.config import MemorySettings
 from harness.providers import copilot_web
 from harness.providers.copilot_web import CopilotWebProvider
 from harness.shell.conversation import INTERRUPTED_EXIT, Conversation, ConversationDeps
@@ -25,6 +27,12 @@ from tests.shell_support import Action, ScriptedTerminal
 from tests.skill_support import FIXTURES
 
 pytestmark = pytest.mark.edge
+
+
+def no_vault() -> MemorySettings:
+    """No vault configured, as the real settings say it when HARNESS_VAULT_ROOT is unset:
+    these tests never touch a vault, and the opening asks for one (memory-recall D8)."""
+    raise MemoryNotConfigured("HARNESS_VAULT_ROOT is not set; point it at the vault folder")
 
 
 class Chat:
@@ -50,7 +58,7 @@ class Chat:
         self.conversation = Conversation(terminal, ConversationDeps(
             conn=self.conn, data_dir=data_dir, service=service, provider=self.provider,
             provider_name="copilot_web", timeout_s=timeout_s,
-            memory=lambda: (_ for _ in ()).throw(AssertionError("no memory in these tests")),
+            memory=no_vault,
             skills=lambda: SkillSettings(skills_dir=FIXTURES, approval_ttl_s=900),
             columns=lambda: 10_000,
         ))
