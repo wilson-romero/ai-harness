@@ -69,6 +69,20 @@
                         after the prompt left the editor (a slow machine); the prompt reaches
                         the server at once
     enter=1             Enter in the editor sends, as the send control does (Shift+Enter does not)
+  Pages that took the prompt or changed the thread though nothing shows at once (review of
+  PR #69). Each acts only once a reply ended on this page load:
+    remount_on_send=1   sending replaces the editor by a new, empty one instead of emptying it
+                        (the old one, detached, keeps the prompt); the prompt is sent
+    hold_ms=N           a send keeps the prompt in the editor for N ms, then empties it and
+                        goes on; meanwhile the send control is aria-disabled and the editor read-only
+    hold_mark=none      with hold_ms, nothing marks the send control meanwhile
+    hold_post=0         with hold_ms, nothing is sent: after N ms the prompt is still in the
+                        editor and the send control is usable again (default 1: the prompt
+                        reaches the server when the hold starts)
+    insert_on_send=R    a press sends nothing and inserts an older turn of role R (user or
+                        assistant) at the top of the thread 300 ms later; nothing is sent
+    mangle_on_send=1    a press sends nothing and turns the editor's text to upper case (the
+                        same length)
   A response-mode selector, only with modes=... (change response-mode). Invented labels: the
   options are "Synthetic automatic", "Synthetic brisk" and "Synthetic pondering" (auto, quick,
   deep). The page posts the mode it is in with each prompt and every mode it switches to.
@@ -162,6 +176,14 @@
   const enterSends = params.get("enter") === "1";
   let busyUntil = 0;  // a send before this time (performance.now()) does nothing
   let sentHere = 0;  // prompts sent from this page load
+  let answeredHere = 0;  // replies that ended on this page load
+  const remountOnSend = params.get("remount_on_send") === "1";
+  const holdMs = Number(params.get("hold_ms") || 0);
+  const holdMark = params.get("hold_mark") || "disabled";
+  const holdPost = params.get("hold_post") !== "0";
+  const insertOnSend = params.get("insert_on_send") || "";
+  const mangleOnSend = params.get("mangle_on_send") === "1";
+  let holding = false;
   let shownTurns = 0;  // turns of the server's conversation shown here (live=1)
   let replying = false;
   const modesShape = params.get("modes") || "";
@@ -363,8 +385,24 @@
     editor.addEventListener("keydown", (event) => {
       if (!enterSends || event.key !== "Enter" || event.shiftKey) return;
       event.preventDefault();
-      if (!deaf) submit();
+      pressed();
     });
+  }
+  function pressed() {
+    if (answeredHere && insertOnSend) {  // nothing is sent; the thread changes
+      setTimeout(() => {
+        const old = document.createElement("div");
+        old.className = "turn " + insertOnSend;
+        old.textContent = "ZZ-OLDER-TURN " + insertOnSend;
+        thread.insertBefore(old, thread.firstChild);
+      }, 300);
+      return;
+    }
+    if (answeredHere && mangleOnSend) {  // nothing is sent; the editor's text changes
+      composer.value = composer.value.toUpperCase();
+      return;
+    }
+    if (!deaf) submit();
   }
   function remountComposer() {
     const fresh = document.createElement("textarea");
@@ -389,6 +427,7 @@
   }
   async function submit() {
     if (performance.now() < busyUntil) return;  // still switching back: nothing happens
+    if (holding) return;
     const prompt = composer.value;
     if (!prompt) return;
     const sentMode = modesShape ? mode : null;
@@ -402,17 +441,28 @@
       addTurn("assistant notice", "ZZ-ERROR-NOTICE");
       return;
     }
-    replying = true;
-    composer.value = "";
-    send.disabled = true;
     const post = () => fetch("/api/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation, prompt, mode: sentMode, list_open: listOpen }),
     });
     let sending = null;
+    if (holdMs && answeredHere) {
+      holding = true;
+      if (holdPost) sending = post();
+      const held = composer;
+      if (holdMark === "disabled") { send.setAttribute("aria-disabled", "true"); held.readOnly = true; }
+      await sleep(holdMs);
+      send.removeAttribute("aria-disabled");
+      held.readOnly = false;
+      holding = false;
+      if (!holdPost) return;  // nothing was sent: the prompt is still in the editor
+    }
+    replying = true;
+    if (remountOnSend && answeredHere) remountComposer(); else composer.value = "";
+    send.disabled = true;
     sentHere += 1;
-    if (userTurnMs && sentHere > 1) { sending = post(); await sleep(userTurnMs); }
+    if (userTurnMs && sentHere > 1) { sending = sending || post(); await sleep(userTurnMs); }
     addTurn("user", prompt);
     unmount("submit");
     send.hidden = true;
@@ -500,6 +550,7 @@
     if (!stopStays) stop.hidden = true;
     send.hidden = false;
     stillSwitching();
+    answeredHere += 1;
     if (idDelay !== null && !idNever) {
       const id = data.conversation;
       setTimeout(() => showConversation(id), idDelay);
@@ -523,7 +574,7 @@
   // Like many chat pages, sending is possible only once something is typed.
   send.disabled = true;
   wire(composer);
-  send.addEventListener("click", () => { if (!deaf) submit(); });
+  send.addEventListener("click", pressed);
   document.getElementById("synthetic-new-chat").addEventListener("click", newChat);
   if (modesShape === "menu" || modesShape === "listbox") buildModes();
   if (readyMs) {

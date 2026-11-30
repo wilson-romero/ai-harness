@@ -130,10 +130,13 @@ EDITOR_LENGTH_JS = (
     ".replace(/[\\u200B-\\u200D\\u2060\\uFEFF\\r\\n]/g, '').length"
 )
 # Whether an editor element holds exactly the given text, counted as EDITOR_LENGTH_JS counts
-# (`editor_text`). Compared in the page: nothing of what it holds crosses to Python (D13).
+# (`editor_text`): a no-break space is the space it was (a rich editor without `pre-wrap`
+# stores leading, trailing and repeated spaces so). Compared in the page: nothing of what it
+# holds crosses to Python (D13).
 EDITOR_HOLDS_JS = (
     "(el, expected) => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value"
-    " : el.textContent).replace(/[\\u200B-\\u200D\\u2060\\uFEFF\\r\\n]/g, '') === expected"
+    " : el.textContent).replace(/[\\u200B-\\u200D\\u2060\\uFEFF\\r\\n]/g, '')"
+    ".replace(/\\u00A0/g, ' ') === expected"
 )
 # Whether `typed` is still in the page and is the editor the composer locator finds first.
 SAME_EDITOR_JS = "(editors, typed) => typed.isConnected && editors[0] === typed"
@@ -361,8 +364,10 @@ def editor_length(text: str) -> int:
 
 
 def editor_text(text: str) -> str:
-    """The text `EDITOR_HOLDS_JS` compares: the characters `editor_length` counts."""
-    return "".join(c for c in text if c not in "​‌‍⁠﻿\r\n")
+    """The text `EDITOR_HOLDS_JS` compares: the characters `editor_length` counts, with a
+    no-break space as a space."""
+    kept = "".join(c for c in text if c not in "​‌‍⁠﻿\r\n")
+    return kept.replace(" ", " ")
 
 
 def clean_reply(text: str) -> str:
@@ -1426,29 +1431,25 @@ class _Turn:
             page = composer.page
             await self.locators.send.resolve(page).first.click(timeout=timeout)
 
-    async def unsent(self, users: Locator, assistants: Locator) -> bool:
-        """Whether, still, nothing shows that the prompt left (D13): no user or assistant turn
-        was added or removed since sending, and the editor typed into, wherever the page put
-        it, still holds exactly the prompt. Any doubt is False."""
+    async def still_lost(self, page: Page, composer: Locator, users: Locator,
+                         last_user: ElementHandle | None, assistants: Locator) -> bool:
+        """Whether, read now and all of it, nothing shows the prompt left (D13): no question of
+        it on the page, no user or assistant turn added or removed since sending, and the
+        editor typed into still in the page, still the page's editor, still holding exactly
+        the prompt and still taking a press (editable; the send control shown and enabled).
+        Anything else, including any error of the page, is doubt: False. It is the last read
+        before the second press and before `PromptNotSent` (review of PR #69, findings 1, 2
+        and 4)."""
         typed = self.typed_into
         if typed is None:
             return False
         try:
-            return (await users.count() == self.users_at_send
+            return (await users.evaluate_all(NEW_USER_JS, last_user) < 0
+                    and await users.count() == self.users_at_send
                     and await assistants.count() == self.assistants_at_send
-                    and bool(await typed.evaluate(EDITOR_HOLDS_JS, self.expected_text)))
-        except PlaywrightError:
-            return False
-
-    async def can_press_again(self, page: Page, composer: Locator) -> bool:
-        """The editor typed into is still the page's editor and the page would take a press."""
-        typed = self.typed_into
-        if typed is None:
-            return False
-        try:
-            if not await self.locators.composer.resolve(page).evaluate_all(SAME_EDITOR_JS, typed):
-                return False
-            return await self.send_blocker(page, composer, typed) is None
+                    and bool(await self.locators.composer.resolve(page).evaluate_all(
+                        SAME_EDITOR_JS, typed))
+                    and await self.send_blocker(page, composer, typed) is None)
         except PlaywrightError:
             return False
 
@@ -1526,19 +1527,24 @@ class _Turn:
             if new_user is not None:
                 confirmed = True  # the question is on the page: it left
             if not confirmed and turn is None:
-                # D13. `unchanged`: since the press, nothing shows the prompt left (no turn
-                # added or removed, the editor typed into holding exactly the prompt). Once
-                # anything else is seen it stays False: the state is in doubt for good.
+                # D13. `unchanged`: since the press, every read showed the prompt still lost
+                # (`still_lost`). Once anything else is seen it stays False: the state is in
+                # doubt for good, and doubt is never pressed again nor reported not sent.
                 # A page that shows an error or a usage notice as a turn and puts the prompt
                 # back is never sent to twice, nor reported not sent.
-                unchanged = unchanged and await self.unsent(users, assistants)
                 waited = time.monotonic() - pressed_at
+                if unchanged:
+                    # The last read before acting: nothing is read between it and the press
+                    # or the report (review of PR #69, finding 4).
+                    unchanged = await self.still_lost(page, composer, users, last_user,
+                                                      assistants)
                 if unchanged and waited >= RESUBMIT_AFTER_S:
-                    if resubmitted or not await self.can_press_again(page, composer):
+                    if resubmitted:
                         raise PromptNotSent(
-                            f"no question appeared on the page {round(waited)} s after "
-                            f"{'a second' if resubmitted else 'the'} key press, and the editor "
-                            "typed into still holds exactly the prompt, so it never left"
+                            f"no question appeared on the page {round(waited)} s after a "
+                            "second key press, and the editor typed into is still the page's "
+                            "editor, holding exactly the prompt and taking presses, so it "
+                            "never left"
                         )
                     resubmitted = True  # the prompt never left: press once more, never again
                     self.events.warn(
@@ -1550,9 +1556,9 @@ class _Turn:
                 elif not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S:
                     raise ProviderUncertain(
                         f"no question appeared on the page within {USER_TURN_WAIT_S:g} s of "
-                        "sending, and the editor no longer holds the prompt as typed; it may "
-                        "have reached Copilot. In the Edge window, if your last message is not "
-                        "there, it did not arrive and you can repeat it"
+                        "sending, and what the page shows does not prove the prompt stayed "
+                        "behind; it may have reached Copilot. In the Edge window, if your last "
+                        "message is not there, it did not arrive and you can repeat it"
                     )
             if turn is not None:
                 read_at = time.monotonic()

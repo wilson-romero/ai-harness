@@ -563,7 +563,8 @@ class _Loop:
             detail = safe_line(response.detail or "").text
             if response.error_code == NOT_SENT:  # copilot-turn-speed D13: retry-safe
                 view.say(f"error: request {response.request_id} ended as {response.status}: "
-                         f"{detail}; the loop stops, and repeating the command sends it anew")
+                         f"{detail}; the loop stops; repeating the command starts the whole "
+                         "loop again from turn 1")
                 raise _Stop("stopped", "reply_not_completed")
             view.say(f"error: request {response.request_id} ended as {response.status}: "
                      f"{detail}; it is never read or resent, and the loop stops")

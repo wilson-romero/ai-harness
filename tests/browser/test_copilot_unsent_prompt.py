@@ -15,6 +15,7 @@ temporary profile, nothing real.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -82,26 +83,24 @@ async def second_question(t, s):
 
 
 @pytest.mark.parametrize("method", ["button", "enter"])
-async def test_a_prompt_lost_with_a_replaced_editor_is_not_sent_within_seconds(
-        talk, copilot_app, data_dir, method):
-    """The editor shown after the answer is a leftover: the press does nothing, then the page
-    replaces it with an empty one. No question appeared, and the editor typed into still holds
-    the prompt: it never left. Reported as not sent within seconds, never `uncertain` after
-    the whole deadline, the session stays usable and the next question is answered."""
+async def test_a_prompt_lost_with_a_replaced_editor_stays_uncertain_and_ends_early(
+        talk, copilot_app, data_dir, monkeypatch, method):
+    """The observed shape: the editor shown after the answer is a leftover, the press does
+    nothing, then the page replaces it with an empty one. The editor typed into is out of the
+    page: nothing more can be proved about it (review of PR #69, finding 1), so the request is
+    `uncertain`, never resent, never `not_sent`, and it says so early instead of waiting the
+    whole deadline."""
+    monkeypatch.setattr(copilot_web, "USER_TURN_WAIT_S", 6.0)
+    calls = presses(monkeypatch)
     page = setup(data_dir, method)
     async with talk(copilot_app.url(remount_ms="3000", **page)) as t:
         s = t.session()
         second, took = await second_question(t, s)
-        assert second.status is RequestStatus.FAILED, second.detail
-        assert row(t, second.request_id) == ("failed", "not_sent")
-        assert "not sent" in second.detail and "you can repeat the message" in second.detail
-        assert took < 25, took  # the deadline is 40 s
-        assert session_status(t, s) == "active"
-        assert t.timings[1].outcome == "not_sent"
-        third = await t.ask(s, "tres ZQX-END-3")
-    assert third.status is RequestStatus.COMPLETED and third.text == make_reply("tres ZQX-END-3")
-    assert t.timings[2].path == "reload"  # a tab that did not answer is never reused
-    assert user_prompts(copilot_app, t.remote(s)) == ["uno ZQX-END-1", "tres ZQX-END-3"]
+    assert second.status is RequestStatus.UNCERTAIN, second.detail
+    assert "no question appeared" in second.detail and "not sent" not in second.detail
+    assert took < 25, took  # the deadline is 40 s
+    assert len(calls) == 2  # one press per question: a replaced editor is never pressed again
+    assert copilot_app.prompt_count == 1
 
 
 # -- (a) sending does nothing for a moment after a reply ----------------------------------------
@@ -115,9 +114,17 @@ async def test_a_page_that_ignores_both_presses_is_not_sent(talk, copilot_app, d
     async with talk(copilot_app.url(busy_after_ms="12000", **page)) as t:
         s = t.session()
         second, took = await second_question(t, s)
-    assert second.status is RequestStatus.FAILED and "not sent" in (second.detail or "")
-    assert len(calls) == 1 + 2 and took < 25, (len(calls), took)  # one press, one more, no third
-    assert copilot_app.prompt_count == 1
+        await asyncio.sleep(max(0.0, 12.5 - took))  # the third question after the busy time
+        assert second.status is RequestStatus.FAILED, second.detail
+        assert row(t, second.request_id) == ("failed", "not_sent")
+        assert "not sent" in second.detail and "you can repeat the message" in second.detail
+        assert session_status(t, s) == "active"
+        assert t.timings[1].outcome == "not_sent"
+        third = await t.ask(s, "tres ZQX-END-3")
+    assert len(calls) == 1 + 2 + 1 and took < 25, (len(calls), took)  # one more, no third
+    assert third.status is RequestStatus.COMPLETED and third.text == make_reply("tres ZQX-END-3")
+    assert t.timings[2].path == "reload"  # a tab that did not answer is never reused
+    assert user_prompts(copilot_app, t.remote(s)) == ["uno ZQX-END-1", "tres ZQX-END-3"]
 
 
 @pytest.mark.parametrize("method", ["button", "enter"])
@@ -197,3 +204,118 @@ async def test_an_emptied_editor_without_a_question_stays_uncertain_and_ends_ear
     assert took < 40, took  # the deadline is 120 s
     assert len(calls) == 2  # one press per question, never a second for this one
     assert copilot_app.prompt_count == 2  # it did reach the server
+
+
+# -- review of PR #69: the prompt did leave, though nothing showed it at once -----------------
+# Each is a control of `not_sent`: the server receives the prompt (or the thread changed), so
+# the outcome is never `not_sent`, and nothing is ever sent twice.
+
+
+@pytest.mark.parametrize("method", ["button", "enter"])
+async def test_an_editor_replaced_on_send_with_a_late_question_is_answered(
+        talk, copilot_app, data_dir, monkeypatch, method):
+    """Finding 1: the page sends, puts a new empty editor in place of the one typed into (which
+    keeps the prompt, out of the page) and paints the question 6 s later."""
+    calls = presses(monkeypatch)
+    page = setup(data_dir, method)
+    async with talk(copilot_app.url(remount_on_send="1", user_turn_ms="6000", **page)) as t:
+        s = t.session()
+        second, _ = await second_question(t, s)
+    assert second.status is RequestStatus.COMPLETED, second.detail
+    assert second.text == make_reply("dos ZQX-END-2")
+    assert len(calls) == 2 and copilot_app.prompt_count == 2
+
+
+@pytest.mark.parametrize("method", ["button", "enter"])
+async def test_a_page_that_holds_the_prompt_while_it_sends_is_answered(
+        talk, copilot_app, data_dir, monkeypatch, method):
+    """Finding 2: the page sends at once but keeps the prompt in the editor for 6 s with the
+    send control disabled and the editor read-only: it is working on it, not ignoring it."""
+    calls = presses(monkeypatch)
+    page = setup(data_dir, method)
+    async with talk(copilot_app.url(hold_ms="6000", **page)) as t:
+        s = t.session()
+        second, _ = await second_question(t, s)
+    assert second.status is RequestStatus.COMPLETED, second.detail
+    assert len(calls) == 2 and copilot_app.prompt_count == 2
+
+
+async def test_the_clock_starts_again_after_the_second_press(talk, copilot_app, data_dir,
+                                                             monkeypatch):
+    """The first press is lost; the second is taken, and the page keeps the prompt 1.5 s
+    before it paints the question: the second press gets its own 4 s."""
+    calls = presses(monkeypatch)
+    setup(data_dir, "button")
+    async with talk(copilot_app.url(busy_after_ms="2500", hold_ms="1500",
+                                    hold_mark="none")) as t:
+        s = t.session()
+        second, _ = await second_question(t, s)
+    assert second.status is RequestStatus.COMPLETED, second.detail
+    assert len(calls) == 1 + 2 and copilot_app.prompt_count == 2
+
+
+async def test_a_question_on_the_page_confirms_the_send(talk, copilot_app, data_dir,
+                                                       monkeypatch):
+    """The question shows at once and the reply starts 8 s later: the question alone proves
+    the prompt left, so the doubt rule never ends it."""
+    monkeypatch.setattr(copilot_web, "USER_TURN_WAIT_S", 6.0)
+    setup(data_dir, "button")
+    async with talk(copilot_app.url(start_ms="8000")) as t:
+        s = t.session()
+        second, _ = await second_question(t, s)
+    assert second.status is RequestStatus.COMPLETED, second.detail
+
+
+@pytest.mark.parametrize("variant", [{"insert_on_send": "user"}, {"insert_on_send": "assistant"},
+                                     {"hold_ms": "1000", "hold_post": "0"},
+                                     {"mangle_on_send": "1"}],
+                         ids=["user-turn-added", "assistant-turn-added", "button-off-a-moment",
+                              "editor-text-changed"])
+async def test_a_page_that_changed_after_the_press_is_never_not_sent(
+        talk, copilot_app, data_dir, monkeypatch, variant):
+    """Nothing reaches the server, but after the press the page changed something: a turn
+    added above, the send control disabled for a moment, the editor's text changed (same
+    length). That is doubt for good: `uncertain`, never pressed again, never `not_sent`."""
+    monkeypatch.setattr(copilot_web, "USER_TURN_WAIT_S", 6.0)
+    calls = presses(monkeypatch)
+    setup(data_dir, "button")
+    async with talk(copilot_app.url(**variant)) as t:
+        s = t.session()
+        second, _ = await second_question(t, s)
+    assert second.status is RequestStatus.UNCERTAIN, second.detail
+    assert "not sent" not in (second.detail or "")
+    assert len(calls) == 2  # one press per question
+    assert copilot_app.prompt_count == 1
+
+
+# -- review of PR #69, finding 3: spaces a rich editor stores as no-break spaces ---------------
+
+SPACED = ["def f():\n    return 1", " lead", "end ", "two  spaces\tand a tab"]
+
+
+@pytest.mark.parametrize("prompt", SPACED, ids=["indented", "leading", "trailing", "inner"])
+async def test_a_rich_editor_without_pre_wrap_holds_the_prompt_as_typed(talk, data_dir, prompt):
+    """A contenteditable without `white-space: pre-wrap` keeps leading, trailing and repeated
+    spaces as no-break spaces; the comparison counts them as the spaces they were."""
+    setup(data_dir, "button")
+    async with talk() as t:
+        page = await t.provider._held.context.new_page()
+        await page.set_content('<div id="ed" contenteditable="true"></div>')
+        editor = page.locator("#ed")
+        await editor.fill(prompt)
+        assert await editor.evaluate(copilot_web.EDITOR_HOLDS_JS,
+                                     copilot_web.editor_text(prompt))
+        assert not await editor.evaluate(copilot_web.EDITOR_HOLDS_JS,
+                                         copilot_web.editor_text(prompt + "x"))
+
+
+async def test_indented_prompts_go_through_the_feed_editor(talk, copilot_app, data_dir):
+    from tests.browser.test_copilot_provider import FEED_UI
+
+    measured(data_dir, reuse=False, fast=False, **FEED_UI)
+    async with talk(copilot_app.url("/feed")) as t:
+        s = t.session()
+        for n, text in enumerate(SPACED, 1):
+            r = await t.ask(s, f"{text} ZQX-END-{n}" if n != 3 else f"ZQX-END-{n} {text}")
+            assert r.status is RequestStatus.COMPLETED, (n, r.detail)
+    assert copilot_app.prompt_count == len(SPACED)

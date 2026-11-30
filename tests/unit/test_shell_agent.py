@@ -361,7 +361,7 @@ def test_a_prompt_that_never_left_stops_the_loop_and_says_it_can_be_repeated(con
     assert codes == [None, "not_sent"]
     assert "ended as failed: not sent:" in terminal.text
     assert "nothing reached the provider; you can repeat the message" in terminal.text
-    assert "repeating the command sends it anew" in terminal.text
+    assert "repeating the command starts the whole loop again from turn 1" in terminal.text
     assert "never read or resent" not in terminal.text
 
 
