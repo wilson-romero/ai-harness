@@ -230,6 +230,12 @@ def test_no_term_path_or_text_reaches_the_database(conn, data_dir, vault):
     # which the conversation's history keeps as it keeps every reply (`messages`); no row of
     # the audit, the plan or the loop holds them.
     assert text_in_database(conn, "CANARIO-TEXTO-0042") == []
+    # The read is kept as the keyed hash of its vault path; the search has no path.
+    from harness.mcp.audit import args_key
+    from harness.memory_server import path_hmac
+
+    hashes = [row[0] for row in conn.execute("SELECT path_hmac FROM memory_reads ORDER BY rowid")]
+    assert hashes == [None, path_hmac(args_key(data_dir), "Memoria/canario.md")]
     for needle in (canary, "Memoria/canario.md", "canario.md"):
         assert set(text_in_database(conn, needle)) <= {"messages"}, needle
 
@@ -259,6 +265,16 @@ def test_a_local_list_cannot_declare_a_server_named_memory():
     with pytest.raises(ValidationError, match="reserved_server_name"):
         McpConfig.model_validate({"format": "ai-harness/mcp/1", "servers": {"memory": {
             "command": ["/usr/bin/true"], "tools": {}}}})
+
+
+def test_the_server_refuses_the_names_never_read(vault):
+    """D17: the server passes the work folder's closed list of names to both reads."""
+    from harness.memory_server import run_tool
+
+    write_note(vault, "Memoria-CC/id_rsa_notas.md", "palabra-unica-4410")
+    assert run_tool(vault, "read", {"path": "Memoria-CC/id_rsa_notas.md"}).code == "denied_name"
+    found = run_tool(vault, "search", {"terms": "palabra-unica-4410"})
+    assert found.code == "ok" and found.results == 0
 
 
 # -- A.15: a skill step with the project memory under /recall off -----------------------------------
