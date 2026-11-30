@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -264,7 +265,7 @@ def test_every_argument_is_bounded_so_both_run_by_rule():
 def test_a_local_list_cannot_declare_a_server_named_memory():
     with pytest.raises(ValidationError, match="reserved_server_name"):
         McpConfig.model_validate({"format": "ai-harness/mcp/1", "servers": {"memory": {
-            "command": ["/usr/bin/true"], "tools": {}}}})
+            "command": [sys.executable], "tools": {}}}})
 
 
 def test_the_server_refuses_the_names_never_read(vault):
