@@ -156,6 +156,9 @@ class Refusal:
     reason: str
     detail: str
     step: str | None = None
+    # A fixed text of the step's internal server that says how to write the refused argument
+    # (`InternalServer.refusal_hint`); never from the reply. The correction turn carries it.
+    hint: str | None = None
 
     def __post_init__(self) -> None:
         assert self.reason in REFUSAL_REASONS
@@ -415,7 +418,10 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         by_diff = (decision.reason == "write_requires_approval"
                    and isinstance(server, InternalServer) and server.writes_by_diff)
         if not decision.allowed and not by_diff:
-            return Refusal(_POLICY_REASONS[decision.reason], _clean(decision.detail), item.id)
+            hint = (server.refusal_hint(item.tool, decision.reason, decision.detail)
+                    if isinstance(server, InternalServer) else None)
+            return Refusal(_POLICY_REASONS[decision.reason], _clean(decision.detail), item.id,
+                           hint)
         tool = config.servers[item.server].tools[item.tool]
         entry = entry_sha256(config, item.server, item.tool)
         assert entry is not None  # the policy allowed it: the server and the tool are listed

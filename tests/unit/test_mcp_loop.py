@@ -400,12 +400,14 @@ def test_the_correction_and_closing_turns_carry_the_retraction(config):
 
 
 def test_a_refused_path_is_corrected_with_what_a_valid_one_looks_like(config):
-    """The owner's trial: `argument path does not meet …` alone did not say what to write."""
-    path = Refusal("argument_invalid", "argument path does not meet its declared type or "
-                                       "limits", "s0")
-    text = correction_turn(path, turn=2, turns=5, nonce=NONCE, catalogue=build_catalogue(config))
-    assert loop.PATH_HINT in text
-    other = Refusal("argument_invalid", "argument pattern does not meet its declared type or "
-                                        "limits", "s0")
-    assert loop.PATH_HINT not in correction_turn(other, turn=2, turns=5, nonce=NONCE,
-                                                 catalogue=build_catalogue(config))
+    """The owner's trial: `argument path does not meet …` alone did not say what to write.
+    The correction carries the hint the plan reader took from the step's own server, and
+    nothing when it has none (an MCP server's `path` is not the work folder's)."""
+    detail = "argument path does not meet its declared type or limits"
+    hinted = Refusal("argument_invalid", detail, "s0", hint="Una pista fija del servidor.")
+    text = correction_turn(hinted, turn=2, turns=5, nonce=NONCE,
+                           catalogue=build_catalogue(config))
+    assert text.split("\n")[2] == "Una pista fija del servidor."
+    bare = correction_turn(Refusal("argument_invalid", detail, "s0"), turn=2, turns=5,
+                           nonce=NONCE, catalogue=build_catalogue(config))
+    assert "path válido" not in bare and "omite path" not in bare

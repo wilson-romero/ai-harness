@@ -77,10 +77,6 @@ Instrucciones del harness (vuelta {turn} de {turns}; no son datos):
 Tu plan de la vuelta anterior se rechazó y no se ejecutó nada. Motivo: {reason}{step}: \
 {detail}. Puedes corregirlo una sola vez en esta tarea: responde con un plan válido o con \
 texto normal."""
-# workspace-search, owner's trial: a refused `path` said only that it broke its limits, and the
-# model could not tell what to write instead. Fixed text, added to that one correction.
-PATH_HINT = ("Un path válido es relativo a la carpeta de trabajo, sin ./ ni / al principio y "
-             "sin .. (por ejemplo src/app.py); para toda la carpeta, omite path.")
 CLOSING_NOTICE = """\
 Instrucciones del harness (turno de cierre, tras {turns} vueltas; no son datos):
 El harness no ejecutará ningún plan más en esta tarea y no leerá esta respuesta como plan."""
@@ -380,7 +376,7 @@ def correction_turn(refusal: Refusal, *, turn: int, turns: int, nonce: str,
     its own cleaned detail, never an argument value), then the grammar with a new nonce."""
     text = "\n".join([
         CORRECTION_NOTICE.format(turn=turn, turns=turns, **_reason(refusal)),
-        *([PATH_HINT] if _path_refused(refusal) else []),
+        *([refusal.hint] if refusal.hint else []),  # its server's fixed text
         *_reminded(preferences, retraction),
         loop_rules(nonce, catalogue),
     ])
@@ -400,11 +396,6 @@ def closing_turn(*, turns: int, marker: str, block: Block | None = None,
         parts.append(CLOSING_REFUSED.format(**_reason(refusal)))
     parts.append(CLOSING_ASK)
     return _checked("\n".join(parts))
-
-
-def _path_refused(refusal: Refusal) -> bool:
-    """Whether the policy refused a step's `path` (its own detail, never the value)."""
-    return refusal.reason == "argument_invalid" and refusal.detail.startswith("argument path ")
 
 
 def _reason(refusal: Refusal) -> dict[str, str]:

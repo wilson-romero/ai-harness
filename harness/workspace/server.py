@@ -66,6 +66,11 @@ PATH_MAX_CHARS = BOUNDED_STRING_MAX_LENGTH
 # `path` out (workspace-search, owner's trial). Exactly these three; `..`, `/`, `~` and the
 # rest are checked against PATH_PATTERN as before.
 WHOLE_FOLDER = frozenset({"", ".", "./"})
+# What the correction of a plan whose `path` was refused adds (owner's trial; review of #70,
+# BAJA 5): fixed text, and «omit path» only where `path` may be left out.
+PATH_HINT_REQUIRED = ("Un path válido es relativo a la carpeta de trabajo, sin ./ ni / al "
+                      "principio y sin .. (por ejemplo src/app.py).")
+PATH_HINT_OPTIONAL = PATH_HINT_REQUIRED.removesuffix(".") + "; para toda la carpeta, omite path."
 MAX_OFFSET = 1_000_000
 RESULT_MAX_BYTES = READ_MAX_OUTPUT_BYTES + 1024  # the rows plus the harness's two lines
 FOLDER_DOMAIN = b"ai-harness/workspace-folder/v1\n"
@@ -304,6 +309,15 @@ class WorkspaceServer(InternalServer):
                 or value not in WHOLE_FOLDER:
             return arguments
         return {name: given for name, given in arguments.items() if name != "path"}
+
+    def refusal_hint(self, tool: str, reason: str, detail: str) -> str | None:
+        """What a refused `path` looks like when valid; «omit it» only where it is optional."""
+        entry = self.tools.get(tool)
+        spec = entry.arguments.get("path") if entry is not None else None
+        if spec is None or reason != "argument_invalid" or \
+                not detail.startswith("argument path "):
+            return None
+        return PATH_HINT_REQUIRED if spec.required else PATH_HINT_OPTIONAL
 
     def bound(self) -> dict[str, Any]:
         return {"internal": SERVER, "folder": self.folder}

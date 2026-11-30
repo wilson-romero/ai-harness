@@ -14,7 +14,7 @@ from harness.mcp.config import LoadedConfig
 from harness.mcp.plan import Plan, Refusal, read_plan
 from harness.workspace import session as workspace
 from harness.workspace.paths import Root
-from harness.workspace.server import Folder
+from harness.workspace.server import PATH_HINT_OPTIONAL, PATH_HINT_REQUIRED, Folder
 from tests.plan_support import plan_reply, rows
 from tests.shell_support import ScriptedTerminal, make_conversation
 from tests.unit.test_workspace_search_shell import ON, Recording, turn
@@ -72,6 +72,33 @@ def test_a_required_path_is_unchanged(folder, tool, args, value):
     assert "argument path" in refusal.detail
 
 
+@pytest.mark.parametrize("tool", sorted(OPTIONAL))
+def test_a_refused_optional_path_says_to_omit_it(folder, tool):
+    refusal = _read(folder, tool, **OPTIONAL[tool], path="..")
+    assert refusal.hint == PATH_HINT_OPTIONAL and "omite path" in refusal.hint
+
+
+def test_a_refused_required_path_never_says_to_omit_it(folder):
+    refusal = _read(folder, "read", path=".")
+    assert refusal.hint == PATH_HINT_REQUIRED and "omite" not in refusal.hint
+
+
+def test_another_refusal_has_no_hint(folder):
+    refusal = _read(folder, "grep", pattern="x" * 65)
+    assert refusal.reason == "argument_invalid" and refusal.hint is None
+
+
+def test_an_mcp_server_s_path_gets_no_hint(tmp_path):
+    from tests.plan_support import McpList
+
+    config = McpList(tmp_path, tools={"lookup": {
+        "operation": "read", "arguments": {"path": {"type": "string", "max_length": 8,
+                                                    "pattern": "[a-z]+"}}}}).load()
+    step = {"id": "s", "server": "synthetic", "tool": "lookup", "args": {"path": ".."}}
+    refusal = read_plan(plan_reply(step, nonce=NONCE), nonce=NONCE, config=config)
+    assert refusal.reason == "argument_invalid" and refusal.hint is None
+
+
 def test_a_non_string_path_is_still_refused(folder):
     refusal = _read(folder, "grep", pattern="x", path=["."])
     assert isinstance(refusal, Refusal) and refusal.reason == "argument_invalid"
@@ -89,3 +116,15 @@ def test_the_agent_runs_a_search_of_the_whole_folder_by_rule(conn, data_dir, fol
     assert "plan refused" not in terminal.text and terminal.questions == []
     assert "| src/app.py:4: def greet(name: str) -> str:" in provider.prompts[1]
     assert rows(conn, "SELECT tool, status FROM tool_calls") == [("grep", "completed")]
+
+
+def test_the_agent_s_correction_says_what_a_valid_path_looks_like(conn, data_dir, folder):
+    grep = {"id": "buscar", "server": "workspace", "tool": "grep",
+            "args": {"pattern": "def greet", "path": ".."}}
+    provider = Recording({turn(1): plan_reply(grep), turn(2): "Respuesta final sintetica."})
+    terminal = ScriptedTerminal([f"/workspace {folder.root}", "/agent dónde se saluda"], [])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, environ=dict(ON),
+                                           mcp_config=lambda: NO_LIST)
+    asyncio.run(conversation.run())
+    assert "plan refused: argument_invalid (step buscar)" in terminal.text
+    assert PATH_HINT_OPTIONAL in provider.prompts[1]

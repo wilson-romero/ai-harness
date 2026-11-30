@@ -150,14 +150,16 @@ La revisión no encontró fugas de confinamiento ni de contenido. Cada hallazgo 
 
 **Qué.**
 - En las herramientas cuyo `path` es opcional (`list`, `glob`, `grep`), exactamente `""`, `.` y `./` se quitan del paso antes de cualquier comprobación (`WorkspaceServer.plan_arguments`, que el lector del plan llama solo para un servidor interno): es lo mismo que no poner `path`. Lo que se muestra, se resume con hash, se aprueba y se ejecuta es el paso sin `path`. Cualquier otro valor (`..`, `/`, `~`, `./src`, `.//`, con blancos) se comprueba como antes y se rechaza; un `path` obligatorio (`read`, `write`, `edit`) no se toca; un `path` que no es texto, tampoco.
-- La corrección tras un `argument_invalid` de `path` añade una línea fija: «Un path válido es relativo a la carpeta de trabajo, sin ./ ni / al principio y sin .. (por ejemplo src/app.py); para toda la carpeta, omite path.»
+- La corrección tras un `argument_invalid` de `path` añade una línea fija. La línea sale del propio servidor interno (`InternalServer.refusal_hint`, guardada en `Refusal.hint` al leer el plan), así que un servidor MCP externo con un argumento llamado `path` no la recibe (revisión de #70, BAJA 5).
+  - Donde `path` es opcional: «Un path válido es relativo a la carpeta de trabajo, sin ./ ni / al principio y sin .. (por ejemplo src/app.py); para toda la carpeta, omite path.»
+  - Donde es obligatorio (`read`, `write`, `edit`), la misma frase sin «omite path».
 - La descripción de `glob` y `grep` en el catálogo termina en «; no path: the whole folder» (27 caracteres cada una; `list` ya lo decía).
 
 **Por qué.** Es lo que un modelo escribe con naturalidad para «aquí», y no amplía nada: el paso resultante es uno que ya se aceptaba. El paso sigue siendo una lectura por regla con todos sus argumentos acotados (code-mode A3-12): se quita un argumento, no se añade ninguno.
 
 **Alternativas consideradas y rechazadas.** *Ampliar `PATH_PATTERN` para aceptar `.`*: lo aceptaría también en `read`, `write`, `edit` y `cwd`, y dentro de rutas (`src/./x`). *Normalizar en la política del gateway*: la política es la de todos los servidores MCP; el sentido de `.` es de la carpeta de trabajo. *Normalizar al ejecutar*: lo aprobado y lo ejecutado serían dos textos distintos.
 
-**Impacto.** Spec `workspace-search`: escenario «La carpeta entera como path». `InternalServer.plan_arguments` (por defecto no cambia nada), `plan._spelled`, `loop.PATH_HINT`. Sin migración. **Límite:** si el valor de la prueba fue otro (por ejemplo una ruta absoluta), se sigue rechazando, ahora con una corrección que dice cómo es una ruta válida.
+**Impacto.** Spec `workspace-search`: escenario «La carpeta entera como path». `InternalServer.plan_arguments` y `InternalServer.refusal_hint` (por defecto no cambian nada), `plan._spelled`, `Refusal.hint`. Sin migración. **Límite:** si el valor de la prueba fue otro (por ejemplo una ruta absoluta), se sigue rechazando, ahora con una corrección que dice cómo es una ruta válida.
 
 ## Riesgos / límites
 
