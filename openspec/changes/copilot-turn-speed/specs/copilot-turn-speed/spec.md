@@ -265,11 +265,15 @@ El proveedor y la sonda SHALL leer la respuesta por su elemento, tomado después
 - **THEN** las seis preguntas terminan completas con su respuesta entera, ninguna `uncertain`
 
 ### Requirement: Un prompt que no salió se dice en segundos
-Tras pulsar enviar, mientras el prompt no aparece en la página, ningún turno cambió y el editor en que se escribió sigue en la página como su editor, con exactamente el prompt y aceptando la pulsación, la pregunta SHALL pulsarse como mucho una vez más y, si tampoco sale, SHALL terminar en segundos como `failed` con el código `not_sent`, diciendo que nada llegó al proveedor y que se puede repetir, sin cambiar el estado de la sesión.
+Tras pulsar enviar, mientras el prompt no aparece en la página, ningún turno cambió y el editor en que se escribió sigue en la página como su editor, con exactamente el prompt y aceptando la pulsación, la pregunta SHALL pulsarse como mucho una vez más y, si tampoco sale, SHALL terminar en segundos como `failed` con el código `not_sent`, sin cambiar el estado de la sesión, con un mensaje que no afirma certeza: que probablemente no salió y que se mire la ventana de Edge antes de repetirlo.
 
 #### Scenario: Dos pulsaciones perdidas
 - **WHEN** con la pestaña reutilizada y el fin rápido, la página no envía nada durante 12 s tras una respuesta, con botón o con Enter
 - **THEN** se pulsa dos veces, nunca tres, la pregunta termina `failed` con `not_sent` antes de 25 s (el plazo es 40 s) sin que el servidor la reciba, la sesión sigue `active` y la tercera pregunta se responde
+
+#### Scenario: Una página que retiene sin marcar un prompt enviado
+- **WHEN** la página envía el prompt pero lo deja en el editor, editable y con el botón activo, ignora las pulsaciones y no muestra nada durante 10 s
+- **THEN** la pregunta termina `failed` con `not_sent` (el límite documentado: el servidor sí lo recibió) y el mensaje dice «probably not sent» y que se mire Edge antes de repetirlo, sin afirmar que nada llegó
 
 #### Scenario: Una pulsación perdida un momento
 - **WHEN** la página no envía nada durante 2,5 s tras una respuesta
