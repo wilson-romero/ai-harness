@@ -64,6 +64,14 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 - **WHEN** el vault tiene `Memoria-CC/id_rsa_notas.md`
 - **THEN** `memory.read` responde `denied_name` y `memory.search` no la devuelve
 
+#### Scenario: Una nota con nombre de secreto
+- **WHEN** el vault tiene `Memoria/credentials.md`, `Memoria/Secretos/nota.md` o `Memoria/server.key.md`
+- **THEN** ni `memory.search` (ni fila ni fragmento), ni `memory.read` por ruta, ni por su id `note-…` devuelven su texto: `denied_name`
+
+#### Scenario: Preferencias apagadas
+- **WHEN** la persona escribe `/recall prefs off` y el Mock propone `memory.read` de una preferencia suya comprobada, por ruta, `mem-…` o `note-…`
+- **THEN** la lectura responde `prefs_off`, el texto de la preferencia no va al proveedor, y una búsqueda que la encontraría la omite y lo cuenta
+
 #### Scenario: Lo archivado no se busca
 - **WHEN** una nota de `Memoria/Archivo/` contiene el término buscado
 - **THEN** `memory.search` no la devuelve
@@ -119,6 +127,10 @@ Al arrancar la conversación con vault configurado, una línea SHALL decir que l
 #### Scenario: Memoria apagada en medio
 - **WHEN** la persona escribe `/recall off` y el Mock propone `memory.search` en la pregunta siguiente
 - **THEN** el plan se rechaza por herramienta fuera del catálogo y no se recorre el vault
+
+#### Scenario: Memoria apagada desde otra terminal durante un bucle
+- **WHEN** el bucle ya corre y la sesión pasa a `/recall off` antes de la lectura que el plan pide
+- **THEN** la lectura responde `recall_off`, no se lee nada del vault y su texto no va al proveedor
 
 ### Requirement: Un nombre reservado
 Una lista MCP local SHALL NOT poder declarar un servidor llamado `memory`: SHALL rechazarse al leerla, como `workspace`.
