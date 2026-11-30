@@ -365,3 +365,130 @@ def test_new_with_a_work_folder_does_not(conn, data_dir, vault, folder):
     """M20: the line also with a folder."""
     text, _ = converse(conn, data_dir, vault, ["/new demo-alpha"], launch=folder.root)
     assert NO_FOLDER not in text
+
+
+# -- independent review of #68 ---------------------------------------------------------------------
+
+
+def _layer(vault, line: str) -> None:
+    """A line in the last section of the start block's first layer (contexto-reciente)."""
+    note = vault / "Memoria" / "contexto-reciente.md"
+    note.write_text(note.read_text(encoding="utf-8") + f"\n- {line}\n", encoding="utf-8")
+
+
+def test_a_copy_of_a_preference_under_another_name_is_not_one(conn, data_dir, vault):
+    """ALTA-1: the row binds the bytes to the path `/remember` wrote; the same bytes under
+    another name are data (and, with the original kept, the line goes once)."""
+    converse(conn, data_dir, vault, [f"/remember --global {STYLE}"], [CODE])
+    (note,) = (vault / MEMORY_DIR).glob("feedback_responde-siempre*.md")
+    copy = vault / MEMORY_DIR / "feedback_zz-copia.md"
+    copy.write_bytes(note.read_bytes())
+    _, provider = converse(conn, data_dir, vault, ["una pregunta"])
+    assert block(provider.prompts[0], "PREFERENCIAS") == f"- [global] {STYLE}"  # once
+    note.unlink()
+    _, provider = converse(conn, data_dir, vault, ["una pregunta"])
+    assert block(provider.prompts[0], "PREFERENCIAS") is None
+
+
+def test_an_uncertain_write_is_never_a_preference(conn, data_dir, vault):
+    """Review M7: only an `applied` row of the owner makes a preference."""
+    converse(conn, data_dir, vault, [f"/remember --global {STYLE}"], [CODE])
+    conn.execute("UPDATE memory_notes SET state = 'uncertain', code = 'uncertain'")
+    conn.commit()
+    _, provider = converse(conn, data_dir, vault, ["una pregunta"])
+    assert block(provider.prompts[0], "PREFERENCIAS") is None
+
+
+def test_a_credential_line_in_the_start_block_is_withheld(conn, data_dir, vault):
+    """MEDIA-2: `NAME=value` forms the redactor does not know are withheld by line."""
+    value = "Tr0ub4dor3xQ9"
+    _layer(vault, f"export DB_PASSWORD={value}")
+    _, provider = converse(conn, data_dir, vault, ["una pregunta"])
+    start = block(provider.prompts[0], "ARRANQUE")
+    assert start is not None and value not in start
+    assert recall.WITHHELD_LINE in start and "CANARIO-MAQUINA-CONTEXTO-4411" in start
+
+
+def test_a_known_secret_in_the_start_block_is_redacted(conn, data_dir, vault):
+    """Review M9: the start block goes through the redactor."""
+    from tests.conftest import SECRET_SAMPLES
+
+    secret = SECRET_SAMPLES["github"]
+    _layer(vault, f"el token sintético {secret}")
+    text, provider = converse(conn, data_dir, vault, ["una pregunta"])
+    assert secret not in provider.prompts[0]
+    assert recall.WITHHELD_LINE in block(provider.prompts[0], "ARRANQUE")
+    assert "; 1 credential(s) redacted" in text  # masked, then its line withheld
+
+
+def test_the_opening_says_the_vault_goes_to_the_provider_once(conn, data_dir, vault):
+    """MEDIA-3, D8: one line at the opening when a vault is configured."""
+    text, _ = converse(conn, data_dir, vault, ["/new otra", "una pregunta"])
+    line = ("memory: what the vault holds (preferences, start block and project notes) goes "
+            "to mock without asking; /recall off stops it for this session (mock is "
+            "synthetic: nothing leaves this machine)")
+    assert text.count(line) == 1
+    real, _ = converse(conn, data_dir, vault, [], provider=CountingProvider(synthetic=False))
+    assert line.removesuffix(" (mock is synthetic: nothing leaves this machine)") + "\n" in real
+    assert "(mock is synthetic: nothing leaves this machine)" not in real
+
+
+def test_without_a_vault_the_opening_says_nothing_of_memory(conn, data_dir):
+    text, _ = converse(conn, data_dir, None, [])
+    assert "memory: what the vault holds" not in text
+
+
+def test_recall_off_holds_for_the_agent_and_for_plan(conn, data_dir, vault, folder):
+    """Review M11: `/recall off` also for a message that runs the agent and for `/plan`."""
+    provider = Recording({turn(1): FINAL})
+    _, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", f"/workspace {folder.root}", "/recall off",
+        "lee la app", "/plan lee la app"], [CODE], provider=provider)
+    assert len(provider.prompts) == 2
+    for prompt in provider.prompts:
+        assert "<<<ARRANQUE" not in prompt and "<<<PREFERENCIAS" not in prompt
+        assert recall.MEMORY_RULE not in prompt and STYLE not in prompt
+    assert rows(conn, "SELECT count(*) FROM request_context") == [(0,)]
+
+
+def test_recall_off_holds_for_plan_without_the_agent(conn, data_dir, vault, folder):
+    """Review M11: `/plan` of one plan (the agent off) also honours `/recall off`."""
+    provider = Recording({"lee la app": FINAL})
+    _, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", f"/workspace {folder.root}", "/recall off",
+        "/plan lee la app"], [CODE], provider=provider,
+        environ={"HARNESS_LOOP_PROVIDERS": "none"})
+    (prompt,) = provider.prompts
+    assert "<<<ARRANQUE" not in prompt and "<<<PREFERENCIAS" not in prompt
+    assert recall.MEMORY_RULE not in prompt and STYLE not in prompt
+
+
+def test_status_follows_recall_on_before_the_next_question(conn, data_dir, vault):
+    """BAJA: the panel says the session's state now, not the last question's."""
+    text, _ = converse(conn, data_dir, vault, [
+        "/recall off", "/status", "una pregunta", "/recall on", "/status"])
+    first, second = text.split("> /status")[1:3]
+    assert "memory: off for this session (/recall on)" in first
+    assert "memory: off for this session" not in second
+    assert "memory: 0 preference(s), start 0 B, project 0 note(s) in the last question" in second
+
+
+def test_a_changed_note_of_another_project_says_nothing(conn, data_dir, vault):
+    """BAJA: the warning is for this session's preferences only."""
+    converse(conn, data_dir, vault, ["/new demo-alpha", f"/remember {STYLE}"], [CODE])
+    (note,) = (vault / MEMORY_DIR).glob("feedback_responde-siempre*.md")
+    note.write_bytes(note.read_bytes().replace(b"LISTO", b"HECHO"))
+    other, _ = converse(conn, data_dir, vault, ["/new demo-beta", "una pregunta", "/status"])
+    assert "changed outside the harness" not in other
+    same, _ = converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta", "/status"])
+    assert "changed outside the harness" in same
+
+
+def test_the_start_block_is_cleaned_of_terminal_sequences(conn, data_dir, vault):
+    """Review M9: the start block goes through `safe_text` (withholding lines alone would
+    not clean an escape sequence or an invisible character)."""
+    _layer(vault, "texto con \x1b[31mcolor\x1b[0m y un​invisible")
+    _, provider = converse(conn, data_dir, vault, ["una pregunta"])
+    start = block(provider.prompts[0], "ARRANQUE")
+    assert start is not None and "\x1b" not in start and "​" not in start
+    assert "color" in start

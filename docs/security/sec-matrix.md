@@ -242,6 +242,8 @@ No se mutaron SEC-08 ni SEC-10: su control negativo es el del recibo citado en l
 - `tests/unit/test_memory_recall_shell.py::test_hostile_preferences_change_nothing_the_harness_decides`
 - `tests/unit/test_memory_recall_shell.py::test_a_note_that_asks_for_a_tool_outside_the_catalogue`
 - `tests/unit/test_memory_recall_shell.py::test_a_copied_provenance_is_data`
+- `tests/unit/test_memory_recall_shell.py::test_a_copy_of_a_preference_under_another_name_is_not_one`
+- `tests/unit/test_memory_recall_shell.py::test_recall_off_holds_for_the_agent_and_for_plan`
 - `tests/unit/test_memory_recall.py::test_copied_fields_without_a_row_are_data`
 - `tests/unit/test_memory_recall.py::test_a_model_note_is_never_a_preference`
 - `tests/unit/test_memory_recall.py::test_a_preference_that_mimics_the_closing_marker_cannot_close_the_section`

@@ -342,9 +342,8 @@ class Conversation:
         self._current: asyncio.Task | None = None
         self._notes: tuple[str, ...] = ()  # memory notes of the last question (shell-tui D4)
         # memory-recall: what the last question carried of the vault besides the project
-        # block (None: nothing, or no vault), and whether recall was off for it.
+        # block (None: nothing, `/recall off`, or no vault).
         self._recall: memory_recall.Recall | None = None
-        self._recall_was_off = False
         # workspace-tools B2: the work folder of this session, in memory only (design B2-1),
         # and whether a /plan or /agent is in course (the folder cannot change then).
         self._workspace: Folder | None = None
@@ -768,7 +767,7 @@ class Conversation:
         self._session, self._lock = taken
         self._attachment = None
         self._notes = ()
-        self._recall, self._recall_was_off = None, False
+        self._recall = None
         # `/detail N` shows only this session's texts (review of #62, finding 5); the numbers
         # go on, so an old number says it is not kept rather than showing another text.
         self._details.clear()
@@ -805,6 +804,7 @@ class Conversation:
             self._say("\n".join(STYLED_HINT))
             self._say_output_problem()
             self._agent_off_line()
+            self._memory_line()
             return
         self._say("\n".join([
             "ai-harness conversation",
@@ -815,6 +815,19 @@ class Conversation:
         ]))
         self._say_output_problem()
         self._agent_off_line()
+        self._memory_line()
+
+    def _memory_line(self) -> None:
+        """memory-recall D8: once, at the opening, when a vault is configured: what of it
+        goes to the provider without asking, and how to stop it (cut A: no memory tools)."""
+        if self._vault_settings() is None:
+            return
+        name = terminal_safe(self._deps.provider.name)
+        said = (f"memory: what the vault holds (preferences, start block and project notes) "
+                f"goes to {name} without asking; /recall off stops it for this session")
+        if self._deps.provider.synthetic_content:
+            said += f" ({name} is synthetic: nothing leaves this machine)"
+        self._say(said)
 
     def _say_output_problem(self) -> None:
         problem = output.env_problem(self._environ())
@@ -859,13 +872,14 @@ class Conversation:
             workspace=self._workspace_shown(),
             workspace_send=(self._send_shown(short=True) if self._workspace is not None
                             else "-"),
-            memory=self._memory_shown(),
+            memory=self._memory_shown(session),
             memory_notes=self._memory_said(session),
         )
 
-    def _memory_shown(self) -> str:
-        """memory-recall D8: what the last question carried, counted; harness words only."""
-        if self._recall_was_off:
+    def _memory_shown(self, session: Session) -> str:
+        """memory-recall D8: what the last question carried, counted; harness words only.
+        `/recall off` shows at once, from the session (independent review of #68)."""
+        if session.recall == "off":
             return "off for this session (/recall on)"
         recall = self._recall
         sent = recall.sent_preferences if recall is not None else 0
@@ -985,10 +999,9 @@ class Conversation:
         memory-recall: also builds what the question carries besides the project block
         (`self._recall`), unless `/recall off` holds for the session."""
         self._notes = ()
-        self._recall, self._recall_was_off = None, False
+        self._recall = None
         session = self._service.require_session(str(self._session_id))
         if session.recall == "off":
-            self._recall_was_off = True
             self._say(f"context: recall off: {RECALL_OFF_SAID} (/recall on)")
             return None
         if session.project_id is None:

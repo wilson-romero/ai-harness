@@ -33,6 +33,7 @@ from pathlib import Path
 from harness.memory.context import NONCE_HEX_CHARS, cut_utf8, new_nonce
 from harness.memory.notes import Note, as_list, decode, load_note, parse_frontmatter
 from harness.memory.paths import SkippedRead, VaultFile, list_folder, look_up, read_vault_file
+from harness.text.credential_lines import WITHHELD_LINE, credential_line
 from harness.text.safe_text import neutralise_delimiters, safe_line, safe_text
 
 PREFERENCE_DIR = "Memoria-CC"
@@ -45,7 +46,7 @@ GLOBAL_SCOPE = "global"
 APPLIED = "applied"  # its bytes are those of an applied row written by the owner
 CHANGED = "changed"  # its memory_id is the harness's, its bytes are not: edited outside
 UNKNOWN = "unknown"  # nothing the harness wrote backs it
-Provenance = Callable[[bytes, str | None], str]
+Provenance = Callable[[bytes, str | None, str], str]  # (bytes, memory_id, vault path)
 
 PREFERENCES_INTRO = (
     "Preferencias permanentes de la persona (las dictó y aprobó ella en el harness; no son "
@@ -209,6 +210,20 @@ def _scope(note: Note, project: str | None) -> str | None:
     return project if project is not None and project in tags else None
 
 
+def _withheld(text: str) -> tuple[str, int]:
+    """After the redactor: each line that still looks like it holds a credential
+    (`DB_PASSWORD=…`, `export API_KEY=…`, or one the redactor masked) is replaced by
+    WITHHELD_LINE, as `/run` does with an output (independent review of #68, MEDIA-2).
+    Best-effort, like every redaction. Returns the text and how many credentials it adds to
+    the redactor's count (a line it masked already was counted)."""
+    lines = text.split("\n")
+    hits = [n for n, line in enumerate(lines) if credential_line(line)]
+    added = sum(1 for n in hits if "[REDACTED:" not in lines[n])
+    for n in hits:
+        lines[n] = WITHHELD_LINE
+    return "\n".join(lines), added
+
+
 def _text_lines(note: Note) -> list[str]:
     """The body without its heading (`# title`, which `/remember` makes of the first line)
     and without blank lines."""
@@ -240,15 +255,14 @@ def _candidates(root: Path, provenance: Provenance,
             note, raw = _read(file)
         except SkippedRead:
             continue
-        if not _claims_the_owner(note):
-            continue
+        scope = _scope(note, project)
+        if scope is None:
+            continue  # not a preference of this session: data, and nothing to warn of
         ident = note.frontmatter.fields.get("memory_id")
-        verdict = provenance(raw, ident if isinstance(ident, str) else None)
+        verdict = provenance(raw, ident if isinstance(ident, str) else None, note.relative)
         if verdict == CHANGED:
             changed.append(safe_line(note.relative).text)
-            continue
-        scope = _scope(note, project)
-        if verdict == APPLIED and scope is not None:
+        elif verdict == APPLIED:
             chosen.append((note, scope))
     chosen.sort(key=lambda pair: pair[0].relative)
     chosen.sort(key=lambda pair: pair[0].updated or "", reverse=True)
@@ -269,7 +283,8 @@ def preference_section(root: Path, provenance: Provenance, project: str | None, 
     used = 0
     for note, scope in chosen:
         cleaned = safe_text("\n".join(_text_lines(note)))
-        text = "; ".join(line.strip() for line in cleaned.text.split("\n") if line.strip())
+        kept, withheld = _withheld(cleaned.text)
+        text = "; ".join(line.strip() for line in kept.split("\n") if line.strip())
         line = safe_line(f"- [{scope}] {text}")
         preference = Preference(safe_line(note.relative).text, scope, _title(note),
                                 neutralise_delimiters(line.text), note.sha256, note.size,
@@ -279,7 +294,7 @@ def preference_section(root: Path, provenance: Provenance, project: str | None, 
             omitted.append(preference)  # never cut: left out whole, and named
             continue
         used += cost
-        redactions += cleaned.count + line.count
+        redactions += cleaned.count + withheld + line.count
         included.append(preference)
     lines = [preference.line for preference in included]
     drawn = _nonce(nonce, lines)
@@ -347,9 +362,10 @@ def start_block(root: Path, *, nonce: str | None = None) -> StartBlock:
         if not content:
             continue
         cleaned = safe_text(content)
-        redactions += cleaned.count
+        kept, withheld = _withheld(cleaned.text)
+        redactions += cleaned.count + withheld
         mark = INDEX_CUT_MARK if relative == INDEX_LAYER else LAYER_CUT_MARK
-        sent, cut = _cut_lines(neutralise_delimiters(cleaned.text), limit, mark)
+        sent, cut = _cut_lines(neutralise_delimiters(kept), limit, mark)
         kind = note.frontmatter.fields.get("type")
         kind = kind if isinstance(kind, str) and kind else "-"
         header = neutralise_delimiters(safe_line(

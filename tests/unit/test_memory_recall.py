@@ -98,7 +98,7 @@ def test_the_machines_curated_preferences_are_never_preferences(vault):
 
 def test_the_synthetic_curated_style_note_is_data(vault):
     """`Memoria-CC/feedback_estilo.md` of the fixture has no harness fields: never a preference."""
-    got = section(vault, lambda data, ident: recall.APPLIED, "demo-alpha")
+    got = section(vault, lambda data, ident, relative: recall.APPLIED, "demo-alpha")
     assert got.included == ()
 
 
@@ -286,3 +286,28 @@ def test_no_platform_branch_in_the_module():
     """A.6: the same code on macOS and Windows."""
     source = (recall.__file__ and open(recall.__file__, encoding="utf-8").read())
     assert not re.search(r"sys\.platform|os\.name", source)
+
+
+def test_a_credential_line_in_a_preference_is_withheld(vault):
+    """Review MEDIA-2: a `NAME=value` the redactor does not know is withheld by line."""
+    _, data = owner_note(vault, "Usa la base local\nDB_PASSWORD=Tr0ub4dor3xQ9\nsin prisa")
+    (pref,) = section(vault, Applied(data)).included
+    assert "Tr0ub4dor3xQ9" not in pref.line
+    assert pref.line == f"- [global] Usa la base local; {recall.WITHHELD_LINE}; sin prisa"
+
+
+def test_the_checker_binds_the_bytes_to_their_path(conn, data_dir, vault):
+    """Review ALTA-1, with the real rows: the same bytes elsewhere are not the applied note;
+    a row that is not `applied` makes nothing."""
+    from harness.memory_provenance import checker
+    from tests.unit.test_memory_remember_flow import KEY, remember
+
+    outcome = remember(conn, data_dir, vault, STYLE)
+    data = (vault / outcome.relative).read_bytes()
+    check = checker(conn, KEY)
+    ident = next(line.split(": ", 1)[1] for line in data.decode().splitlines()
+                 if line.startswith("memory_id: "))
+    assert check(data, ident, outcome.relative) == recall.APPLIED
+    assert check(data, ident, f"{MEMORY_DIR}/feedback_zz-copia.md") == recall.CHANGED
+    conn.execute("UPDATE memory_notes SET state = 'uncertain', code = 'uncertain'")
+    assert checker(conn, KEY)(data, ident, outcome.relative) == recall.UNKNOWN

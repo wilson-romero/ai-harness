@@ -38,20 +38,23 @@ def memory_hmac(key: bytes, ident: str) -> str:
 
 def checker(conn: sqlite3.Connection, key: bytes) -> Provenance:
     """What `recall.preference_section` asks of each note that claims the owner: APPLIED when
-    its bytes are those of an `applied` row the owner wrote, CHANGED when its `memory_id` is
-    one of those rows' but its bytes are not (edited outside the harness), else UNKNOWN.
-    The rows are read once, when the checker is made: once per question."""
-    applied: set[str] = set()
+    its path and its bytes are those of one `applied` row the owner wrote (the same bytes
+    under another name are not that note: independent review of #68, ALTA-1), CHANGED when
+    its `memory_id` is one of those rows' but its path or bytes are not (edited, copied or
+    renamed outside the harness), else UNKNOWN. The rows are read once, when the checker is
+    made: once per question."""
+    applied: set[tuple[str, str]] = set()
     idents: set[str] = set()
-    for content, ident in conn.execute(
-            "SELECT content_hmac, memory_hmac FROM memory_notes "
-            "WHERE state = 'applied' AND origin = 'owner' AND content_hmac IS NOT NULL"):
-        applied.add(content)
+    for path, content, ident in conn.execute(
+            "SELECT path_hmac, content_hmac, memory_hmac FROM memory_notes "
+            "WHERE state = 'applied' AND origin = 'owner' AND content_hmac IS NOT NULL "
+            "AND path_hmac IS NOT NULL"):
+        applied.add((path, content))
         if ident is not None:
             idents.add(ident)
 
-    def check(data: bytes, ident: str | None) -> str:
-        if content_hmac(key, data) in applied:
+    def check(data: bytes, ident: str | None, relative: str) -> str:
+        if (path_hmac(key, relative), content_hmac(key, data)) in applied:
             return APPLIED
         if ident is not None and ident.isascii() and memory_hmac(key, ident) in idents:
             return CHANGED

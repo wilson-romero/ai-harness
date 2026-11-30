@@ -36,7 +36,7 @@ class Applied:
                 if line.startswith("memory_id: "):
                     self.ids.add(line.removeprefix("memory_id: "))
 
-    def __call__(self, data: bytes, ident: str | None) -> str:
+    def __call__(self, data: bytes, ident: str | None, relative: str = "") -> str:
         if data in self.data:
             return recall.APPLIED
         if ident is not None and ident in self.ids:
@@ -44,5 +44,5 @@ class Applied:
         return recall.UNKNOWN
 
 
-def nothing_applied(data: bytes, ident: str | None) -> str:
+def nothing_applied(data: bytes, ident: str | None, relative: str = "") -> str:
     return recall.UNKNOWN

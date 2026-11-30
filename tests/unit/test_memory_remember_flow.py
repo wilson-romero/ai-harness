@@ -513,3 +513,12 @@ def test_the_box_shows_the_inert_text_exactly_as_written(conn, data_dir, vault):
     shown_rows = [line for line in terminal.shown[-1].splitlines() if line.startswith("+")
                   and not line.startswith("+++")]
     assert shown_rows == [f"+{line}" for line in written.splitlines()]
+
+
+@pytest.mark.parametrize("line", ["DB_PASSWORD=Tr0ub4dor3xQ9", "export API_KEY=abcd1234efgh5678",
+                                  "PASSWORD=correcthorse9"])
+def test_a_line_that_looks_like_a_credential_is_refused(conn, data_dir, vault, line):
+    """Review of #68, MEDIA-2: what `/run` withholds from an output, `/remember` refuses."""
+    terminal = ApprovingTerminal()
+    outcome = remember(conn, data_dir, vault, f"Usa la base local\n{line}", terminal=terminal)
+    assert outcome.code == "credential_in_note" and not terminal.shown

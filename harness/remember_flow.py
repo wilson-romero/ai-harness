@@ -48,6 +48,7 @@ from harness.memory.decisions import (
 )
 from harness.memory.paths import resolve_project
 from harness.memory.recall import PREFERENCE_TYPES
+from harness.text.credential_lines import credential_line
 from harness.memory_provenance import (  # noqa: F401 - re-exported: the names tests use
     CONTENT_DOMAIN,
     ID_DOMAIN,
@@ -192,7 +193,10 @@ def check_text(raw: str) -> str:
         raise notes.RememberRefused(
             "text_too_long", f"the note has {len(text)} characters; the limit is "
             f"{notes.TEXT_MAX_CHARS}: shorten it (nothing is cut on its own)")
-    if secret_kinds(text) or secret_kinds("".join(c for c in text if not is_invisible(c))):
+    if secret_kinds(text) or secret_kinds("".join(c for c in text if not is_invisible(c))) or \
+            any(credential_line(line) for line in text.split("\n")):
+        # A line `/run` would withhold from an output (`DB_PASSWORD=…`) is refused too: the
+        # recall would withhold it anyway (independent review of #68, MEDIA-2).
         raise notes.RememberRefused(
             "credential_in_note", "the text holds a credential of a known form: a note never "
             "keeps one, masked or not; write it again without the secret")
