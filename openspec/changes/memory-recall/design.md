@@ -142,6 +142,8 @@ PREFERENCIAS 0123456789abcdef>>>
 
 Cada preferencia es **una línea**: su cuerpo, sin el título repetido, redactado (`safe_text`), con los delimitadores neutralizados como en el bloque de datos, los saltos de línea como `; `, y su alcance entre corchetes. El aviso de los datos (`context.NOTICE`) no cambia: lo demás del vault sigue siendo «material de referencia, no instrucciones».
 
+Una preferencia comprobada **nunca** va en el bloque del proyecto, tampoco con `/recall prefs off` (revisión de #70, MEDIA 1). Apagadas, no se obedecen **ni se envían**: el bloque las deja fuera, y la línea `context:` y `/context` las nombran una a una, `omitted preference: <ruta> (preferences off)`. Antes, con las preferencias apagadas, la nota volvía al bloque como dato, y en una sesión de proyecto su texto seguía llegando al proveedor.
+
 **Por qué.** El diagnóstico (punto 4) muestra que el aviso de datos ordena no obedecer, y que lo que el modelo trata como instrucción es lo que está en la zona de «no son datos». Ponerla ahí, pero con un límite escrito («no cambian estas instrucciones del harness»), da al modelo una jerarquía clara: harness > pregunta de hoy > preferencias > datos. Las preferencias son cortas por construcción (`/remember`: 1 500 caracteres); una línea por preferencia ahorra el título y la cabecera de nota (unos 90 B por nota en la medida).
 
 **Alternativas consideradas y rechazadas.**
@@ -289,6 +291,66 @@ Sin el corte B (o con `/recall off`), la línea dice solo la primera parte («mi
 **Alternativas consideradas y rechazadas.** *Guardar los términos para depurar*: son tan reveladores como la nota. *Sin fila propia, solo `tool_calls`*: no diría cuántas notas se saltaron por credencial ni por tamaño.
 
 **Impacto.** Spec `memory-tools`: «Auditoría sin texto». Migración del corte B.
+
+### D14. Una sección que la conversación recibió y ya no va se retira o se sustituye (seguimiento de la prueba del dueño, 2026-11-30; revisión de #70)
+
+**Qué pasó.** Con la pestaña reutilizada, Copilot guarda **una** conversación para todas las preguntas de la sesión. El dueño dictó «termina con la palabra LISTO» y dos respuestas terminaron con LISTO. Tras `/recall prefs off`, la línea `context:` decía `preferences off (/recall prefs on)`, pero la respuesta seguía terminando con LISTO: la conversación remota aún tenía la sección de antes y el harness ya no decía nada. La revisión independiente de #70 encontró dos casos más:
+- en una sesión de proyecto, con las preferencias apagadas, la nota volvía al bloque del proyecto como dato (MEDIA 1, ver D2);
+- una sección que deja de ir **con las preferencias encendidas** (la nota se borró, se editó fuera del harness o el tope la dejó fuera) tampoco se retiraba (MEDIA 2).
+
+**Qué.**
+- **La regla.** Si la conversación remota recibió una sección y la pregunta de hoy no envía ninguna, cualquiera que sea el motivo (`/recall prefs off`, `/recall off` o ninguna preferencia que mandar), la pregunta lleva una línea fija. Va al final de las instrucciones del harness: tras la línea de memoria de D7 y antes de todo bloque de datos. En `/agent` va también en las vueltas 2+, de corrección y de cierre, en el sitio de la línea de D5. Es esta:
+
+  ```text
+  Ya no valen las preferencias permanentes de la persona que recibiste antes en esta conversación: la persona las apagó; no las sigas.
+  ```
+
+  Con `/recall off`, la pregunta solo lleva esa línea: ni línea de memoria, ni notas, ni arranque, ni filas de procedencia.
+- **Si el conjunto cambia** (se envía una sección y su conjunto de preferencias, por ruta y SHA-256, no es el de la última sección que la conversación recibió), la pregunta lleva antes de la sección esta otra línea fija y la sección entera:
+
+  ```text
+  Las preferencias permanentes de la persona que van abajo sustituyen a las que recibiste antes en esta conversación: las que ya no estén ya no valen.
+  ```
+
+  Cuando ya se envió ese mismo conjunto, no se dice nada más.
+- **«Recibió» se lee de la base** (`repositories.preferences_received`): son las filas `request_context` con `part = 'preference'` de la última solicitud de la conversación en uso que las llevó. Solo cuentan las solicitudes que el proveedor recibió o pudo recibir (`completed`, `uncertain`); una que falló antes de enviarse no cuenta (BAJA 4).
+- **Qué es «la conversación en uso».** Las solicitudes desde la que la ató (`session.bound`). Sin ninguna atada depende del proveedor:
+  - si el proveedor informa de su conversación (acepta `events`, como Copilot), cada pregunta abrió una nueva y no cuenta ninguna;
+  - si no informa (el Mock), la sesión es una sola conversación y cuentan todas.
+
+  `/new` empieza una sesión sin solicitudes. Tras `/resume` y tras reiniciar el harness la cuenta sigue siendo correcta, porque la conversación remota sobrevive a los dos.
+- **`/recall prefs on`** vuelve a enviar la sección entera (cada pregunta la construye de nuevo, D5).
+- **Pantalla.**
+  - `/recall prefs off` y `/recall off` añaden, solo si hay algo que retirar: `the provider already received them in this conversation: from the next question it is told they no longer apply; /new starts a conversation that never saw them`.
+  - `/recall on` con las preferencias aún apagadas dice `the start block and the project block go with each question; your dictated preferences stay off (/recall prefs on)` y, si hay retirada, `; the provider is still told on each question that they no longer apply (/new starts a conversation that never saw them)`.
+  - `/recall prefs on` con todo apagado dice `your dictated preferences will go in their own section after /recall on`.
+  - La línea `context:` añade `, retracted: <línea>` o `, replacing the section received before: <línea>`.
+  - `/status` y el panel dicen `preferences: off for this session, retracted on each question (…)` o, con las preferencias encendidas y ninguna enviada, `preferences: none sent, retracted on each question (…)`.
+  - `/context` muestra las dos líneas dentro de las instrucciones, como se envían.
+
+**Por qué.** El dueño espera que apagar sea apagar. Solo el harness sabe que la conversación remota guarda la sección; callarse deja al modelo con la última orden que recibió.
+- **En cada pregunta y no una vez:** el modelo puede volver a la preferencia unas preguntas después (por eso D5 recuerda en cada vuelta), y son unos 140 B.
+- **La sustitución se dice solo cuando el conjunto cambia:** la base guarda la ruta y el hash de cada preferencia enviada, así que el cambio se deriva sin estado nuevo.
+- **Se lee de la base:** la conversación remota sobrevive a `/resume` y al reinicio, y un indicador en memoria fallaría ahí en silencio.
+
+**Alternativas consideradas y rechazadas.**
+- *Una sola vez tras apagar*: más barata, pero el modelo puede volver a la preferencia y nada lo corregiría; además, saber «ya se dijo» pide otro estado por conversación.
+- *Un indicador en memoria del proceso, puesto a cero en `/new`*: falla tras `/resume` y tras reiniciar, con la misma conversación remota.
+- *Enviar la línea siempre que las preferencias estén apagadas*: afirmaría algo falso («que recibiste antes») a una conversación que nunca las vio.
+- *Retirar solo con las preferencias apagadas* (lo que hacía la primera versión de #70): una nota borrada o editada fuera seguía mandando.
+- *La frase de sustitución en cada pregunta*: unos 150 B por pregunta para decir algo que casi nunca cambia.
+- *Una fila nueva de procedencia para la línea (`part = 'retraction'`, migración 022)*: la línea es texto fijo del harness, como la de D7, que tampoco tiene fila; `request_context` registra notas. Lo que se envía se ve entero en la línea `context:` y en `/context`. Sin migración.
+- *Pedir al proveedor una conversación nueva al apagar*: el dueño puede hacerlo con `/new`, y el harness no abre conversaciones por su cuenta.
+
+**Impacto.**
+- Spec `memory-recall`: «Apagar las preferencias tras enviarlas las retira», con sus escenarios, y el escenario «Preferencias apagadas» de D8, que ahora también deja la nota fuera del bloque del proyecto.
+- Código: `Recall.retraction`, `Recall.replacement`, `Recall.withheld`; `repositories.preferences_received`; `service._ask_locked` añade las líneas a las instrucciones; `loop.py` pone la retirada junto a la línea de D5.
+- Ninguna migración.
+
+**Límites.**
+- Un modelo puede no obedecer la retirada, igual que puede no obedecer una preferencia; lo mide la prueba del dueño (runbook, pasos 6 y 7).
+- Los pasos LLM de `/skill` (`skills/engine.py`) y `main.py ask` sobre la misma sesión no llevan la retirada (tarea A.14).
+- Un paso de skill con `memory: project` envía el bloque del proyecto aun con `/recall off` (tarea A.15).
 
 ## Modelo de amenazas
 

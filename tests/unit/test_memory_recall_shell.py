@@ -492,3 +492,293 @@ def test_the_start_block_is_cleaned_of_terminal_sequences(conn, data_dir, vault)
     start = block(provider.prompts[0], "ARRANQUE")
     assert start is not None and "\x1b" not in start and "​" not in start
     assert "color" in start
+
+
+# -- the owner's trial with tab reuse: /recall … off after a section went (follow-up) -----------
+
+
+def _retracted(prompt: str) -> bool:
+    return recall.PREFERENCES_RETRACTION in prompt
+
+
+def test_prefs_off_after_a_sent_section_retracts_them_on_every_question(conn, data_dir, vault):
+    """Scenario «Apagar las preferencias tras enviarlas las retira»: the provider's
+    conversation still holds the section, so each question while off says they no longer
+    apply; `/recall prefs on` sends the whole section again."""
+    text, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall prefs off", "segunda", "tercera",
+        "/recall prefs on", "cuarta"], [CODE])
+    first, second, third, fourth = provider.prompts
+    assert block(first, "PREFERENCIAS") is not None and not _retracted(first)
+    for prompt in (second, third):
+        assert _retracted(prompt) and "<<<PREFERENCIAS" not in prompt and STYLE not in prompt
+        # in the harness's instructions, after the memory line, before every data block
+        assert prompt.index(recall.MEMORY_RULE) < prompt.index(recall.PREFERENCES_RETRACTION)
+        assert prompt.index(recall.PREFERENCES_RETRACTION) < prompt.index("<<<ARRANQUE")
+    assert block(fourth, "PREFERENCIAS") == f"- [global] {STYLE}" and not _retracted(fourth)
+    assert ("the provider already received them in this conversation: from the next question "
+            "it is told they no longer apply; /new starts a conversation that never saw them"
+            in text)
+    assert text.count(f"context: preferences off, retracted: {recall.PREFERENCES_RETRACTION}"
+                      ) == 2
+
+
+def test_prefs_off_before_any_section_sends_no_retraction(conn, data_dir, vault):
+    """Scenario «Sin sección enviada no hay retirada»: nothing to take back."""
+    text, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "/recall prefs off", "una pregunta"], [CODE])
+    (prompt,) = provider.prompts
+    assert not _retracted(prompt)
+    assert "already received them" not in text and "retracted" not in text
+
+
+def test_new_starts_a_conversation_that_never_saw_them(conn, data_dir, vault):
+    _, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/new otra", "/recall prefs off", "segunda"],
+        [CODE])
+    assert not _retracted(provider.prompts[1])
+
+
+def test_the_retraction_follows_the_conversation_across_resume(conn, data_dir, vault):
+    """What tells it is the session's own conversation, not this run's memory."""
+    _, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/new otra", "/sessions", "/resume 2",
+        "/recall prefs off", "segunda"], [CODE])
+    assert _retracted(provider.prompts[1])
+
+
+def test_recall_off_retracts_them_and_sends_nothing_of_the_vault(conn, data_dir, vault):
+    """Scenario «Memoria apagada tras enviarla»: only the fixed line; no note, no rule."""
+    text, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/remember {STYLE}", "primera", "/recall off", "segunda"], [CODE])
+    second = provider.prompts[1]
+    assert second == f"{recall.PREFERENCES_RETRACTION}\n\nsegunda"
+    assert "the provider already received them in this conversation" in text
+    per_request = rows(conn, "SELECT count(c.request_id) FROM requests r LEFT JOIN "
+                             "request_context c USING (request_id) GROUP BY r.request_id "
+                             "ORDER BY r.started_at")
+    assert per_request[0][0] > 0 and per_request[1] == (0,)  # no note went with the second
+
+
+def test_status_and_context_show_the_retraction(conn, data_dir, vault):
+    text, provider = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall prefs off", "/status", "/context"],
+        [CODE])
+    status, context = text.split("> /status", 1)[1].split("> /context", 1)
+    assert "preferences: off for this session, retracted on each question" in status
+    # shown inside the instructions, where it is sent: before the start block
+    assert context.index(recall.PREFERENCES_RETRACTION) < context.index("<<<ARRANQUE")
+    off, _ = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall off", "/context"], [CODE])
+    shown = off.split("> /context", 1)[1]
+    assert "before each question the harness sends:" in shown
+    assert recall.PREFERENCES_RETRACTION in shown and "<<<" not in shown
+
+
+class Bound(Recording):
+    """The Mock reporting one remote conversation for the session, as Copilot with tab reuse
+    does: a provider that takes events and never binds opens a new one for each question."""
+
+    async def ask(self, request, on_sent, *, on_mode=None, events=None) -> str:
+        if events is not None and request.remote_ref is None:
+            events.bound("conv-sintetica-1")
+        return await super().ask(request, on_sent, on_mode=on_mode, events=events)
+
+
+def test_the_retraction_goes_on_the_agent_s_later_turns(conn, data_dir, vault, folder):
+    provider = Bound({turn(1): plan_reply(READ_APP), turn(2): FINAL})
+    _, provider = converse(conn, data_dir, vault, [
+        f"/workspace {folder.root}", f"/remember --global {STYLE}", "lee la app",
+        "/recall prefs off", "lee la app otra vez"], [CODE], provider=provider)
+    _, reminded, first, second = provider.prompts
+    assert recall.reminder(1) in reminded
+    for prompt in (first, second):
+        assert _retracted(prompt) and recall.reminder(1) not in prompt and STYLE not in prompt
+
+
+
+
+# -- independent review of #70 ---------------------------------------------------------------------
+
+
+def _sent_a_section(conn, path: str = "Memoria-CC/x.md", sha: str = "0" * 64) -> None:
+    (last,) = conn.execute("SELECT request_id FROM requests ORDER BY started_at DESC "
+                           "LIMIT 1").fetchone()
+    conn.execute("INSERT INTO request_context (request_id, part, note_path, sha256, bytes, "
+                 "truncated) VALUES (?, 'preference', ?, ?, 1, 0)", (last, path, sha))
+
+
+async def test_only_the_bound_conversation_counts(conn, make_service):
+    """BAJA 4: with a provider that reports its conversation, a question asked before one was
+    bound opened its own; a section that went then is in no conversation still in use."""
+    from harness.storage import repositories as repo
+    from tests.unit.test_provider_states import scripted
+
+    service, provider, sid = scripted(make_service)
+    session = service.require_session(sid).session_id
+
+    def received(bound_only=True):
+        return repo.preferences_received(conn, session, bound_only=bound_only)
+
+    assert received() is None and received(False) is None  # nothing asked yet
+    await service.ask(sid, "q1")  # no identifier: a conversation of its own
+    _sent_a_section(conn)
+    assert received() is None
+    assert received(False) == frozenset({("Memoria-CC/x.md", "0" * 64)})  # Mock: one per session
+    provider.bind = "conv-0005"
+    await service.ask(sid, "q2")  # binds a conversation that never saw q1's section
+    assert received() is None and received(False) is None
+    _sent_a_section(conn, "Memoria-CC/y.md")
+    assert received() == frozenset({("Memoria-CC/y.md", "0" * 64)})
+    conn.execute("UPDATE request_context SET part = 'start'")  # only a section counts
+    assert received() is None
+
+
+async def test_only_a_request_the_provider_may_have_got_counts(conn, make_service):
+    """BAJA 4: failed before it was sent: never received; uncertain: may have been."""
+    from harness.providers.base import ProviderError, ProviderUncertain
+    from harness.storage import repositories as repo
+    from tests.unit.test_provider_states import scripted
+
+    service, provider, sid = scripted(make_service, raise_before=ProviderError("x"))
+    session = service.require_session(sid).session_id
+    assert (await service.ask(sid, "q1")).status == "failed"
+    _sent_a_section(conn)
+    assert repo.preferences_received(conn, session, bound_only=False) is None
+    provider.raise_before, provider.raise_after = None, ProviderUncertain("x")
+    assert (await service.ask(sid, "q2")).status == "uncertain"
+    _sent_a_section(conn, "Memoria-CC/z.md")
+    assert repo.preferences_received(conn, session, bound_only=False) == frozenset(
+        {("Memoria-CC/z.md", "0" * 64)})
+
+
+async def test_the_last_section_received_is_the_one_returned(conn, make_service):
+    from harness.storage import repositories as repo
+    from tests.unit.test_provider_states import scripted
+
+    service, _, sid = scripted(make_service)
+    session = service.require_session(sid).session_id
+    await service.ask(sid, "q1")
+    _sent_a_section(conn, "Memoria-CC/a.md")
+    _sent_a_section(conn, "Memoria-CC/b.md")
+    await service.ask(sid, "q2")
+    _sent_a_section(conn, "Memoria-CC/b.md")
+    await service.ask(sid, "q3")  # no section: the last one received is still q2's
+    conn.execute("INSERT INTO request_context (request_id, part, note_path, sha256, bytes, "
+                 "truncated) SELECT request_id, 'start', 'Memoria/x.md', ?, 1, 0 FROM requests "
+                 "ORDER BY started_at DESC LIMIT 1", ("0" * 64,))  # another part: not one
+    assert repo.preferences_received(conn, session, bound_only=False) == frozenset(
+        {("Memoria-CC/b.md", "0" * 64)})
+
+
+def test_prefs_off_leaves_a_project_preference_out_of_the_project_block(conn, data_dir, vault):
+    """MEDIA 1: with preferences off, a project preference is neither obeyed nor sent as data;
+    the context line and /context name it as left out."""
+    text, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/remember {STYLE}", "primera", "/recall prefs off", "segunda",
+        "/context"], [CODE])
+    first, second = provider.prompts
+    assert block(first, "PREFERENCIAS") == f"- [demo-alpha] {STYLE}"
+    assert block(second, "MEMORIA") is not None and STYLE not in second and _retracted(second)
+    after = text.split("> segunda", 1)[1]
+    named = r"omitted preference: Memoria-CC/feedback_responde-siempre\S* \(preferences off\)"
+    asked, shown = after.split("> /context", 1)
+    assert re.search(named, asked) and re.search(named, shown)
+    assert STYLE not in shown
+    last = rows(conn, "SELECT c.note_path FROM request_context c WHERE c.request_id = ("
+                      "SELECT request_id FROM requests ORDER BY started_at DESC LIMIT 1)")
+    assert last and not any(path.startswith(f"{MEMORY_DIR}/feedback_") for (path,) in last)
+
+
+def test_prefs_off_from_the_start_keeps_a_project_preference_out_too(conn, data_dir, vault):
+    _, provider = converse(conn, data_dir, vault, [
+        "/new demo-alpha", f"/remember {STYLE}", "/recall prefs off", "una pregunta"], [CODE])
+    (prompt,) = provider.prompts
+    assert STYLE not in prompt and block(prompt, "MEMORIA") is not None
+    assert not _retracted(prompt)
+
+
+def _second_run(conn, data_dir, vault, *lines):
+    """The same session as the first run, through /resume (the second run opens another)."""
+    return converse(conn, data_dir, vault, ["/sessions", "/resume 2", *lines])
+
+
+def test_a_section_no_longer_sent_is_retracted_with_preferences_on(conn, data_dir, vault):
+    """MEDIA 2: the note went away (here deleted): the conversation still holds it, so it is
+    retracted although preferences are on."""
+    converse(conn, data_dir, vault, [f"/remember --global {STYLE}", "primera"], [CODE])
+    (note,) = (vault / MEMORY_DIR).glob("feedback_responde-siempre*.md")
+    note.unlink()
+    text, provider = _second_run(conn, data_dir, vault, "segunda", "/status")
+    (prompt,) = provider.prompts
+    assert "<<<PREFERENCIAS" not in prompt and _retracted(prompt)
+    assert f"retracted: {recall.PREFERENCES_RETRACTION}" in text
+    assert "preferences: none sent, retracted on each question" in text.split("> /status")[1]
+
+
+def test_an_edited_preference_is_retracted(conn, data_dir, vault):
+    converse(conn, data_dir, vault, [f"/remember --global {STYLE}", "primera"], [CODE])
+    (note,) = (vault / MEMORY_DIR).glob("feedback_responde-siempre*.md")
+    note.write_bytes(note.read_bytes().replace(b"LISTO", b"HECHO"))
+    _, provider = _second_run(conn, data_dir, vault, "segunda")
+    assert _retracted(provider.prompts[0]) and "<<<PREFERENCIAS" not in provider.prompts[0]
+
+
+def test_a_smaller_set_is_sent_whole_as_a_replacement(conn, data_dir, vault):
+    """MEDIA 2, the set shrinks: the section that goes says it replaces the one received
+    before; once the same set went, it says nothing more."""
+    other = "Usa viñetas cortas"
+    _, first = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", f"/remember --global {other}", "primera"], [CODE, CODE])
+    assert recall.PREFERENCES_REPLACEMENT not in first.prompts[0]  # nothing received before
+    (note,) = (vault / MEMORY_DIR).glob("feedback_responde-siempre*.md")
+    note.unlink()
+    _, provider = _second_run(conn, data_dir, vault, "segunda", "tercera")
+    second, third = provider.prompts
+    assert block(second, "PREFERENCIAS") == f"- [global] {other}" and STYLE not in second
+    assert recall.PREFERENCES_REPLACEMENT in second and not _retracted(second)
+    assert second.index(recall.PREFERENCES_REPLACEMENT) < second.index("<<<PREFERENCIAS")
+    assert block(third, "PREFERENCIAS") is not None
+    assert recall.PREFERENCES_REPLACEMENT not in third
+
+
+def test_recall_lines_when_turning_on(conn, data_dir, vault):
+    """BAJA 5 and BAJA 6 (j): `on` never says the provider already received them; `/recall
+    on` with the preferences still off says so instead of «the preferences … go»."""
+    text, _ = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall prefs off", "/recall off",
+        "/recall on", "/recall prefs on"], [CODE])
+    recall_on = text.split("> /recall on", 1)[1].split("> /recall prefs on", 1)[0]
+    prefs_on = text.split("> /recall prefs on", 1)[1]
+    assert "the preferences, the start block" not in recall_on
+    assert "your dictated preferences stay off (/recall prefs on)" in recall_on
+    assert "the provider is still told on each question that they no longer apply" in recall_on
+    for line in (recall_on, prefs_on):
+        assert "already received them" not in line
+    # `/recall prefs on` while everything is off: they go only after `/recall on`
+    text, _ = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall off", "/recall prefs on"], [CODE])
+    prefs_on = text.split("> /recall prefs on", 1)[1]
+    assert "your dictated preferences will go in their own section after /recall on" in prefs_on
+    assert "already received them" not in prefs_on
+
+
+def test_recall_off_says_the_retraction_on_the_context_line_and_status(conn, data_dir, vault):
+    """BAJA 6 (i, z)."""
+    text, _ = converse(conn, data_dir, vault, [
+        f"/remember --global {STYLE}", "primera", "/recall off", "segunda", "/status"], [CODE])
+    after = text.split("> segunda", 1)[1]
+    assert f"context: preferences off, retracted: {recall.PREFERENCES_RETRACTION}" in after
+    assert "preferences: off for this session, retracted on each question" in \
+        after.split("> /status", 1)[1]
+
+
+def test_a_provider_that_never_binds_a_conversation_gets_no_retraction(conn, data_dir, vault,
+                                                                       folder):
+    """BAJA 4 of #70: it takes events and reports no conversation, so each question opened
+    its own: none of them holds the section."""
+    provider = Recording({turn(1): FINAL})
+    _, provider = converse(conn, data_dir, vault, [
+        f"/workspace {folder.root}", f"/remember --global {STYLE}", "primera",
+        "/recall prefs off", "segunda"], [CODE], provider=provider)
+    assert STYLE in provider.prompts[0] and not _retracted(provider.prompts[1])

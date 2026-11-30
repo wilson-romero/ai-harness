@@ -394,6 +394,8 @@ class _Loop:
         self.rules_note = ""
         # memory-recall D5: the preferences turn 1 sends; the later turns only name them.
         self.preferences = request.recall.sent_preferences if request.recall is not None else 0
+        # D14: the line that takes back a section of earlier questions goes in the same place.
+        self.retraction = request.recall.retraction if request.recall is not None else None
 
     def _phase(self, turn: _Turn, what: str) -> None:
         """The side panel's line: the turn, what is happening, and the loop's seconds."""
@@ -719,14 +721,16 @@ class _Loop:
                 self.rules_note = " with the rules and the catalogue whole (correction)"
                 return correction_turn(refusal, turn=turn.number, turns=self.loop.max_turns,
                                        nonce=turn.nonce, catalogue=self.catalogue,
-                                       preferences=self.preferences)
+                                       preferences=self.preferences,
+                                       retraction=self.retraction)
             block = results_block(report, plan) if report is not None else None
             marker = new_nonce()
             while block is not None and any(marker in line for line in block.lines):
                 marker = new_nonce()  # 64 random bits: never, in practice
             if turn.kind == "closing":
                 return closing_turn(turns=self.loop.max_turns, marker=marker, block=block,
-                                    refusal=refusal, preferences=self.preferences)
+                                    refusal=refusal, preferences=self.preferences,
+                                    retraction=self.retraction)
             why = self._rules_reason(turn.kind)
             anchor = None
             if why is None:
@@ -739,7 +743,8 @@ class _Loop:
                 self.rules_note = f" with the rules and the catalogue whole ({why})"
             return results_turn(block, turn=turn.number, turns=self.loop.max_turns,
                                 marker=marker, nonce=turn.nonce, catalogue=self.catalogue,
-                                anchor=anchor, preferences=self.preferences)
+                                anchor=anchor, preferences=self.preferences,
+                                retraction=self.retraction)
         except TurnTooLarge as exc:
             self.view.say(f"error: {exc}")
             raise _Stop("stopped", "turn_too_large") from None

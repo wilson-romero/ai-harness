@@ -244,6 +244,17 @@ class InternalServer:
     # agent's own runner (`PlanSetting.run_writes`) runs it after its box.
     run_tools: frozenset[str] = frozenset()
 
+    def plan_arguments(self, tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The arguments of a plan's step as the plan reader takes them, before any check: a
+        server may spell a value it already accepts another way (the work folder: `path: "."`
+        is no `path`). Never widens what the policy accepts. Unchanged by default."""
+        return arguments
+
+    def refusal_hint(self, tool: str, reason: str, detail: str) -> str | None:
+        """A fixed text that says how to write an argument the policy refused (`reason`, its
+        `detail`), for the plan's correction turn; None by default."""
+        return None
+
     def bound(self) -> dict[str, Any]:
         """What the plan's entry hash binds of this server besides its tools (`policy.
         entry_sha256`): never a path in clear, so that a hash cannot be guessed back."""

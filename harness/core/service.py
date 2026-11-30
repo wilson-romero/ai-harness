@@ -540,6 +540,11 @@ class SessionService:
             sent_text = "\n\n".join([*recall.blocks, sent_text])
         if recall is not None and recall.rule:
             notice = recall.rule if notice is None else f"{notice}\n{recall.rule}"
+        # memory-recall D14: the line that takes back, or replaces, the section the
+        # conversation received.
+        for line in (recall.retraction, recall.replacement) if recall is not None else ():
+            if line:
+                notice = line if notice is None else f"{notice}\n{line}"
         sent_text = with_notice(notice, sent_text)
         check = getattr(provider, "check", None)
         if check is not None:
