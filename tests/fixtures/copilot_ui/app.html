@@ -56,6 +56,19 @@
                         turn (another class), after the user turn
     nodone=1            the done (copy) control never shows
     stop_stays=1        the stop control stays visible after the reply ended
+  A prompt that never leaves (bugfix copilot-unsent-prompt): after a reply ended the page may
+  still be switching back for a moment.
+    busy_after_ms=N     for N ms after a reply ended, sending does nothing: the prompt stays in
+                        the editor and no turn is added
+    remount_ms=N        for N ms after a reply ended, the editor shown is a leftover: sending
+                        from it does nothing, and then it is replaced by a new, empty one (what
+                        was typed in the old one is lost, never sent)
+    busy_mark=disabled  during busy_after_ms or remount_ms the send control is aria-disabled
+                        (default: nothing on the page shows it)
+    user_turn_ms=N      from the second prompt sent from this page on, the user turn shows N ms
+                        after the prompt left the editor (a slow machine); the prompt reaches
+                        the server at once
+    enter=1             Enter in the editor sends, as the send control does (Shift+Enter does not)
   A response-mode selector, only with modes=... (change response-mode). Invented labels: the
   options are "Synthetic automatic", "Synthetic brisk" and "Synthetic pondering" (auto, quick,
   deep). The page posts the mode it is in with each prompt and every mode it switches to.
@@ -142,6 +155,13 @@
   const replyOutside = params.get("reply_outside") === "1";
   const noDone = params.get("nodone") === "1";
   const stopStays = params.get("stop_stays") === "1";
+  const busyAfterMs = Number(params.get("busy_after_ms") || 0);
+  const remountMs = Number(params.get("remount_ms") || 0);
+  const busyMark = params.get("busy_mark") || "";
+  const userTurnMs = Number(params.get("user_turn_ms") || 0);
+  const enterSends = params.get("enter") === "1";
+  let busyUntil = 0;  // a send before this time (performance.now()) does nothing
+  let sentHere = 0;  // prompts sent from this page load
   let shownTurns = 0;  // turns of the server's conversation shown here (live=1)
   let replying = false;
   const modesShape = params.get("modes") || "";
@@ -165,7 +185,7 @@
   }
   let modeTrigger = null, modeList = null;
   const thread = document.getElementById("synthetic-thread");
-  const composer = document.getElementById("synthetic-composer");
+  let composer = document.getElementById("synthetic-composer");
   const send = document.getElementById("synthetic-send");
   let stop = document.getElementById("synthetic-stop");
   if (staleStop) stop.hidden = false;
@@ -338,7 +358,37 @@
     document.body.appendChild(modeList);  // as a portal: outside the chat, at the end
     renderMode();
   }
+  function wire(editor) {
+    editor.addEventListener("input", () => { send.disabled = !editor.value; });
+    editor.addEventListener("keydown", (event) => {
+      if (!enterSends || event.key !== "Enter" || event.shiftKey) return;
+      event.preventDefault();
+      if (!deaf) submit();
+    });
+  }
+  function remountComposer() {
+    const fresh = document.createElement("textarea");
+    fresh.id = composer.id;
+    fresh.setAttribute("aria-label", composer.getAttribute("aria-label"));
+    if (composer.maxLength > 0) fresh.maxLength = composer.maxLength;
+    wire(fresh);
+    composer.replaceWith(fresh);  // the old one keeps what was typed in it, detached
+    composer = fresh;
+    send.disabled = true;
+  }
+  function stillSwitching() {
+    const ms = Math.max(busyAfterMs, remountMs);
+    if (!ms) return;
+    busyUntil = performance.now() + ms;
+    if (busyMark === "disabled") send.setAttribute("aria-disabled", "true");
+    setTimeout(() => {
+      busyUntil = 0;
+      send.removeAttribute("aria-disabled");
+      if (remountMs) remountComposer();
+    }, ms);
+  }
   async function submit() {
+    if (performance.now() < busyUntil) return;  // still switching back: nothing happens
     const prompt = composer.value;
     if (!prompt) return;
     const sentMode = modesShape ? mode : null;
@@ -355,15 +405,19 @@
     replying = true;
     composer.value = "";
     send.disabled = true;
-    addTurn("user", prompt);
-    unmount("submit");
-    send.hidden = true;
-    if (!noStop) stop.hidden = false;
-    const response = await fetch("/api/send", {
+    const post = () => fetch("/api/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversation, prompt, mode: sentMode, list_open: listOpen }),
     });
+    let sending = null;
+    sentHere += 1;
+    if (userTurnMs && sentHere > 1) { sending = post(); await sleep(userTurnMs); }
+    addTurn("user", prompt);
+    unmount("submit");
+    send.hidden = true;
+    if (!noStop) stop.hidden = false;
+    const response = await (sending || post());
     const data = await response.json();
     conversation = data.conversation;
     if (idDelay === null && !idNever) showConversation(data.conversation);
@@ -445,6 +499,7 @@
     unmount("end");
     if (!stopStays) stop.hidden = true;
     send.hidden = false;
+    stillSwitching();
     if (idDelay !== null && !idNever) {
       const id = data.conversation;
       setTimeout(() => showConversation(id), idDelay);
@@ -467,7 +522,7 @@
 
   // Like many chat pages, sending is possible only once something is typed.
   send.disabled = true;
-  composer.addEventListener("input", () => { send.disabled = !composer.value; });
+  wire(composer);
   send.addEventListener("click", () => { if (!deaf) submit(); });
   document.getElementById("synthetic-new-chat").addEventListener("click", newChat);
   if (modesShape === "menu" || modesShape === "listbox") buildModes();

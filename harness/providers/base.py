@@ -41,6 +41,14 @@ class ProviderUncertain(ProviderError):
     """Something failed after the prompt may have left: it may have reached the provider."""
 
 
+class PromptNotSent(ProviderError):
+    """The key press happened, but the provider proved the prompt never left (change
+    copilot-turn-speed, D13): no question appeared and the editor typed into still holds
+    exactly the prompt, with nothing else changed. Nothing reached the remote side and
+    nothing was resent; the person may repeat it. Never raised when the state is in doubt:
+    that stays `ProviderUncertain`."""
+
+
 class RemoteConversationTaken(ProviderUncertain):
     """The prompt went into a remote conversation that another session owns (SEC-02): the
     answer mixes two sessions, so it is neither shown nor bound."""

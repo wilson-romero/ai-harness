@@ -64,7 +64,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid7
 
-from harness.core.contracts import LLMResponse, RequestStatus, SessionStatus
+from harness.core.contracts import NOT_SENT, LLMResponse, RequestStatus, SessionStatus
 from harness.core.errors import HarnessError
 from harness.core.service import SessionService, accepts_events
 from harness.mcp import plan_flow
@@ -561,6 +561,10 @@ class _Loop:
             view.say(f"warning: {warning}")
         if response.status is not RequestStatus.COMPLETED or response.text is None:
             detail = safe_line(response.detail or "").text
+            if response.error_code == NOT_SENT:  # copilot-turn-speed D13: retry-safe
+                view.say(f"error: request {response.request_id} ended as {response.status}: "
+                         f"{detail}; the loop stops, and repeating the command sends it anew")
+                raise _Stop("stopped", "reply_not_completed")
             view.say(f"error: request {response.request_id} ended as {response.status}: "
                      f"{detail}; it is never read or resent, and the loop stops")
             raise _Stop("stopped", "reply_not_completed")

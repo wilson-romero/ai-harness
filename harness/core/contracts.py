@@ -83,6 +83,14 @@ class LLMResponse(_Contract):
     # The provider read only part of the answer (a size or structure bound): a person gets it
     # with a warning; a Skill never takes it as a step's output.
     truncated: bool = False
+    # The request row's error code, when it did not complete (`not_sent`, `timeout_after_send`,
+    # an exception's name...): fixed words, for a caller that tells the person what to do.
+    error_code: str | None = None
+
+
+# The error code of a request whose prompt provably never left (copilot-turn-speed D13): the
+# request failed, nothing reached the provider, and the person may repeat it.
+NOT_SENT = "not_sent"
 
 
 class HistoryEntry(_Contract):

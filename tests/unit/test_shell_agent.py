@@ -21,7 +21,7 @@ from uuid import UUID, uuid7
 
 import pytest
 
-from harness.providers.base import ProviderError
+from harness.providers.base import PromptNotSent, ProviderError
 from harness.mcp import client
 from harness.mcp.audit import args_key
 from harness.mcp.client import BASE_ENV_NAMES
@@ -64,19 +64,20 @@ class LoopMock(MockProvider):
 
     def __init__(self, responses: dict, *, synthetic: bool = True, hang: int = 0,
                  fail: int = 0, truncate: int = 0, hook: tuple = (0, None),
-                 delay_ms: int = 0) -> None:
+                 delay_ms: int = 0, not_sent: int = 0) -> None:
         super().__init__(responses=responses, delay_ms=delay_ms)
         self.synthetic_content = synthetic
         self.prompts: list[str] = []
         self.timeouts: list[float] = []
         self.hang, self.fail, self.truncate, self.hook = hang, fail, truncate, hook
+        self.not_sent = not_sent
 
     async def ask(self, request, on_sent, *, on_mode=None, events=None) -> str:
         self.prompts.append(request.prompt)
         self.timeouts.append(request.timeout_s)
         number = len(self.prompts)
         self.calls = number - 1  # the Mock's own count, which `super().ask` takes to number
-        if number in (self.hook[0], self.hang, self.fail):
+        if number in (self.hook[0], self.hang, self.fail, self.not_sent):
             self.calls = number
         if self.hook[0] == number:
             on_sent()
@@ -88,6 +89,9 @@ class LoopMock(MockProvider):
         if self.fail == number:
             on_sent()
             raise ProviderError("the synthetic provider was told to fail")
+        if self.not_sent == number:
+            on_sent()
+            raise PromptNotSent("the synthetic provider proved the prompt never left")
         text = await super().ask(request, on_sent, on_mode=on_mode)
         if self.truncate == number and events is not None:
             events.truncated()
@@ -341,6 +345,24 @@ def test_a_reply_that_did_not_complete_whole_stops_the_loop_unread(conn, data_di
     assert _loops(conn) == [("stopped", reason, 2, 5, 0)]
     assert statuses_of_turns(conn) == ["completed", status]
     assert "the loop stops" in terminal.text
+
+
+def test_a_prompt_that_never_left_stops_the_loop_and_says_it_can_be_repeated(conn, data_dir,
+                                                                             mcp):
+    """copilot-turn-speed D13: the provider proved the turn's prompt never left. The loop
+    stops as for any reply that did not complete, the turn's request is `failed` with
+    `not_sent`, and the person is told nothing reached the provider and it can be repeated."""
+    provider = LoopMock({turn(1): plan_reply(ALPHA), turn(2): plan_reply(BETA)}, not_sent=2)
+    terminal = _run(conn, data_dir, mcp, provider, [AGENT_LINE])
+    assert provider.calls == 2  # never resent
+    assert _loops(conn) == [("stopped", "reply_not_completed", 2, 5, 0)]
+    assert statuses_of_turns(conn) == ["completed", "failed"]
+    codes = [r[0] for r in conn.execute("SELECT error_code FROM requests ORDER BY started_at")]
+    assert codes == [None, "not_sent"]
+    assert "ended as failed: not sent:" in terminal.text
+    assert "nothing reached the provider; you can repeat the message" in terminal.text
+    assert "repeating the command sends it anew" in terminal.text
+    assert "never read or resent" not in terminal.text
 
 
 @pytest.mark.parametrize("status", ["uncertain", "failed", "timeout"])

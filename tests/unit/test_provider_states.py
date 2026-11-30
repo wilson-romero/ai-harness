@@ -10,6 +10,7 @@ import pytest
 from harness.core.errors import SessionClosed
 from harness.providers.base import (
     AuthenticationRequired,
+    PromptNotSent,
     ProviderError,
     ProviderTimeout,
     ProviderUncertain,
@@ -98,6 +99,28 @@ async def test_provider_uncertain(conn, make_service):
     response = await service.ask(sid, "q")
     assert response.status == "uncertain" and "was not resent" in response.detail
     assert states(conn) == (["uncertain"], ("uncertain", None))
+
+
+async def test_a_prompt_proved_not_sent_fails_as_not_sent_and_leaves_the_session_usable(
+        conn, make_service):
+    """copilot-turn-speed D13: after `on_sent`, only a provider's proof that the prompt never
+    left makes a request `failed` instead of `uncertain`: the row says `not_sent`, the person
+    is told it can be repeated, and the session keeps its state."""
+    service, _, sid = scripted(make_service, raise_after=PromptNotSent("no question appeared"))
+    response = await service.ask(sid, "q")
+    assert response.status == "failed" and response.error_code == "not_sent"
+    assert response.detail.startswith("not sent: no question appeared")
+    assert "nothing reached the provider" in response.detail
+    assert "you can repeat the message" in response.detail
+    assert states(conn) == (["failed"], ("created", None))
+    assert [r[0] for r in conn.execute("SELECT error_code FROM requests")] == ["not_sent"]
+
+
+async def test_an_uncertain_request_carries_its_code_and_is_never_not_sent(conn, make_service):
+    service, _, sid = scripted(make_service, raise_after=ProviderUncertain("in doubt"))
+    response = await service.ask(sid, "q")
+    assert response.status == "uncertain" and response.error_code == "ProviderUncertain"
+    assert "not sent" not in response.detail
 
 
 async def test_plain_provider_error_after_sending_stays_failed(conn, make_service):
