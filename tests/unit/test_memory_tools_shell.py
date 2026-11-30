@@ -287,3 +287,124 @@ def test_a_skill_step_with_the_project_memory_sends_nothing_under_recall_off(con
         "/new demo-alpha", "/recall off", "/skill demo-json source=texto-sintetico"])
     assert provider.prompts == []
     assert "/recall off holds for session" in terminal.text and "nothing was sent" in terminal.text
+
+
+def test_recall_off_set_while_a_skill_runs_stops_its_next_memory_step(conn, data_dir, tmp_path):
+    """M4b: `/recall off` set after the run started (another terminal, a resumed run): the
+    step that sends the project memory reads the session again and sends nothing."""
+    import json
+
+    from harness.memory.context import build_context
+    from tests.conftest import VAULT_FIXTURE
+    from tests.skill_support import ScriptedProvider, build, copy_skills
+
+    root = copy_skills(tmp_path)
+    workflow = root / "demo-json" / "workflow.json"
+    data = json.loads(workflow.read_text("utf-8"))
+    for step in data["steps"]:
+        if step["id"] == "summary":
+            step["memory"] = "project"
+    workflow.write_text(json.dumps(data), "utf-8")
+    answer = json.dumps({"title": "Cola", "kind": "decision", "points": ["uno"], "priority": 2})
+    provider = ScriptedProvider({"tarea: demo-json/extract": answer,
+                                 "tarea: demo-json/summary": "Una frase."})
+    holder = {}
+
+    def context(project):
+        if holder.get("built"):
+            return build_context(VAULT_FIXTURE, project, 16_000)
+        holder["built"] = True  # the first step's memory is built: now /recall off
+        conn.execute("UPDATE sessions SET recall = 'off' WHERE session_id = ?",
+                     (holder["session"],))
+        conn.commit()
+        return build_context(VAULT_FIXTURE, project, 16_000)
+
+    engine, sessions, _ = build(conn, data_dir, provider=provider, root=root,
+                                project_context=context)
+    session = sessions.create_session("Demo", "demo-alpha")
+    holder["session"] = str(session.session_id)
+    try:
+        asyncio.run(engine.run("demo-json", str(session.session_id), {"source": "texto"}))
+    except Exception as refused:  # noqa: BLE001 - the engine may raise or record the failure
+        assert "/recall off holds" in str(refused)
+    assert len(provider.prompts) == 1  # the summary step was never sent
+
+
+# -- independent review of #73 ---------------------------------------------------------------------
+
+
+def test_context_shows_the_memory_line_the_agent_sends(conn, data_dir, vault):
+    """M3: with the agent on (the default), `/context` shows the memory line that names the
+    two reads, and what it shows is what goes (seen == sent)."""
+    from harness.shell.conversation import FOREIGN_PREFIX
+
+    nonce = re.compile(r"\b[0-9a-f]{16}\b")
+    provider = Recording({turn(1): FINAL})
+    terminal, provider = converse(conn, data_dir, vault, ["/context", "una pregunta"],
+                                  provider=provider)
+    shown = "\n".join(line[len(FOREIGN_PREFIX):] for line in terminal.foreign())
+    shown = shown.split("\nInstrucciones del harness para esta pregunta")[0]
+    assert recall.MEMORY_RULE_TOOLS in shown
+    (sent,) = provider.prompts
+    assert nonce.sub("N", shown) in nonce.sub("N", sent)
+
+
+def test_preferences_off_keep_a_preference_from_the_reads(conn, data_dir, vault):
+    """M2 in the conversation: with `/recall prefs off`, a read of the owner's checked
+    preference is refused and its text never goes."""
+    from tests.shell_support import CODE
+
+    style = "Responde siempre en tres líneas y termina con LISTO"
+    converse(conn, data_dir, vault, [f"/remember --global {style}"], [CODE])
+    (note,) = (vault / "Memoria-CC").glob("feedback_responde-siempre*.md")
+    ident = re.search(r"memory_id: (mem-[0-9a-f]{16})", note.read_text("utf-8")).group(1)
+    read = {"id": "r", "server": "memory", "tool": "read", "args": {"id": ident}}
+    provider = Recording({turn(1): plan_reply(read), turn(2): FINAL})
+    _, provider = converse(conn, data_dir, vault, ["/recall prefs off", "lee mi preferencia"],
+                           provider=provider)
+    assert all(style not in prompt for prompt in provider.prompts)
+    assert [row[2] for row in memory_rows(conn)] == ["prefs_off"]
+
+
+class _TurnsOff(Recording):
+    """Sets `/recall off` for every session (as another terminal would) once it answers the
+    first turn: the read the plan asks for comes after."""
+
+    def __init__(self, conn, responses):
+        super().__init__(responses)
+        self.conn = conn
+
+    async def ask(self, request, on_sent, *, on_mode=None, events=None) -> str:
+        answer = await super().ask(request, on_sent, on_mode=on_mode, events=events)
+        if len(self.prompts) == 1:
+            self.conn.execute("UPDATE sessions SET recall = 'off'")
+            self.conn.commit()
+        return answer
+
+
+def test_recall_off_from_elsewhere_stops_the_next_read_of_a_running_loop(conn, data_dir, vault):
+    """BAJA 6d: each call reads the session again; nothing of the vault is read or sent."""
+    provider = _TurnsOff(conn, {turn(1): plan_reply(READ_LESSON), turn(2): FINAL})
+    _, provider = converse(conn, data_dir, vault, ["lee la lección"], provider=provider)
+    assert [row[2] for row in memory_rows(conn)] == ["recall_off"]
+    assert all("idempotencia" not in prompt.split("<<<RESULTADOS")[-1]
+               for prompt in provider.prompts[1:])
+    assert "Reintentos idempotentes" not in "\n".join(provider.prompts[1:])
+
+
+def test_the_server_answers_a_name_that_is_not_utf_8(conn, data_dir, vault, monkeypatch):
+    """BAJA 4 at the server: the call ends with its audit row and text the provider takes."""
+    from harness.mcp.audit import args_key
+    from harness.mcp.policy import parse_arguments
+    from harness.memory.paths import VaultFile, WalkResult
+    from harness.memory_server import MemoryServer
+
+    real = write_note(vault, "Memoria/sustituto.md", "termino-8840")
+    info = real.lstat()
+    odd = VaultFile(real, "Memoria/\udcffq.md", info.st_size, info.st_dev, info.st_ino)
+    monkeypatch.setattr(tools, "walk_vault", lambda *_a, **_k: WalkResult((odd,), ()))
+    server = MemoryServer(vault, args_key(data_dir))
+    parsed = parse_arguments('{"terms": "termino-8840"}')
+    report = server.call(conn, args_key(data_dir), "search", parsed, None)
+    assert report.rendered.text.encode("utf-8")
+    assert [row[2] for row in memory_rows(conn)] == ["ok"]

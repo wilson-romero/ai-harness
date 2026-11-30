@@ -12,7 +12,8 @@ CREATE TABLE memory_reads (
     call_id     TEXT PRIMARY KEY REFERENCES tool_calls (call_id),
     code        TEXT NOT NULL CHECK (code IN
                 ('ok', 'bad_arguments', 'unsafe_path', 'denied_name', 'not_found',
-                 'skipped', 'offset_out_of_range', 'timeout', 'interrupted')),
+                 'skipped', 'offset_out_of_range', 'timeout', 'interrupted', 'prefs_off',
+                 'recall_off')),
     skip        TEXT CHECK (skip IS NULL OR skip IN
                 ('hidden', 'archive', 'link', 'hard-link', 'not-regular', 'not-markdown',
                  'too-large', 'outside-root', 'unreadable', 'changed')),

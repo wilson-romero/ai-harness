@@ -42,9 +42,6 @@ from uuid import UUID, uuid7
 from harness.core.errors import HarnessError
 from harness.mcp.audit import PlanLink, args_key, recover_stale
 from harness.mcp.config import RESERVED_SERVER_NAMES, LoadedConfig
-
-# What a plan's approval says of each server the harness itself is (memory-recall, cut B).
-_OWN = {"workspace": "work folder of this session", "memory": "second memory (the vault)"}
 from harness.mcp.gateway import COMPLETED, DENIED, TIMEOUT, CallReport, call_tool, server_log
 from harness.mcp.plan import PLAN_FORMAT, Plan, PlanStep, plan_hash
 from harness.mcp.policy import canonical_json, entry_sha256, parse_arguments
@@ -53,6 +50,8 @@ from harness.storage import repositories as repo
 from harness.storage.database import open_database, transaction
 from harness.storage.locks import NamedLock
 
+# What a plan's approval says of each server the harness itself is (memory-recall, cut B).
+_OWN = {"workspace": "work folder of this session", "memory": "second memory (the vault)"}
 PLAN_SCOPE = "code-mode.plan"
 PLAN_SKILL_NAME = "code-mode"  # the `skill` fields of a Proposal name the plan's reader
 SHOWN_MAX_BYTES = 256 * 1024

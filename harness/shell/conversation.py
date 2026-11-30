@@ -1412,7 +1412,11 @@ class Conversation:
             self._plan_context()
             return
         memory = self._vault_settings() if session.project_id is None else self._check_memory()
-        recall = self._build_recall(session, memory) if memory is not None else None
+        # Independent review of #73, M3: what a message sends; with the agent, the memory
+        # line that names the two reads.
+        tools = self._loop_enabled() and self._memory_root() is not None
+        recall = (self._build_recall(session, memory, tools=tools)
+                  if memory is not None else None)
         if recall is not None and recall.rule:
             notice = recall.rule if notice is None else f"{notice}\n{recall.rule}"
         for line in (recall.retraction, recall.replacement) if recall is not None else ():
@@ -1619,12 +1623,15 @@ class Conversation:
         # memory-recall, cut B (D9, D12): the second memory's two reads, while a vault is
         # configured and `/recall` is on for the session, with or without a work folder.
         # Decided here, in the conversation's thread (the list itself may be read again in
-        # another one): `/recall` cannot change while a plan or a loop is in course.
+        # another one); and each call of the server reads `/recall` and `/recall prefs` of
+        # the session again, so a switch made elsewhere while a loop runs holds for its next
+        # read (independent review of #73, BAJA 6d).
         # code-run D11: the agent's view also has `run`; plan mode's (`writes=False`) never.
         root = self._memory_root()
+        session_id = str(self._session_id)
         return lambda: with_memory(
             workspace.with_workspace(load(), folder, key, writes=writes, runs=writes),
-            root, key)
+            root, key, session_id)
 
     def _memory_root(self) -> Path | None:
         """memory-recall, cut B (D8, D12): the vault whose reads the model is offered now;

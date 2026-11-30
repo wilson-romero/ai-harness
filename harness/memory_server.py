@@ -19,6 +19,7 @@ or a line of a note (D13).
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import hmac
 import sqlite3
@@ -88,22 +89,23 @@ def path_hmac(key: bytes, relative: str) -> str:
 
 
 def denied(parts: tuple[str, ...]) -> bool:
-    """D17: the names the harness never reads anywhere (the work folder's closed list)."""
-    return name_refusal(parts) is not None
+    """D17: the names the harness never reads: the work folder's closed list, and the
+    vault's own rule on the name without `.md` (`tools.denied_name`)."""
+    return name_refusal(parts) is not None or tools.denied_name(parts)
 
 
 def run_tool(root: Path, tool: str, arguments: Mapping[str, Any],
-             provenance=None) -> tools.ToolAnswer:
+             provenance=None, *, prefs_off: bool = False) -> tools.ToolAnswer:
     """One call of the table, as text for a plan's result block."""
     if tool == "search":
         return tools.search_notes(root, arguments["terms"],
                                   arguments.get("limit", tools.SEARCH_DEFAULT_LIMIT),
-                                  provenance=provenance, denied=denied)
+                                  provenance=provenance, denied=denied, prefs_off=prefs_off)
     if tool == "read":
         return tools.read_note(root, path=arguments.get("path"), ident=arguments.get("id"),
                                offset=arguments.get("offset", 1),
                                limit=arguments.get("limit", tools.READ_DEFAULT_LINES),
-                               provenance=provenance, denied=denied)
+                               provenance=provenance, denied=denied, prefs_off=prefs_off)
     return tools.ToolAnswer("bad_arguments", f"refused: {tool} is not a read of the memory")
 
 
@@ -123,6 +125,8 @@ def record_call(conn: sqlite3.Connection, key: bytes, *, tool: str, canonical_ar
         decision, reason, status, error = "allowed", "allowed", "failed", "interrupted"
     elif code in ARGUMENT_CODES:
         decision, reason, status, error = "denied", "argument_invalid", "denied", None
+    elif code == "recall_off":  # the server is no longer offered: as a plan naming it
+        decision, reason, status, error = "denied", "server_not_allowed", "denied", None
     else:
         decision, reason, status, error = "allowed", "allowed", "failed", "tool_error"
     with transaction(conn):
@@ -150,9 +154,22 @@ class MemoryServer(InternalServer):
 
     tools = TOOLS
 
-    def __init__(self, root: Path, key: bytes) -> None:
+    def __init__(self, root: Path, key: bytes, session_id: str | None = None) -> None:
         self.root = root
+        self.session_id = session_id
         self.vault = _hmac(key, VAULT_DOMAIN + str(root).encode("utf-8", "surrogatepass"))
+
+    def _switches(self, conn: sqlite3.Connection) -> tuple[bool, bool]:
+        """(`/recall` on, `/recall prefs` off) for the session now, read again on each call:
+        another terminal may have switched them while a loop runs (independent review of
+        #73, BAJA 6d). Without a session (a test of the server alone): on, on."""
+        if self.session_id is None:
+            return True, False
+        row = conn.execute("SELECT recall, prefs FROM sessions WHERE session_id = ?",
+                           (self.session_id,)).fetchone()
+        if row is None:
+            return False, True
+        return row[0] == "on", row[1] == "off"
 
     def refusal_hint(self, tool: str, reason: str, detail: str) -> str | None:
         if tool == "read" and reason == "argument_invalid" and detail.startswith(
@@ -171,13 +188,23 @@ class MemoryServer(InternalServer):
         from harness.mcp.render import Rendered
 
         started = time.monotonic()
+        allowed = Decision(True, "allowed", operation="read")
+        recall_on, prefs_off = self._switches(conn)
+        if not recall_on:  # nothing of the vault is read or sent
+            answer = tools.ToolAnswer("recall_off", "refused: recall_off: /recall off holds "
+                                      "for this session now; nothing of the vault was read")
+            call_id = record_call(conn, key, tool=tool, canonical_args=parsed.canonical,
+                                  answer=answer, result_bytes=None, duration_ms=0, plan=plan)
+            outcome = Outcome(phase="done", call_bytes=0, duration_ms=0, call_sent=False)
+            return CallReport(FAILED, allowed, outcome, "tool_error",
+                              Rendered(answer.text, 0), call_id)
         # Read in this thread: the connection belongs to it. Once per call (D1's checker).
         provenance = checker(conn, key)
         arguments = dict(parsed.value)
-        finished, answer = bounded(lambda: run_tool(self.root, tool, arguments, provenance),
-                                   self.call_timeout_s, stop)
+        finished, answer = bounded(
+            lambda: run_tool(self.root, tool, arguments, provenance, prefs_off=prefs_off),
+            self.call_timeout_s, stop)
         duration = int((time.monotonic() - started) * 1000)
-        allowed = Decision(True, "allowed", operation="read")
         if not finished:
             code = "interrupted" if stop is not None and stop.is_set() else "timeout"
             call_id = record_call(conn, key, tool=tool, canonical_args=parsed.canonical,
@@ -190,7 +217,10 @@ class MemoryServer(InternalServer):
                 interrupt.outcome = outcome  # type: ignore[attr-defined]
                 raise interrupt
             return CallReport(TIMEOUT, allowed, outcome, "timeout", call_id=call_id)
-        data = answer.text.encode("utf-8")
+        # The tools leave no surrogate; should one still come, it is replaced, never raised.
+        text = answer.text.encode("utf-8", "replace").decode("utf-8")
+        answer = dataclasses.replace(answer, text=text)
+        data = text.encode("utf-8")
         call_id = record_call(conn, key, tool=tool, canonical_args=parsed.canonical,
                               answer=answer,
                               result_bytes=len(data) if answer.code == tools.OK else None,
@@ -203,11 +233,9 @@ class MemoryServer(InternalServer):
         return CallReport(FAILED, allowed, outcome, "tool_error", rendered, call_id)
 
 
-def with_memory(config, root: Path | None, key: bytes):
+def with_memory(config, root: Path | None, key: bytes, session_id: str | None = None):
     """The policy view of a question plus the `memory` server, when the vault is offered."""
-    import dataclasses
-
     if root is None:
         return config
     return dataclasses.replace(config, internal={**config.internal,
-                                                 SERVER: MemoryServer(root, key)})
+                                                 SERVER: MemoryServer(root, key, session_id)})
