@@ -251,7 +251,17 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
 # A candidate absolute path in a harness detail (`/…`, `\\…`, `C:\…`), never one inside a
 # relative path such as `src/app.py` nor the `//` of a URL; it stops before a `;`, a `,` or a
 # closing bracket, and a final `.` or `:` stays outside it.
-_ABSOLUTE = re.compile(r"(?<![\w.~:/\\-])(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\s'\"()<>\[\];,|]*")
+# Where a path starts: not inside a word, a URL's host part or a relative path; also right
+# after an option's `-` or `-X` (`-/srv/x`, `-I/usr/x`; third review of #63, BAJA-3).
+_ABSOLUTE = re.compile(
+    r"(?:(?<![\w.~:/\\-])|(?<=(?<![\w-])-)|(?<=(?<![\w-])-[A-Za-z]))"
+    r"(?:[A-Za-z]:[\\/]|[\\/]{1,2})[^\s'\"()<>\[\];,|]*")
+# A `file:` URL names a place on the disk whatever follows it: `file:///srv/x/a.py`, and
+# (review of #65, BAJA-5) `file:/srv/x`, `file:C:/x` and `file://host/srv/x`, host included.
+_FILE_URL = re.compile(r"\bfile:(?://[^\s'\"()<>\[\];,|/\\]*)?(?=[\\/]|[A-Za-z]:)"
+                       r"[^\s'\"()<>\[\];,|]*", re.IGNORECASE)
+# A path glued to a long option: `--out/srv/x` (review of #65, BAJA-5).
+_GLUED = re.compile(r"(?<![\w-])(--[A-Za-z][\w-]*)([\\/][^\s'\"()<>\[\];,|]*)")
 # The usual first components of a place on the disk: a single one (`/tmp`) is a path, while
 # any other single word after a slash (`/plan`, `/workspace`) is a command of the harness.
 _ROOTS = frozenset({"tmp", "var", "private", "etc", "home", "users", "usr", "opt", "root",
@@ -260,7 +270,10 @@ _ROOTS = frozenset({"tmp", "var", "private", "etc", "home", "users", "usr", "opt
 
 
 def _blank(match: re.Match) -> str:
-    found = match.group()
+    return _blank_text(match.group())
+
+
+def _blank_text(found: str) -> str:
     core = found.rstrip(".:")
     tail = found[len(core):]
     segments = [part for part in re.split(r"[\\/]", core) if part]
@@ -274,6 +287,10 @@ def no_absolute_paths(text: str) -> str:
     the disk (it would carry the account's name); the work folder's relative paths stay.
     Independent review of #63, BAJA-3: only what is a path is blanked: a slash command
     (`/plan`), a URL and the punctuation after a path are left as they are."""
+    text = _FILE_URL.sub(
+        lambda found: "file://<path>" if found.group().startswith("//", 5) else "file:<path>",
+        text)
+    text = _GLUED.sub(lambda found: found.group(1) + _blank_text(found.group(2)), text)
     return _ABSOLUTE.sub(_blank, text)
 
 

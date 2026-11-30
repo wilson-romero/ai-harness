@@ -86,6 +86,8 @@ class StepRun:
     result_text: str  # what goes back to the provider as this step's result (one text)
     summary: str  # the harness's line of it
     output: str  # its output as it goes back (foreign text), or the withheld marker
+    withheld: int = 0  # lines of it held back as looking like a credential
+    withheld_all: bool = False  # all of it held back
 
 
 def _request(arguments: Mapping[str, Any], *, plan_id: str, position: int,
@@ -126,46 +128,235 @@ async def run_step(arguments: Mapping[str, Any], *, plan_id: str, position: int,
     return _step(outcome, sending)
 
 
-# ALTA-1 b: what makes an output look like it holds a credential. The names: a word of an
-# assignment's name (split at `_`, `-`, `.` and camel case) is one of these.
-_SECRET_WORDS = frozenset({"password", "passwd", "passphrase", "pass", "secret", "secrets",
-                           "token", "tokens", "apikey", "credential", "credentials", "auth",
-                           "authorization", "bearer"})
-_ASSIGNMENT = re.compile(r"([A-Za-z][A-Za-z0-9_.-]*)[\"']?\s*[:=]\s*\S")
+# ALTA-1 b, revised after the third review of #63 (MEDIA-1, MEDIA-2): what makes a line of an
+# output look like it holds a credential. A hit needs a secret-looking NAME and a VALUE that
+# looks like a secret, or a form that is one by itself (a known credential, a URL with a user
+# and password, an `Authorization` value, a `.netrc` line, a lone long hex token). Only the
+# lines that match are withheld; the whole output only with a private key in it or more than
+# WITHHOLD_ALL_LINES matching lines.
+
+# Inside a name, in any case: `PGPASSWORD`, `MYSQL_ROOT_PASSWORD`, `dbPassword`, `x-api-key`.
+_SECRET_PARTS = ("password", "passwd", "passphrase", "secret", "token", "credential", "apikey",
+                 "api_key", "api-key", "private_key", "privatekey", "access_key")
+# Whole words of a name (split at `_`, `-`, `.` and camel case): `ADMIN_PW`, `DB_PWD`, `PIN`,
+# `SENTRY_DSN`, `pass`. Never as parts: `mapping`, `pinned`, `pwd` in `cwd_pwd_test` is a word.
+_SECRET_WORDS = frozenset({"pw", "pwd", "pin", "dsn", "pass", "passwd", "auth", "cred", "creds"})
+# A word that ends in `pass` is one too (`DBPASS`, `PGPASS`; review of #65, MEDIA-3), but for
+# these words, which are not passwords.
+_NOT_PASS = frozenset({"bypass", "compass", "encompass", "overpass", "underpass", "surpass",
+                       "trespass", "multipass", "onepass", "firstpass", "singlepass"})
+# Names whose bare value is a password even with letters only (`password: correcthorse`).
+_PASSWORD_PARTS = ("password", "passwd", "passphrase", "secret")
+_PASSWORD_WORDS = frozenset({"pw", "pwd", "pass"})
+# What a message says of a password, not the password: `Password: incorrect`.
+_STATUS_WORDS = frozenset({"invalid", "incorrect", "expired", "missing", "wrong", "denied",
+                           "rejected", "accepted", "provided", "changed", "updated", "unset",
+                           "empty", "hidden", "masked", "default", "enabled", "disabled",
+                           "ignored", "skipped", "unchanged", "removed", "generated", "stored",
+                           "configured", "available", "unavailable", "supplied", "prompt"})
 _CAMEL = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
-_BEARER = re.compile(r"\b(?:Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}")
-_BASE64 = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")
+# A name, its separator and its value: `NAME=value`, `name: value`, `"name": "value"`,
+# `--name=value`. The name may be quoted; a `::` or `==` after it is not an assignment.
+_ASSIGNMENT = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:--?)?[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?\s*(=|:)(?![=:])\s*"
+    r"(\"[^\"]*\"|'[^']*'|<[^>]*>|[^\s,;]*)")
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=\S")
+# Review of #65, ALTA-1: a colour or a link (CSI `ESC [ … m`, OSC `ESC ] … BEL`), raw or as an
+# output shows it (`<U+001B>[31m`), sits between a name and its line start or its `=`.
+_ESC = r"(?:\x1b|<U\+001B>)"
+_ESCAPES = re.compile(
+    _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*?(?:\x07|<U\+0007>|" + _ESC + r"\\))"
+    r"|" + _ESC + r"|\x07|<U\+0007>")
+# Where `grep -n` says a line comes from: `./.env:3:` before the line itself.
+_GREP_PLACE = re.compile(r"^[^\s:]+:\d+:")
+_USERINFO = re.compile(r"\b[a-z][a-z0-9+.-]*://([^/\s:@]+)(:[^/\s@]+)?@", re.IGNORECASE)
+_AUTHORIZATION = re.compile(r"\b(?:Authorization|Proxy-Authorization)\s*:\s*(\S+(?:\s+\S+)?)",
+                            re.IGNORECASE)
+# Review of #65, MEDIA-2: the value of `Authorization: <scheme> <token>` is the token.
+_SCHEMES = frozenset({"bearer", "basic", "token", "digest", "negotiate", "ntlm", "apikey",
+                      "api-key", "key", "hoba", "mutual", "vapid", "dpop", "gsso"})
+# Review of #65, MEDIA-3: a cookie (`Set-Cookie: sid=…`, `< set-cookie:` of `curl -v`).
+_COOKIE = re.compile(r"\b(?:set-)?cookie2?\s*:\s*(.*)", re.IGNORECASE)
+_COOKIE_ATTRIBUTES = frozenset({"path", "domain", "expires", "max-age", "samesite", "secure",
+                                "httponly", "priority", "partitioned", "version", "comment"})
+# An option and its value after a space: `--password hunter2`; not `--password-file x`.
+_OPTION = re.compile(r"(?<![\w-])--([A-Za-z][\w-]*)[ \t]+([^\s-]\S*)")
+_OPTION_NOT_VALUE = re.compile(r"[-_](?:file|path|dir|env|cmd|command|stdin|prompt|length|"
+                               r"policy|store|helper|manager|url|name|id)$", re.IGNORECASE)
+# `mysql -phunter2`: the value glued to `-p`, only after a MySQL client (`gcc -pthread`).
+_MYSQL_P = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mariadb)\b"
+                      r".*(?<![\w-])-p(\S{3,})")
+_BEARER = re.compile(r"\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{12,})")
+_NETRC = re.compile(r"^\s*(?:machine\s+\S+|default)\b.*\b(?:password|login|account)\s+\S",
+                    re.IGNORECASE)
+_NETRC_PASSWORD = re.compile(r"^\s*password\s+\S+\s*$", re.IGNORECASE)
+_LONE_B64 = re.compile(r"^\s*([A-Za-z0-9+/]{40,}={0,2})\s*$")  # a key's body line, alone
+_LONG_RUN = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
+_DIGEST = re.compile(r"^(?:sha1|sha256|sha384|sha512|md5)[-:]", re.IGNORECASE)
+_PLACEHOLDERS = frozenset({"", "none", "null", "nil", "true", "false", "undefined", "expected",
+                           "required", "optional", "changeme", "example", "xxx", "redacted",
+                           "secret", "password", "token", "value", "string", "str", "bytes"})
+_CODE = re.compile(r"^[A-Za-z_][\w.]*\s*[\[(]|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+WITHHOLD_ALL_LINES = 5  # more matching lines than this: the whole output is withheld
+WITHHELD_LINE = "[withheld: looked like a credential]"
 
 
 def _secret_name(name: str) -> bool:
+    folded = name.casefold()
+    if any(part in folded for part in _SECRET_PARTS):
+        return True
     words = [w.casefold() for part in re.split(r"[_.-]+", name) for w in _CAMEL.findall(part)]
     if any(word in _SECRET_WORDS for word in words):
         return True
-    # `AWS_ACCESS_KEY`, `STRIPE_KEY`, `apiKey`: a key with a name in front; `key:` alone is
-    # too common (a sort key, a dictionary) to say anything.
-    return len(words) > 1 and words[-1] in {"key", "keys"}
+    if any(word.endswith("pass") and word not in _NOT_PASS for word in words):
+        return True
+    # `KEY`, `STRIPE_KEY`, `AWS_SECRET_ACCESS_KEY`, `APIKEY`, `apiKey`: a key; `key:` of a
+    # dictionary or a sort is filtered by its value.
+    return (folded == "key" or folded.endswith(("_key", "-key"))
+            or (name.isupper() and name.endswith("KEY"))
+            or (len(words) > 1 and words[-1] == "key" and name[-3:] == "Key"))
 
 
-def _base64_block(line: str) -> bool:
-    """A run of at least 40 base64 characters with capitals, small letters and digits, and few
-    slashes: a key's body has one in some sixty characters, a path one in a few."""
-    return any(re.search(r"[A-Z]", run) and re.search(r"[a-z]", run) and re.search(r"[0-9]", run)
-               and run.count("/") * 12 <= len(run) for run in _BASE64.findall(line))
+def _password_name(name: str) -> bool:
+    folded = name.casefold()
+    words = [w.casefold() for part in re.split(r"[_.-]+", name) for w in _CAMEL.findall(part)]
+    return (any(part in folded for part in _PASSWORD_PARTS)
+            or any(word in _PASSWORD_WORDS or word.endswith("pass") and word not in _NOT_PASS
+                   for word in words))
+
+
+def _unquoted(value: str) -> tuple[str, bool]:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1], True
+    return value, False
+
+
+def _secret_value(value: str, *, literal: bool, pin: bool = False,
+                  password: bool = False) -> bool:
+    """Whether a value looks like a secret and not like a placeholder, a constant's name, a
+    small number or code. `literal`: a `.env` line or a quoted string, whose value is text
+    as it is (`PGPASSWORD=hunter2`); elsewhere a bare value needs a digit or a symbol
+    (`token: abc123`, not `token == expected`). `password`: the name is a password's, so a
+    bare word of letters is one too (`password: correcthorse`), unless it says what the
+    password is (`Password: incorrect`)."""
+    text, quoted = _unquoted(value.strip().rstrip(",;"))
+    if text.casefold() in _PLACEHOLDERS or len(text) < 3 and not text.isdigit():
+        return False
+    if re.fullmatch(r"<[^>]*>|\*+|\.{3}|x+|\$\{?\w+\}?|%\w+%|\{\{.*\}\}", text, re.IGNORECASE):
+        return False
+    if re.fullmatch(r"\d{1,3}", text):  # a count, a port, a flag: `TOKEN_EXPIRED = 3`
+        return False
+    if re.fullmatch(r"[A-Z][A-Z0-9_]*", text):  # a constant or a help text's `PASSWORD`
+        return False
+    if _DIGEST.match(text):
+        return False
+    if text.isdigit() and not (literal or quoted or pin):  # `tokens: 1234`, not `PIN: 1234`
+        return False
+    if literal or quoted:
+        return True
+    if _CODE.match(text):  # `os.environ["X"]`, `self.token`, `getpass()`
+        return False
+    if password and re.fullmatch(r"[A-Za-z]{6,}", text) and \
+            text.casefold() not in _STATUS_WORDS:
+        return True
+    return bool(re.search(r"[0-9]", text) or re.search(r"[^\w]", text)) or len(text) >= 16
+
+
+def _long_token(line: str) -> bool:
+    """A run of at least 32 hex characters with letters and digits, or of base64 with
+    capitals, small letters and digits and few slashes; never a digest (`sha512-…`) or a git
+    object id (40 hex). A snake_case name has no capitals and is not hex."""
+    for match in _LONG_RUN.finditer(line):
+        run = match.group(0)
+        if _DIGEST.match(run) or re.search(r"(?:sha\d+|md5)[-:]$", line[:match.start()], re.I):
+            continue
+        hexed = re.fullmatch(r"[0-9a-fA-F]+", run)
+        if hexed and len(run) == 40:
+            continue
+        digits = re.search(r"[0-9]", run)
+        if hexed and digits and re.search(r"[a-fA-F]", run):
+            return True
+        if digits and re.search(r"[A-Z]", run) and re.search(r"[a-z]", run) and \
+                run.count("/") * 12 <= len(run):
+            return True
+    return False
+
+
+def credential_line(line: str) -> bool:
+    """Whether one line of an output looks like it holds a credential (best-effort)."""
+    line = _ESCAPES.sub("", re.sub(r"^\|\s?", "", line))  # foreign text's prefix, colours
+    if "[REDACTED:" in line or secret_kinds(line):
+        return True
+    for match in _USERINFO.finditer(line):
+        if match.group(2) or len(match.group(1)) >= 16:  # `user:pass@`, or `token@`
+            return True
+    if _NETRC.search(line) or _NETRC_PASSWORD.match(line):
+        return True
+    for match in _AUTHORIZATION.finditer(line):
+        words = match.group(1).split()
+        if words[0].casefold() in _SCHEMES:
+            if len(words) > 1 and _secret_value(words[1], literal=True):
+                return True
+        elif _secret_value(words[0], literal=False):
+            return True
+    for match in _COOKIE.finditer(line):
+        for pair in match.group(1).split(";"):
+            name, equals, value = pair.strip().partition("=")
+            if equals and name.casefold() not in _COOKIE_ATTRIBUTES and \
+                    _secret_value(value, literal=True) and \
+                    (len(value) >= 8 or re.search(r"\d", value)):
+                return True
+    for match in _OPTION.finditer(line):
+        name, value = match.groups()
+        if _secret_name(name) and not _OPTION_NOT_VALUE.search(name) and \
+                _secret_value(value, literal=True):
+            return True
+    mysql = _MYSQL_P.search(line)
+    if mysql and _secret_value(mysql.group(1), literal=True):
+        return True
+    if any(_secret_value(m.group(1), literal=False) and re.search(r"\d", m.group(1))
+           for m in _BEARER.finditer(line)):
+        return True
+    # A token alone on its line: `openssl rand -hex 32`, a key's body line; a git object id
+    # (40 hex) is not one (`_long_token`).
+    lone = _LONE_B64.match(line)
+    if lone and _long_token(lone.group(1)):
+        return True
+    literal = bool(_ENV_LINE.match(line) or _ENV_LINE.match(_GREP_PLACE.sub("", line)))
+    assigned = False
+    for match in _ASSIGNMENT.finditer(line):
+        name, separator, value = match.groups()
+        if separator == ":" and (re.search(r"\.\w{1,5}$", name) or "/" in name):
+            continue  # `app/auth.py:3:1:` or `test_auth.py::`: a place, not a name
+        assigned = True
+        tight = separator == "=" and " " not in match.group(0)  # `NAME=x`, `--name=x`
+        pin = "pin" in [w.casefold() for w in _CAMEL.findall(name)]
+        if _secret_name(name) and _secret_value(value, literal=literal or tight, pin=pin,
+                                                password=_password_name(name)):
+            return True
+    return assigned and _long_token(line)
+
+
+def scan_output(text: str) -> tuple[str, int, bool]:
+    """What of an output may go to the provider: (the text, how many lines were withheld,
+    whether all of it was). Each line that looks like a credential is replaced by
+    WITHHELD_LINE; with a private key in it, or more than WITHHOLD_ALL_LINES such lines,
+    the whole output is withheld."""
+    lines = text.split("\n")
+    hits = [n for n, line in enumerate(lines) if credential_line(line)]
+    if not hits:
+        return text, 0, False
+    if "[REDACTED:private-key]" in text or "PRIVATE KEY" in text or \
+            len(hits) > WITHHOLD_ALL_LINES:
+        return withheld_marker(len(hits)), len(hits), True
+    for n in hits:
+        lines[n] = WITHHELD_LINE
+    return "\n".join(lines), len(hits), False
 
 
 def credential_lines(text: str) -> int:
-    """How many lines of an output look like they hold a credential: a known form (already a
-    `[REDACTED:...]` marker, or found again here), an assignment to a secret-looking name, an
-    `Authorization`-style value, or a long base64 block. Best-effort, and on purpose wider
-    than `redaction` (whose generic heuristics would flag prose): what matches is withheld
-    from the provider, never masked in part."""
-    count = 0
-    for line in text.split("\n"):
-        if ("[REDACTED:" in line or secret_kinds(line) or _BEARER.search(line)
-                or any(_secret_name(m.group(1)) for m in _ASSIGNMENT.finditer(line))
-                or _base64_block(line)):
-            count += 1
-    return count
+    """How many lines of an output look like they hold a credential."""
+    return scan_output(text)[1]
 
 
 def withheld_marker(lines: int) -> str:
@@ -173,17 +364,23 @@ def withheld_marker(lines: int) -> str:
             f"line{'' if lines == 1 else 's'}); the person saw it here")
 
 
+def withheld_notice(lines: int, whole: bool, provider: str) -> str:
+    """The person's line (third review of #63, BAJA-4): what was held back and why."""
+    what = "its whole output" if whole else f"{lines} line{'' if lines == 1 else 's'} of it"
+    return (f"withheld from {provider}: {what}, because it looked like a credential "
+            f"({lines} line{'' if lines == 1 else 's'}); you see all of it here")
+
+
 def _step(outcome: run_flow.RunOutcome, sending: bool) -> StepRun:
     summary = _summary(outcome)
-    output = ""
+    output, withheld, whole = "", 0, False
     if outcome.status == "completed":
         if not sending:
             output = f"{SEND_OFF} (/workspace send on turns it back on)"
         elif outcome.shown is not None:
-            found = credential_lines(outcome.shown.text)
-            output = withheld_marker(found) if found else outcome.shown.text
+            output, withheld, whole = scan_output(outcome.shown.text)
     text = f"{summary}\n{output}" if output else summary
-    return StepRun(outcome, text, summary, output)
+    return StepRun(outcome, text, summary, output, withheld, whole)
 
 
 def _summary(outcome: run_flow.RunOutcome) -> str:
@@ -261,6 +458,8 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
     if outcome.shown is not None:
         view.result(f"step 1 of 1 ({step.id}): workspace.run output (foreign text)",
                     outcome.shown.text)
+    if ran.withheld and setting.loop_to is not None:
+        view.say(withheld_notice(ran.withheld, ran.withheld_all, setting.loop_to))
     if outcome.status == "completed":
         status, error = "completed", None
     elif outcome.status == "not_approved":
@@ -284,6 +483,12 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
         # BAJA-1: the loop stops before composing its next turn (B2-12), so nothing goes back.
         sent = (f"nothing of it is sent: /workspace send off holds it back from "
                 f"{setting.loop_to}, and the loop stops before its next turn")
+    elif ran.withheld_all:
+        sent = (f"how it ended goes back to {setting.loop_to} in the next turn; its output "
+                "does not (withheld, above)")
+    elif ran.withheld:
+        sent = (f"how it ended goes back to {setting.loop_to} in the next turn, without the "
+                "withheld lines (above)")
     else:
         sent = f"how it ended goes back to {setting.loop_to} in the next turn"
     view.say(f"plan: {plan_id}: {terminal_safe(ran.summary)[:200]}; {sent}")

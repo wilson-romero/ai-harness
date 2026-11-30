@@ -108,7 +108,10 @@ def demo() -> list[str]:
         (work / "calc.py").write_text(CALC, encoding="utf-8")
         (work / "check.py").write_text(CHECK, encoding="utf-8")
         (work / "tree.py").write_text(TREE, encoding="utf-8")
-        (work / "leak.py").write_text("print('password = hunter2-sintetico')\n",
+        # Third review of #63: one must-catch line among ordinary ones, and an ordinary
+        # test report that must go back whole (`tests/credential_table.py`).
+        (work / "leak.py").write_text("print('3 passed')\nprint('PGPASSWORD=' + 'hunter2-"
+                                      "sintetico')\nprint('done')\n",
                                       encoding="utf-8")
         data = base / "data"
 
@@ -235,6 +238,10 @@ def demo() -> list[str]:
         check(done.outcome.status == "completed" and "1 passed" not in done.result_text,
               "send off let the output go back")
 
+        (work / "report.py").write_text(
+            "print('tests/test_auth.py::test_password_reset PASSED')\n"
+            "print('E       assert token == expected')\n", encoding="utf-8")
+
         step("(6b-NO) the model: a command naming .env, and output with a credential")
         conn = open_database(data)
         try:
@@ -244,17 +251,26 @@ def demo() -> list[str]:
                                                   plan_id="demo2", position=1, context=sending))
             leaked = asyncio.run(run_step.run_step({"argv": ["python", "leak.py"]},
                                                    plan_id="demo3", position=1, context=sending))
+            terminal.approvals.extend([CODE])
+            report = asyncio.run(run_step.run_step({"argv": ["python", "report.py"]},
+                                                   plan_id="demo4", position=1, context=sending))
         finally:
             conn.close()
         print(f"named .env: {named.result_text}")
         print(f"credential: {leaked.result_text}")
-        check(named.outcome.code == "denied_name_in_argv" and len(shown) == 2,
+        print(f"test report: {report.result_text}")
+        check(named.outcome.code == "denied_name_in_argv" and len(shown) == 3,
               "a model command naming .env was not refused before its box")
         check("a command can read any file your account can, including ones the harness "
               "itself never reads" in shown[1], "the box did not say what a command can read")
-        check("output withheld: it looked like it contains credentials (1 line)"
-              in leaked.result_text and "hunter2" not in leaked.result_text,
-              "output with a credential went back")
+        check("[withheld: looked like a credential]" in leaked.result_text
+              and "hunter2" not in leaked.result_text and "3 passed" in leaked.result_text
+              and "done" in leaked.result_text and leaked.withheld == 1,
+              "the credential line went back, or the ordinary lines did not")
+        check("test_password_reset PASSED" in report.result_text
+              and "assert token == expected" in report.result_text
+              and "withheld" not in report.result_text,
+              "an ordinary test report was withheld")
 
         step("(7) the audit: hashes, names and counts only")
         runs = query("SELECT source, state, code, program, exit_code FROM workspace_runs "
@@ -265,7 +281,7 @@ def demo() -> list[str]:
             ("person", "completed"), ("model", "completed"), ("model", "not_approved"),
             ("person", "not_approved"), ("person", "refused"), ("person", "refused"),
             ("person", "not_approved"), ("person", "completed"), ("model", "completed"),
-            ("model", "refused"), ("model", "completed")],
+            ("model", "refused"), ("model", "completed"), ("model", "completed")],
             "the rows do not say what happened")
         linked = query("SELECT COUNT(*) FROM tool_calls c JOIN workspace_runs r USING "
                        "(call_id) JOIN plan_runs p USING (plan_id) WHERE r.source = 'model'")

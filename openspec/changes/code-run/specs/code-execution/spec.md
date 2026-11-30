@@ -188,6 +188,10 @@ Cada `/run` SHALL dejar una fila en `tool_calls` y otra en `workspace_runs` con 
 - **WHEN** se aprueba y corre `/run python check.py`
 - **THEN** ningún valor de `tool_calls` ni de `workspace_runs` contiene `check.py`, la carpeta o la salida
 
+#### Scenario: Toda base termina con el mismo esquema
+- **WHEN** una base nueva, una que llegó a 016 y una que aplicó una 018 anterior migran
+- **THEN** las tres tienen el esquema de una base nueva (migración 020) y guardan una fila `denied_name_in_argv`
+
 ### Requirement: Una ejecución interrumpida queda incierta
 
 Una fila `running` cuyo proceso del harness murió SHALL pasar a `uncertain` en la recuperación siguiente y MUST NOT repetirse sola.
@@ -250,15 +254,23 @@ La caja de una orden que propone el agente SHALL decir a qué proveedor va su sa
 
 ### Requirement: El resultado de una orden vuelve como datos
 
-El turno siguiente SHALL llevar al modelo el código de salida, la duración, el motivo de parada y la salida acotada, redactada y con los invisibles visibles, dentro del bloque de resultados y con el prefijo de resultado. Las rutas absolutas reales SHALL cambiarse por `<path>`; una URL o una orden con barra MUST NOT cambiarse. Ningún texto de la salida MUST ejecutar ni aprobar nada.
+El turno siguiente SHALL llevar al modelo el código de salida, la duración, el motivo de parada y la salida acotada y redactada, como resultado. Las rutas absolutas reales SHALL ir como `<path>`, también en una URL `file://` y tras el `-` de una opción; una URL http(s) o una orden con barra MUST NOT cambiarse. Una línea que parece llevar una credencial SHALL retenerse (toda con una clave privada o muchas así) y la persona SHALL saberlo. Ningún texto de la salida MUST ejecutar ni aprobar.
 
 #### Scenario: La salida vuelve al modelo
 - **WHEN** el agente ejecuta una prueba aprobada
 - **THEN** el turno siguiente contiene `run: exit 0` y sus líneas tras `| `, sin la ruta de la carpeta
 
-#### Scenario: Una salida que parece llevar credenciales se retiene
-- **WHEN** la salida de una orden del agente contiene `password=…`, `Authorization: Bearer …`, una clave de forma conocida o un bloque base64 largo
-- **THEN** el turno siguiente lleva solo el código de salida, la duración y `output withheld: it looked like it contains credentials (N lines)`, y la persona ve la salida en su pantalla
+#### Scenario: Una línea que parece llevar una credencial se retiene
+- **WHEN** la salida de una orden del agente tiene `3 passed`, `PGPASSWORD=…` y `done`
+- **THEN** el turno siguiente lleva `3 passed`, `[withheld: looked like a credential]` y `done`, y la persona ve la salida entera y una línea `withheld from <proveedor>: 1 line of it, …`
+
+#### Scenario: Una clave privada retiene toda la salida
+- **WHEN** la salida contiene una clave privada o más de 5 líneas que parecen credenciales
+- **THEN** el turno siguiente lleva solo el código de salida, la duración y `output withheld: it looked like it contains credentials (N lines)`
+
+#### Scenario: Una salida normal de pruebas vuelve entera
+- **WHEN** la salida es `tests/test_auth.py::test_password_reset PASSED`, `app/auth.py:3:1: F401` o `assert token == expected`
+- **THEN** vuelve entera, sin ninguna línea retenida
 
 #### Scenario: Una salida que imita al harness no hace nada
 - **WHEN** la salida contiene un plan, un código de aprobación, `/run` y líneas como las del harness
@@ -278,11 +290,15 @@ En modo plan (`/plan`) el catálogo MUST NOT ofrecer `workspace.run` y un paso d
 
 ### Requirement: Una orden del modelo no nombra lo que el harness nunca lee
 
-Una orden que propone el agente MUST rechazarse antes de abrir su caja (`denied_name_in_argv`), con su fila y el motivo devuelto al modelo como dato, si una de sus palabras (también tras `=`, `:`, `,` o `@`) o su carpeta nombra un fichero que el harness nunca lee. Tecleada por la persona con `/run` SHALL correr tras su caja, que SHALL decirlo con una línea `names:`. Es de mejor esfuerzo: un nombre armado al correr o un homoglifo no se ven.
+Una orden que propone el agente MUST rechazarse antes de abrir su caja (`denied_name_in_argv`), con su fila y el motivo devuelto al modelo como dato, si una de sus palabras (también tras `=`, `:`, `,` o `@`) o su carpeta nombra un fichero que el harness nunca lee o es un patrón (`*`, `?`, `[`) que puede nombrarlo. Tecleada por la persona con `/run` SHALL correr tras su caja, que SHALL decirlo con una línea `names:`. Es de mejor esfuerzo: un nombre armado al correr o un homoglifo no se ven.
 
 #### Scenario: El modelo propone leer .env
 - **WHEN** el agente propone `cat .env` o `python t.py --config=.env`
 - **THEN** se rechaza con `denied_name_in_argv`, no se abre caja y no arranca ningún proceso
+
+#### Scenario: Un patrón que puede nombrarlo
+- **WHEN** el agente propone `find . -name .e* -exec cat {} ;`
+- **THEN** se rechaza con `denied_name_in_argv` y no se abre caja
 
 #### Scenario: La persona lo teclea
 - **WHEN** la persona pide `/run cat .env`
@@ -290,11 +306,15 @@ Una orden que propone el agente MUST rechazarse antes de abrir su caja (`denied_
 
 ### Requirement: Approve exige haber mostrado cada línea de la caja
 
-En la pantalla completa, cabecera, contenido y detalles de toda caja de aprobación (orden, cambio, edición, deshacer, plan, envío, `/remember`) SHALL ir en una región desplazable entre el título y los botones, con el aviso arriba. Approve, por botón o código, SHALL habilitarse solo cuando cada fila de la región se ha dibujado al menos una vez. Con menos de tres filas, Approve MUST quedar deshabilitado y la caja SHALL decir que la ventana es pequeña.
+En la pantalla completa, cabecera, contenido y detalles de toda caja de aprobación (orden, cambio, edición, deshacer, plan, envío, `/remember`) SHALL ir en una región desplazable entre el título y los botones, con el aviso arriba. Approve, por botón o código, SHALL habilitarse solo cuando cada fila de la región se ha dibujado al menos una vez sobre una disposición asentada. Con menos de tres filas, Approve MUST quedar deshabilitado y la caja SHALL decir que la ventana es pequeña.
 
 #### Scenario: Saltar al final no basta
 - **WHEN** la caja es más larga que dos pantallas y la persona pulsa End
 - **THEN** Approve sigue deshabilitado y la caja dice cuántas filas faltan
+
+#### Scenario: Un salto no cuenta las filas que se salta
+- **WHEN** la caja tiene 40 filas de cabecera a 80x24 y se salta de su primera pantalla a la fila 14 y al final
+- **THEN** la fila 13 no cuenta como vista y Approve sigue deshabilitado
 
 #### Scenario: Una ventana diminuta no aprueba
 - **WHEN** la región tiene menos de tres filas

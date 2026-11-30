@@ -169,3 +169,103 @@ Estado: **implementado** en `feature/code-run` (2026-11-29): `/run` completo en 
 - [x] 11.4 Demos: `scripts/demo_code_run.py` con el paso (6b-NO) (una orden del modelo con `.env` rechazada sin caja; una salida con credencial retenida); `demo_hardening.py` espera 17 filas SEC; todas las demos sin Edge terminan en `demo: PASS`.
 - [ ] 11.5 Windows (NOT RUN): la región única y `SeenRows` en Windows Terminal y conhost; `denied_name_in_argv` con rutas `C:\…` reales; la retención con salida CRLF.
 
+## 12. Tercera revisión independiente de #63 (merge sí; seguimiento en `bugfix/code-run-followup`)
+
+- [x] 12.1 Rama `bugfix/code-run-followup` desde `origin/develop` = `edf1a4a` (#63 mergeado), PR contra `develop`.
+- [x] 12.2 Hallazgos (los tests de la caja se vieron fallar contra el `tui.py` de `develop`; los demás se escribieron junto al arreglo y su control negativo son los mutantes de 12.4; `tests/unit/test_workspace_run_followup.py`, `tests/unit/test_approval_box_settled.py`, `tests/unit/test_workspace_runs_migration.py`; tabla en design, «Tercera revisión independiente de #63»):
+  - MEDIA-1: nombres que lo parecen por subcadena (`password`, `passwd`, `secret`, `token`, `credential`, `apikey`, `api_key`…) y por palabra (`pw`, `pwd`, `pin`, `dsn`), `KEY` y `…_KEY`; URL con usuario y contraseña o con un token como usuario; `.netrc`; JSON y YAML; `Authorization`/`Bearer`; un token largo suelto o en una línea con asignación. En (a), una palabra con `*`, `?` o `[` se prueba con `fnmatch` contra un nombre de cada tipo que el harness nunca lee y se rechaza si **puede** nombrar uno (`*` solo también).
+  - MEDIA-2: un acierto pide un nombre **y** un valor que lo parezcan (no vacío, `<…>`, `***`, `None`, un número de 1–3 cifras, un nombre de constante como `PASSWORD`, código como `self.token`; ni `==`, ni `fichero.py:` o `::`); solo las líneas que casan se cambian por `[withheld: looked like a credential]`; toda la salida con una clave privada o más de `WITHHOLD_ALL_LINES = 5` líneas así.
+  - BAJA-1: `#approval-more` empieza con el texto que tendrá; una fila cuenta solo sobre una disposición asentada (`layout_settled`), y cada disposición nueva vuelve a dibujar las partes; tests del salto y de crecer, encoger y encoger-crecer.
+  - BAJA-2: la persona lee `withheld from <proveedor>: N lines of it, because it looked like a credential (N lines); you see all of it here`, y la línea del plan dice `without the withheld lines (above)` o `its output does not (withheld, above)`.
+  - BAJA-3: rutas en URL `file://` y tras `-`/`-X` de una opción; http(s) y órdenes con barra intactas.
+  - BAJA-4: filas `argv[n]` con `ensure_ascii=True`.
+  - BAJA-5: `SECURITY.md`, runbook y deuda 20 con las vías más probables que no se ven y la retención de más.
+  - BAJA-6: migración `020_workspace_runs_codes.sql` que reconstruye `workspace_runs` con el CHECK de la 018 mergeada; tres bases (nueva, en 016, con una 018 anterior) terminan con el mismo esquema y guardan `denied_name_in_argv`; las filas se conservan.
+- [x] 12.3 Tabla de la heurística (`tests/credential_table.py`, una fila por test parametrizado):
+
+| debe | caso | línea (valores sintéticos como `<…>`, `@` escrito `[at]`) |
+|---|---|---|
+| retener | PGPASSWORD (no `_` to split at) | `PGPASSWORD=<valor>` |
+| retener | MYSQL_PWD | `MYSQL_PWD=<valor>` |
+| retener | ADMIN_PW | `ADMIN_PW=<valor>` |
+| retener | a bare KEY | `KEY=<valor>` |
+| retener | a PIN of four digits | `PIN=4821` |
+| retener | a DSN with a key as its user | `SENTRY_DSN=https://<hex32>[at]o0.ingest.example.test/1` |
+| retener | a .netrc line | `machine api.example.test login demo password <valor>` |
+| retener | a .netrc password line | `password <valor>` |
+| retener | a lone hex token | `<hex48>` |
+| retener | JSON | `"password": "<valor>"` |
+| retener | YAML | `password: <valor>` |
+| retener | YAML, quoted | `api_key: '<valor>'` |
+| retener | an Authorization header | `Authorization: Bearer <token>` |
+| retener | a URL with a token as its user | `fetch https://<hex32>[at]o0.example.test/1` |
+| retener | a URL with a user and password | `postgres://app:<valor>[at]db.example.test/a` |
+| retener | an env line with export | `export API_TOKEN=<valor>` |
+| retener | an AWS secret key | `AWS_SECRET_ACCESS_KEY=<b64:40>` |
+| retener | a camelCase key in JSON | `"apiKey": "<valor>"` |
+| retener | an option with a value | `--password=<valor>` |
+| retener | a long token on an assigned line | `session=<b64>` |
+| dejar pasar | a pytest node id | `tests/test_auth.py::test_password_reset PASSED` |
+| dejar pasar | a pytest failure | `FAILED tests/test_auth.py::test_token_refresh - assert 401 == 200` |
+| dejar pasar | a linter's place | `app/auth.py:3:1: F401 'os' imported but unused` |
+| dejar pasar | an assertion | `E       assert token == expected` |
+| dejar pasar | a diff line with a small number | `+TOKEN_EXPIRED = 3` |
+| dejar pasar | a help text | `  --password=PASSWORD   the password to use` |
+| dejar pasar | a help text's constant | `  --api-key=API_KEY      the key to send` |
+| dejar pasar | an env limit | `MAX_TOKENS=3` |
+| dejar pasar | a yarn lock digest | `  integrity sha512-<b64×2>` |
+| dejar pasar | a package-lock digest | `"integrity": "sha512-<b64×2>",` |
+| dejar pasar | a git object id | `910a87597dd0de73928a38e0647fd238f3657b41` |
+| dejar pasar | a commit line | `commit 910a87597dd0de73928a38e0647fd238f3657b41` |
+| dejar pasar | a test summary | `1 passed in 0.01s` |
+| dejar pasar | code reading a password | `password = getpass.getpass()` |
+| dejar pasar | code copying a token | `token = self.token` |
+| dejar pasar | prose | `Basic authentication required for this endpoint` |
+| dejar pasar | a dictionary key | `key: app.name` |
+| dejar pasar | a sort key | `sort_key = 3` |
+| dejar pasar | plain URLs | `see https://example.test/docs and git[at]example.test:org/r.git` |
+| dejar pasar | an ssh URL with a short user | `ssh://git[at]example.test/repo` |
+| dejar pasar | a token count | `tokens: 1234 prompt, 56 completion` |
+| dejar pasar | an empty value | `PASSWORD=` |
+| dejar pasar | a placeholder | `API_TOKEN=<your token here>` |
+| dejar pasar | a masked value | `password: ***` |
+
+- [x] 12.4 Mutantes M38–M53 sobre `cba4dff` (`scratchpad/mutants/mutate3.py`): 15 muertos, 1 equivalente.
+
+  | # | Mutación | Resultado |
+  |---|---|---|
+  | M38 | nombres solo como palabras enteras (`PGPASSWORD`) | KILLED |
+  | M39 | sin `pw`/`pwd`/`pin`/`dsn` | KILLED |
+  | M40 | sin la regla de `KEY` | KILLED |
+  | M41 | sin usuario en la URL | KILLED |
+  | M42 | sin `.netrc` | KILLED |
+  | M43 | sin token suelto | KILLED |
+  | M44 | sin patrones en (a) | KILLED |
+  | M45 | un nombre de constante cuenta como valor | KILLED |
+  | M46 | `fichero.py:` como asignación | KILLED |
+  | M47 | un número pequeño como secreto | KILLED |
+  | M48 | un `sha512-…` como token | KILLED |
+  | M49 | toda la salida por una línea | KILLED |
+  | M50 | una clave privada solo retiene su línea | KILLED |
+  | M51 | filas contadas sin disposición asentada | KILLED |
+  | M52 | la línea bajo la región empieza vacía | KILLED (sobrevivió una pasada: el test medía después del primer marco; ahora mide en `_shown`) |
+  | M53 | una disposición nueva no vuelve a dibujar las partes | SOBREVIVE, equivalente con Textual 8.2.8: `_watch_scroll` actualiza la línea bajo la región en cada vistazo y eso repinta la región; el `refresh()` se queda como defensa si eso cambia |
+
+- [x] 12.5 Demo: `scripts/demo_code_run.py` (6b-NO) con una salida que debe retenerse (`PGPASSWORD=…` entre dos líneas normales: solo esa línea) y otra que debe pasar (un informe de pytest con `test_password_reset` y `assert token == expected`).
+- [ ] 12.6 Windows (NOT RUN): la disposición asentada en Windows Terminal y conhost; `file:///C:/…` real.
+
+
+## 13. Revisión independiente de #65 sobre `c73b3ed` (merge no; arreglos en la misma rama)
+
+- [x] 13.1 Tests primero: las filas nuevas de `tests/credential_table.py` y los tests nuevos de `tests/unit/test_workspace_run_followup.py` se escribieron antes del arreglo y se vieron fallar (22 fallos sobre `c73b3ed`: las 15 filas de credenciales, la salida de `grep --color` por la orden entera, `find -regex`, las cuatro formas de `file:` y `--out/…`). Dos se vieron pasar ya antes del arreglo y se sostienen por sus mutantes: la fila de `pytest --color` (su nombre va tras un espacio) y la cabecera de una clave sin enmascarar (BAJA-6: muere con M68). Un caso de «no se rechaza» (`find -regex '.*\.py'`) se cambió a `src/.+[.]py`: el original ya se rechazaba antes, porque la barra invertida parte la palabra como una ruta de Windows y `.*` sola puede ser `.env` (rechazo de más, conservador, documentado en la deuda 20).
+- [x] 13.2 Arreglos:
+  - ALTA-1: `credential_line` quita las secuencias CSI y OSC, en crudo y en su forma visible `<U+001B>[…`, antes de mirar la línea; con `grep -n`, el `fichero:N:` del principio no impide reconocer una línea de `.env`.
+  - MEDIA-2: en `Authorization: <esquema> <token>` se mira el token (como texto literal), no el esquema; sin esquema conocido, la primera palabra como antes.
+  - MEDIA-3: cookies (`Set-Cookie:`, `Cookie:`, sin contar los atributos), `--opción valor` con espacio (no `--token-file`, `--password-stdin` ni un valor `PASSWORD`), `-pvalor` solo tras un cliente de MySQL (no `gcc -pthread`), un valor de solo letras de 6 o más tras un nombre de contraseña (no las palabras de estado como `incorrect`), los nombres que acaban en `pass` (no `bypass`, `compass`…) y `cred`/`creds`.
+  - BAJA-4: una palabra con `+`, `{` o un `.` antes de una repetición se prueba como expresión regular contra los nombres de muestra (`find -regex '.+/.+nv'` se rechaza; una que no compila no).
+  - BAJA-5: `file:/…`, `file:C:/…` y `file://host/…` (el host también se oculta) y una ruta pegada a una opción larga (`--out/srv/x`).
+  - BAJA-6: test de una cabecera `BEGIN … PRIVATE KEY` sin enmascarar, que retiene toda la salida.
+- [x] 13.3 Solo documentado (deuda 20 y `SECURITY.md`), sin arreglo: el valor en la línea siguiente a su nombre (YAML, JSON partido), XML `<password>…</password>`, líneas de `.pgpass`, `-p` pegado tras otro programa (`sshpass`), una contraseña que es una palabra de estado y una expresión regular que solo nombra el fichero tras una barra invertida.
+- [x] 13.4 Mutantes M54–M71 (`scratchpad/mutants/mutate4.py`) sobre `aa18944`: 18 muertos. En la primera pasada, sobre `8674478`, sobrevivieron dos: M58 (los atributos de una cookie cuentan como valor) y M66 (`bypass` cuenta como `…pass`), porque ninguna fila «debe pasar» los ejercía; se añadieron `Set-Cookie: lang=en; Max-Age=86400; Path=/` y `bypass_list: proxy-1.example.test` y M58 se apuntó al test de las líneas normales. M55 (sin la rama de `Authorization`) y M68 (sin `"PRIVATE KEY" in text`) muertos: los dos supervivientes que señaló la revisión. Las filas nuevas de la tabla están en `tests/credential_table.py` (la tabla de 12.3 no se regeneró).
+  - M54 colores sin quitar · M55 sin `Authorization` · M56 `Authorization` mira el esquema · M57 sin cookies · M58 atributos de cookie · M59 sin `--opción valor` · M60 `--token-file` cuenta · M61 sin `mysql -p` · M62 `-p` tras cualquier programa · M63 sin valor de solo letras · M64 palabras de estado · M65 sin `…PASS` · M66 `bypass` · M67 sin `creds` · M68 cabecera de clave sin enmascarar · M69 sin `find -regex` · M70 `file:` solo con `//` · M71 sin ruta pegada a `--opción`.
+- [ ] 13.5 Windows (NOT RUN): `file:C:/…` y `file://host/…` reales; los colores de una consola de Windows.

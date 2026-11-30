@@ -1330,7 +1330,11 @@ class SeenRows(Static):
     def render_lines(self, crop: Any) -> list[Any]:
         lines = super().render_lines(crop)
         box = next((node for node in self.ancestors if isinstance(node, ApprovalScreen)), None)
-        if box is not None and crop.width > 0 and crop.height > 0 and box.drawn_in_full():
+        # Only on a settled layout (third review of #63, BAJA-1): the first frame is drawn
+        # before the line under the region takes its rows, and its rows were never on the
+        # screen the person reads.
+        if box is not None and crop.width > 0 and crop.height > 0 and box.drawn_in_full() \
+                and box.layout_settled():
             if self._seen_width != self.size.width:
                 self.seen_rows, self._seen_width = set(), self.size.width
             self.seen_rows.update(range(crop.y, crop.y + crop.height))
@@ -1426,6 +1430,7 @@ class ApprovalScreen(ModalScreen[None]):
         self.armed_at: float | None = None  # `clock()` when it armed
         self._quiet_from = 0.0  # the silence counts from here: a paint, or an input's read time
         self._arm_timer: Any = None
+        self._layout: tuple[Any, ...] | None = None  # the region's layout at the last look
 
     @staticmethod
     def clock() -> float:
@@ -1500,7 +1505,11 @@ class ApprovalScreen(ModalScreen[None]):
                                    id="approval-details")
                 details.display = bool(self._details)
                 yield details
-            yield Static(plain(""), markup=False, id="approval-more")
+            # The line under the region starts with the text it will have (third review of
+            # #63, BAJA-1): the region keeps its rows from the first frame.
+            rows = len(self._header) + len(self._content) + len(self._details)
+            yield Static(plain(NOT_ALL.format(left=rows), "bold"), markup=False,
+                         id="approval-more")
             yield Static(plain(self._question, "bold"), markup=False, id="approval-question")
             with Horizontal(id="approval-buttons"):
                 yield ApprovalButton(plain(APPROVE_LABEL), id="approve", variant="success",
@@ -1596,6 +1605,18 @@ class ApprovalScreen(ModalScreen[None]):
         return (area.scrollable_content_region.height >= MIN_AREA_ROWS
                 and self._area_on_screen(area))
 
+    def _layout_now(self, area: Any) -> tuple[Any, ...]:
+        return (area.region, area.scrollable_content_region, area.virtual_size)
+
+    def layout_settled(self) -> bool:
+        """Whether the region is laid out as it was at the last look of `_watch_scroll`: a row
+        drawn in a frame that the next layout moved (a flash) does not count."""
+        try:
+            area = self.query_one(ProposalArea)
+        except Exception:  # noqa: BLE001 - not composed yet
+            return False
+        return self._layout is not None and self._layout == self._layout_now(area)
+
     def rows_left(self) -> int:
         """Rows of the box's three parts not drawn on the screen yet."""
         return sum(part.left() for part in self.query(SeenRows))
@@ -1617,6 +1638,13 @@ class ApprovalScreen(ModalScreen[None]):
         bar: `SeenRows`), say how many are left, and enable Approve once armed and read."""
         area = self.query_one(ProposalArea)
         approve = self.query_one("#approve", Button)
+        now = self._layout_now(area)
+        if now != self._layout:
+            # A new layout (the first, a resize, the line under the region rewrapped): from
+            # now on its rows count, so draw them again; until then nothing more counts.
+            self._layout = now
+            for part in self.query(SeenRows):
+                part.refresh()
         if not area.size.height or not self.drawn_in_full():
             # Not laid out yet, or too few rows for the region (a small window): nothing
             # counts as shown, and the box says why once armed. Rows drawn under the buttons

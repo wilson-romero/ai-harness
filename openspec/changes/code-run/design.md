@@ -264,6 +264,23 @@ Merge NO hasta corregir. Antes, `git merge origin/develop` dos veces: `33cb882` 
 
 Los rechazos a y la retención b son de mejor esfuerzo: la barrera sigue siendo la caja.
 
+## Tercera revisión independiente de #63 (merge sí)
+
+Seguimiento en `bugfix/code-run-followup` (tareas 12; mutantes M38–M53):
+
+| # | Hallazgo | Quedó |
+|---|---|---|
+| MEDIA-1 | formas habituales de `.env` y patrones pasaban | nombres por subcadena y por palabra, `KEY`, URL con usuario, `.netrc`, JSON/YAML, `Authorization`, tokens largos; patrones con `fnmatch` en (a) |
+| MEDIA-2 | falsos positivos cegaban el bucle de pruebas | nombre **y** valor; `fichero.py:`, `::` y `==` no son asignaciones; solo las líneas que casan se retienen; toda la salida con una clave privada o más de 5 |
+| BAJA-1 | una o dos filas contaban tras un destello | la línea bajo la región empieza con su texto; solo cuentan filas sobre una disposición asentada |
+| BAJA-2 | la persona no sabía qué se retuvo | línea `withheld from …` y la del plan lo dice |
+| BAJA-3 | `file:///…` y `-/…` sin ocultar | ocultados |
+| BAJA-4 | comillas parecidas en `argv[n]` | filas en ASCII |
+| BAJA-5 | vías no vistas sin listar | globs y lecturas recursivas, nombres armados, retención de más |
+| BAJA-6 | 018 editada en el sitio | migración 020 que reconstruye la tabla |
+
+La retención sigue siendo de mejor esfuerzo; lo que cambia es que se equivoca menos hacia los dos lados y de forma visible.
+
 ## Migration Plan
 
 Migración aditiva `018`; las bases anteriores la toman al abrir. Revertir: no usar `/run`; la tabla queda sin filas nuevas.
