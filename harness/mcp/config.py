@@ -49,8 +49,9 @@ MAX_PATTERN_LENGTH = 256
 DESCRIPTION_MAX = 120
 # Names of the servers the harness itself is (workspace-tools D6, D7): a local list that
 # declares one is refused when it is read (`reserved_server_name`), so the name in a plan
-# always means the harness's own table, never a program of the list.
-RESERVED_SERVER_NAMES = frozenset({"workspace"})
+# always means the harness's own table, never a program of the list. `memory` is the reads
+# of the second memory (memory-recall, cut B, D16).
+RESERVED_SERVER_NAMES = frozenset({"workspace", "memory"})
 RESERVED_SERVER_NAME = "reserved_server_name"
 RESERVED_LINES = "reserved_argument_type"
 
@@ -215,7 +216,8 @@ class McpConfig(_Strict):
         for name in sorted(value):
             if name in RESERVED_SERVER_NAMES:
                 raise ValueError(f"{RESERVED_SERVER_NAME}: the server name {name} is the "
-                                 "harness's own work folder and cannot be declared here")
+                                 "harness's own (its work folder or its memory) and cannot be "
+                                 "declared here")
             for tool in sorted(value[name].tools):
                 if any(isinstance(spec, LinesArgument)
                        for spec in value[name].tools[tool].arguments.values()):
