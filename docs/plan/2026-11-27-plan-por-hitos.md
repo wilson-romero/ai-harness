@@ -33,7 +33,7 @@ Un asistente personal sobre Copilot Web. Hace tres cosas, que se entregan en est
 
 La verificación completa (`scripts/verify.sh`, incluidos los tests marcados `edge`) pasó sobre `develop` `a9c51fe` el 2026-11-27: 2555 tests pasados y 2 omitidos.
 
-Esta sección es la foto de `a9c51fe`. El estado de cada paso, puesto al día sobre `develop` = `c3e288b` (2026-11-29), está en la columna «Estado» de las tablas de «Orden de trabajo»; lo que allí dice «fusionado» ya no está «en curso».
+Esta sección es la foto de `a9c51fe`. El estado del MVP, sobre `develop` = `5c92ffc` (2026-11-29), está en «El MVP» justo debajo, y el de cada paso, en la columna «Estado» de las tablas de «Orden de trabajo»; lo que allí dice «fusionado» ya no está «en curso».
 
 **En `develop`:**
 
@@ -62,6 +62,36 @@ Esta sección es la foto de `a9c51fe`. El estado de cada paso, puesto al día so
 - `/mode quick` y `deep` en la página real;
 - el `develop` actual en Windows.
 
+## El MVP (2026-11-29, `develop` = `5c92ffc`)
+
+**Qué es.** El agente de código del Hito 2 usado como lo usaría una persona: abre `chat` en su carpeta, escribe mensajes normales y el harness lee, ejecuta las pruebas, edita y deshace, cada escritura y cada orden con su caja.
+
+**Las piezas, fusionadas en `develop`:**
+
+| Pieza | PR |
+|---|---|
+| Un mensaje normal es el agente; `/plan`, el modo plan (`agent-by-default`) | #60 |
+| `/remember`: una nota dictada por el dueño, con su caja (`memory-remember` T1) | #61 |
+| Economía del prompt en el bucle (deltas) y `/output concise\|normal\|explain` (`loop-prompt-economy`) | #62 |
+| Ejecutar órdenes: `/run` y las que propone el agente, con su caja (`code-run`) | #63 |
+| La sonda lee el turno del proveedor y la respuesta se lee por su elemento, no por un índice (`bugfix/probe-long-prompts`; merge `e3a9657`) | #64 |
+| Seguimiento de la tercera revisión independiente de #63: qué se retiene de la salida de una orden, patrones y migración 020 (`bugfix/code-run-followup`; merge `5c92ffc`) | #65 |
+
+**Probado por el dueño.** Prueba real de 10 minutos con Copilot el 2026-11-29: «todo bien», y más rápido. Su medición del mismo día: unos 12,2 s → 6,2 s por pregunta con la pestaña reutilizada y el fin por señal (`stop_hidden + 500 ms`), tras el arreglo de la sonda de #64.
+
+**Pendiente para cerrarlo:**
+
+- la verificación completa con Edge (`scripts/verify.sh`, con los tests `edge`) sobre `develop`;
+- la demo de cinco minutos ([`docs/demo/mvp-5-minutos.md`](../demo/mvp-5-minutos.md)), con su carpeta de ejemplo (`scripts/make_demo_folder.py`) y una variante sin red con el Mock; lo aprendido, en [`docs/estudios/2026-11-29-que-aprendimos-mvp.md`](../estudios/2026-11-29-que-aprendimos-mvp.md).
+
+**Decisión del dueño del 2026-11-29: cerrar el MVP antes de abrir frentes nuevos.** Después del MVP, en este orden:
+
+1. memoria (captura al cerrar la sesión y curación, pasos 3.3 y 3.4);
+2. instalar servidores MCP con code mode (`mcp-install`, paso 2.4b);
+3. resumir el contexto, `AGENTS.md` como datos (paso 3.5) y «permitir siempre»;
+4. subagentes en pestañas, en serie;
+5. la rutina diaria (Hito 4).
+
 ## El problema de la velocidad
 
 Una pregunta de una palabra, dentro de una conversación, tarda **unos 11 s**. Medido el 2026-11-26 en la página real, en macOS, con tres preguntas trazadas (`openspec/changes/copilot-web-provider/design.md`, D3, «Coste medido por pregunta»). Así se reparte:
@@ -88,13 +118,13 @@ Las medidas, en cuatro grupos y por orden:
 4. Planes de varias acciones (ya en `develop`) y, después, referencias entre pasos (una versión 2 del formato del plan), para que una vuelta haga lo que hoy harían tres.
 5. Leer en bloque: una herramienta que devuelve varios ficheros, o varios correos, de una vez.
 6. `/mode quick` para las vueltas mecánicas del lazo, y `deep` solo cuando la persona lo pida.
-7. Memoria por deltas (diseñada en `prompt-economy`): no reenviar el contexto que Copilot ya tiene en la conversación. *En `loop-prompt-economy` (2026-11-29, sin mergear):* dentro de un `/agent`, las vueltas 2 y siguientes ya no repiten las reglas ni el catálogo mientras la conversación esté garantizada (8 condiciones, `design.md` D1): la demo del bucle pasa de 2 186 + 2 341 + 2 338 = 6 865 a 2 186 + 1 126 + 1 123 = 4 435 caracteres (Mock, macOS).
+7. Memoria por deltas (diseñada en `prompt-economy`): no reenviar el contexto que Copilot ya tiene en la conversación. *En `loop-prompt-economy` (fusionado, PR #62):* dentro de un `/agent`, las vueltas 2 y siguientes ya no repiten las reglas ni el catálogo mientras la conversación esté garantizada (8 condiciones, `design.md` D1): la demo del bucle pasa de 2 186 + 2 341 + 2 338 = 6 865 a 2 186 + 1 126 + 1 123 = 4 435 caracteres (Mock, macOS).
 
 **V3 · Que se sienta rápido.**
 
 8. Mostrar la respuesta mientras llega, no entera al final.
 9. Mostrar en qué va cada vuelta (enviando, esperando, ejecutando el paso 2 de 3), con su tiempo.
-   *En `loop-prompt-economy` (2026-11-29, sin mergear):* menos texto en pantalla. `/output concise|normal|explain` (`concise` por defecto) deja cada envío, plan y resultado en una línea, plegado o entero; `/detail N` muestra entero lo plegado; la caja de un cambio de fichero muestra primero el cambio.
+   *En `loop-prompt-economy` (fusionado, PR #62):* menos texto en pantalla. `/output concise|normal|explain` (`concise` por defecto) deja cada envío, plan y resultado en una línea, plegado o entero; `/detail N` muestra entero lo plegado; la caja de un cambio de fichero muestra primero el cambio.
 
 **V4 · Un segundo modelo para lo mecánico. Es una decisión del dueño, no está planificada.** La interfaz de proveedor ya admite otro modelo. Uno con API y llamadas a herramientas nativas haría las vueltas mecánicas en 1–2 s y dejaría Copilot para razonar. Pero cambia la premisa del proyecto («el modelo es Copilot Web») y depende de lo que el dueño tenga permitido usar. Solo se estudia si V1 a V3 no bastan.
 
@@ -110,7 +140,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 |---|---|---|
 | 1.1 | Lecturas por regla, sin caja (`code-mode` A2) | Hecho (fusionado con `feature/code-mode-loop`) |
 | 1.2 | Lazo con vueltas, tope y turno de cierre (`code-mode` A3) | Hecho (fusionado con `feature/code-mode-loop`; deltas del bucle en `loop-prompt-economy`, PR #62) |
-| 1.3 | Velocidad V1: sin recarga y fin de respuesta por señal | Hecho salvo el fin rápido (2026-11-29): la pestaña reutilizada, medida en la página real (total por pregunta 11 520 → 6967 ms); el fin por señal no se aceptó porque la sonda no leía los prompts 5 y 6 al final de una conversación larga (`bugfix/probe-long-prompts`, `copilot-turn-speed` D12); se repite la medida tras ese arreglo. La pestaña reutilizada cuenta como hecha solo con el arreglo del mismo PR que lee la respuesta por su elemento y no por un índice recordado (en una conversación larga de una página que desmonta turnos, una pregunta podía acabar `uncertain`; D12) |
+| 1.3 | Velocidad V1: sin recarga y fin de respuesta por señal | Hecho salvo el fin rápido (2026-11-29): la pestaña reutilizada, medida en la página real (total por pregunta 11 520 → 6967 ms); el fin por señal no se aceptó porque la sonda no leía los prompts 5 y 6 al final de una conversación larga (`bugfix/probe-long-prompts`, `copilot-turn-speed` D12); se repite la medida tras ese arreglo. La pestaña reutilizada cuenta como hecha solo con el arreglo del mismo PR que lee la respuesta por su elemento y no por un índice recordado (en una conversación larga de una página que desmonta turnos, una pregunta podía acabar `uncertain`; D12). **Puesto al día el 2026-11-29:** ese arreglo está fusionado (PR #64, `e3a9657`) y, tras él, la medición del propietario da unos 12,2 s → 6,2 s por pregunta con la pestaña reutilizada y `stop_hidden + 500 ms` |
 | 1.4 | Sonda de `/mode` en la página real, con el dueño (`response-mode` 8.1) | Pendiente del dueño |
 | 1.5 | Medición con Copilot real (`code-mode` A4, tramo 3): ¿escribe planes válidos?, ¿cuánto tarda una tarea de tres vueltas? | Hecho (2026-11-28/29, a mano): **go**. `/plan` válido a la primera en todos los casos probados; `/agent` en 2 envíos, 14 s con la pestaña reutilizada (36 s sin ella). Recibo en `code-mode` 5.4 |
 
@@ -123,7 +153,7 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 | 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo), y esas lecturas en el catálogo del lazo | Hecho (fusionado) |
 | 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. Change `workspace-write` (tramo B3): `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3. Forma final: change `agent-by-default` (decisión del dueño: «escribo sin `/plan` ni `/agent`»): un mensaje normal es el agente, que lee y propone cambios, cada uno con su caja; `/agent` es su alias y `/plan` el modo plan, que no escribe | Hecho: `workspace-write` fusionado (PR #51) y `agent-by-default` fusionado (PR #60); crear y editar probado a mano con Copilot real el 2026-11-29 |
 | 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). Change `workspace-undo` (tramo B4): la última escritura en la sesión, con su caja, un nivel, sin borrar (migración 015). Change `workspace-search` (tramo B5): `workspace.glob` y `workspace.grep` por regla, con el patrón en un proceso que se mata si tarda (migración 016) | Hecho: `/undo` fusionado (PR #56) y la búsqueda fusionada (PR #55) |
-| 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) | En revisión: PR #63, abierto, sin fusionar |
+| 2.4 | Ejecutar: `/run` y las órdenes que propone el agente, cada una con su caja (`code-run`) | Hecho: fusionado (PR #63), con el seguimiento de su tercera revisión independiente (PR #65, fusionado) |
 | 2.4b | Instalar servidores MCP stdio con `/mcp add` y dos cajas, índice de solo nombres y `mcp.describe` (`mcp-install`, corte A) | Solo planificación fusionada (PR #58); el código, por empezar |
 | 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) | Por empezar |
 

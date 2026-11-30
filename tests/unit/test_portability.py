@@ -18,7 +18,8 @@ def test_product_code_has_no_platform_branches():
     offenders = []
     scripts = [
         REPO_ROOT / "scripts" / name
-        for name in ("copilot_probe.py", "copilot_discovery.py", "diag_named_lock.py")
+        for name in ("copilot_probe.py", "copilot_discovery.py", "diag_named_lock.py",
+                     "make_demo_folder.py")
     ]
     for path in [REPO_ROOT / "main.py", *scripts, *sorted((REPO_ROOT / "harness").rglob("*.py"))]:
         relative = path.relative_to(REPO_ROOT).as_posix()
