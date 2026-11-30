@@ -130,6 +130,10 @@ Con vault configurado y la memoria encendida, las instrucciones del harness SHAL
 - **WHEN** la persona escribe `/recall off` y pregunta en una sesión de `demo-alpha`
 - **THEN** el envío no contiene preferencias, arranque, bloque del proyecto, línea de memoria ni herramientas `memory.*`, y `/recall off` no envió nada
 
+#### Scenario: Un skill con memoria de proyecto y la memoria apagada
+- **WHEN** en una sesión de `demo-alpha` con `/recall off` la persona lanza un skill con un paso LLM `memory: project`
+- **THEN** el skill se rechaza antes de enviar nada, ningún envío contiene `<<<MEMORIA`, y la salida dice que `/recall on` lo deja correr
+
 #### Scenario: El estado sobrevive a /resume
 - **WHEN** la persona apaga la memoria, cambia de sesión y vuelve con `/resume`
 - **THEN** la memoria sigue apagada en esa sesión
