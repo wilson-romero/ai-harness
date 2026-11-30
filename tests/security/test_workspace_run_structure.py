@@ -23,10 +23,17 @@ FORBIDDEN_CALLS = {"system", "popen", "Popen", "run", "call", "check_call", "che
                    "create_subprocess_exec", "create_subprocess_shell", "open_process",
                    "spawnl", "spawnv", "spawnve", "spawnlp", "spawnvp", "execv", "execve",
                    "execvp", "execl", "execlp", "startfile", "posix_spawn", "posix_spawnp",
-                   "_create_platform_compatible_process"}
+                   "_create_platform_compatible_process",
+                   # review of #71 at 768af4e, item 3: the environment variants, fork, and
+                   # the imports by name that would reach any of the above
+                   "spawnle", "spawnlpe", "spawnvpe", "execle", "execlpe", "execvpe",
+                   "fork", "forkpty", "__import__", "import_module"}
 # `run` is also a method name elsewhere (asyncio.run, anyio.run, Click): only these receivers
-# of `.run` are checked as processes.
+# of `.run` are checked as processes. `open` is everywhere (os.open, Path.open): only
+# `webbrowser`'s opens a program.
 PROCESS_RECEIVERS = {"subprocess", "os"}
+BROWSER_OPENS = {"open", "open_new", "open_new_tab"}
+FORBIDDEN_MODULES = ("subprocess", "multiprocessing", "pty", "webbrowser", "importlib")
 
 
 def problems(source: str) -> list[str]:
@@ -34,16 +41,18 @@ def problems(source: str) -> list[str]:
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             found += [f"import {a.name}" for a in node.names
-                      if a.name.split(".")[0] in ("subprocess", "multiprocessing", "pty")]
+                      if a.name.split(".")[0] in FORBIDDEN_MODULES]
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            if module.split(".")[0] in ("subprocess", "multiprocessing", "pty"):
+            if module.split(".")[0] in FORBIDDEN_MODULES:
                 found += [f"from {module} import {a.name}" for a in node.names]
         elif isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Attribute):
                 called = func.attr
                 receiver = getattr(func.value, "id", "")
+                if called in BROWSER_OPENS and receiver == "webbrowser":
+                    found.append(f"call webbrowser.{called}")
                 if called in ("run", "call") and receiver not in PROCESS_RECEIVERS:
                     called = ""
             else:
@@ -118,21 +127,30 @@ def test_the_clipboard_names_subprocess_only_plainly():
 
 
 def test_the_clipboard_runner_is_one_call_with_a_timeout_stdin_and_no_shell():
-    """The one call is inside `_run`, which refuses a tool not of the table; its words are
-    `[str(program), *tool.args]`; the text goes by `input=data`; standard output and error go
-    to DEVNULL; `timeout=TIMEOUT_S`; no `shell`, no `stdin`, no `cwd`, no `executable`."""
+    """The one call is inside `_run`, which takes a table entry and never a program: it
+    refuses a tool not of the table, finds the program itself (`locate`, the only binding of
+    `program`) and starts `[str(program), *tool.args]` (review of #71 at 768af4e, item 1);
+    the text goes by `input=data`; standard output and error go to DEVNULL;
+    `timeout=TIMEOUT_S`; the environment is `tool_env`; no `shell`, `stdin`, `cwd` or
+    `executable`."""
     tree = _clipboard_tree()
     [runner] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run"]
-    assert [a.arg for a in runner.args.args] == ["tool", "program", "data", "env"]
-    first = runner.body[1] if isinstance(runner.body[0], ast.Expr) else runner.body[0]
-    assert isinstance(first, ast.If) and ast.unparse(first.test) == "tool not in TOOLS"
+    assert [a.arg for a in runner.args.args] == ["tool", "data", "search", "refused"]
+    assert not runner.args.kwonlyargs and runner.args.vararg is None and \
+        runner.args.kwarg is None
+    body = runner.body[1:] if isinstance(runner.body[0], ast.Expr) else runner.body
+    assert isinstance(body[0], ast.If) and ast.unparse(body[0].test) == "tool not in TOOLS"
+    assert "program = locate(tool, search, refused)" in [ast.unparse(s) for s in body[:3]]
+    bindings = [n for n in ast.walk(runner) if isinstance(n, ast.Name) and n.id == "program"
+                and isinstance(n.ctx, ast.Store)]
+    assert len(bindings) == 1
     [call] = [n for n in ast.walk(runner) if isinstance(n, ast.Call)
               and isinstance(n.func, ast.Attribute) and n.func.attr == "run"]
     assert ast.unparse(call.args[0]) == "[str(program), *tool.args]" and len(call.args) == 1
     keywords = {k.arg: ast.unparse(k.value) for k in call.keywords}
     assert keywords == {"input": "data", "stdout": "subprocess.DEVNULL",
                         "stderr": "subprocess.DEVNULL", "timeout": "TIMEOUT_S",
-                        "env": "dict(env)", "check": "False"}
+                        "env": "tool_env(tool, search)", "check": "False"}
     calls_elsewhere = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                        and isinstance(n.func, ast.Attribute) and n.func.attr == "run"
                        and getattr(n.func.value, "id", "") == "subprocess"
@@ -156,7 +174,7 @@ def test_only_the_clipboard_reaches_its_runner():
                 offenders.append(f"{path.name}: clipboard.{node.attr}")
             elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Clipboard":
                 offenders += [f"{path.name}: Clipboard({k.arg}=)" for k in node.keywords
-                              if k.arg in ("run", "find")]
+                              if k.arg in ("run", None)]  # None: **kwargs
     assert offenders == []
 
 
@@ -166,13 +184,12 @@ def test_the_clipboard_tools_are_the_table_with_its_fixed_words():
     assert [(t.name, t.where, t.args) for t in clipboard.TOOLS] == [
         ("pbcopy", clipboard.USR_BIN, ()), ("clip", clipboard.SYSTEM32, ()),
         ("wl-copy", clipboard.ON_PATH, ()), ("xclip", clipboard.ON_PATH, ("-selection", "clipboard"))]
-    seen: list[tuple[str, str]] = []
+    seen: list[str] = []
     board = clipboard.Clipboard(search=clipboard.Search(),
-                                find=lambda tool: clipboard.Path(f"/x/{tool.name}"),
-                                run=lambda tool, program, data, env:
-                                seen.append((tool.name, str(program))) or 1)
+                                run=lambda tool, data, search, refused:
+                                seen.append(tool.name) or 1)
     clipboard.to_clipboard("texto; rm -rf x", board)
-    assert [name for name, _ in seen] == ["pbcopy", "clip", "wl-copy", "xclip"]
+    assert seen == ["pbcopy", "clip", "wl-copy", "xclip"]
 
 
 def test_the_command_is_started_exactly_once_with_a_list():
@@ -197,6 +214,22 @@ def test_the_command_is_started_exactly_once_with_a_list():
     "import asyncio\nasyncio.create_subprocess_shell('x')",
     "import anyio\nanyio.open_process('x')",
     "import pty",
+    # review of #71 at 768af4e, item 3: the gaps of the scanner
+    "__import__('subprocess')",
+    "import importlib",
+    "from importlib import import_module",
+    "importlib.import_module('subprocess')",
+    "import os\nos.fork()",
+    "import os\nos.forkpty()",
+    "import os\nos.spawnle(0, 'x', 'x', {})",
+    "import os\nos.spawnlpe(0, 'x', 'x', {})",
+    "import os\nos.spawnvpe(0, 'x', [], {})",
+    "import os\nos.execle('x', 'x', {})",
+    "import os\nos.execlpe('x', 'x', {})",
+    "import os\nos.execvpe('x', [], {})",
+    "import webbrowser",
+    "webbrowser.open('https://example.invalid/')",
+    "webbrowser.open_new_tab('https://example.invalid/')",
 ])
 def test_the_oracle_flags_every_form(sample):
     assert problems(sample)

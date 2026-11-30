@@ -107,7 +107,9 @@ Premisas leídas en el código instalado de Textual 8.2.8 (`.venv/lib/python3.14
       - una sola llamada, con `timeout`, `input`, DEVNULL y sin shell;
       - que ningún otro módulo del harness llegue a `_run`.
 
-      Una prueba lo ejecuta de verdad con el Python de la prueba como programa.
+      Una prueba lo ejecuta de verdad con un `xclip` de la prueba (un guion de su Python) en una carpeta de un PATH congelado por ella.
+    - **El programa lo busca el ejecutor, por construcción (re-revisión de #71 en `768af4e`).** `_run` recibía el programa que había encontrado `locate`, así que `_run(TOOLS[0], Path("/bin/sh"), …)` arrancaba un shell, y también `Clipboard(find=lambda t: Path("/bin/sh"))`. Ahora `_run(tool, data, search, refused)` no recibe programa: llama él mismo a `locate` y es la única ligadura de `program`. `Clipboard` ya no tiene `find`: su único sustituto es el ejecutor entero (`run`), que recibe una entrada de la tabla y el texto, nunca un programa. Las pruebas que arrancan algo de verdad lo plantan en carpetas suyas de una búsqueda congelada, y la carpeta de `pbcopy` es parte de esa búsqueda (`Search.usr_bin`); una guarda de toda la suite (`tests/conftest.py`, `_no_real_clipboard`) la apunta a una carpeta vacía y quita `SYSTEMROOT`, así que ninguna prueba llega al portapapeles del sistema.
+    - **El escáner de procesos** (`test_workspace_run_structure.py`) también marca `__import__`, `importlib`, `os.fork`/`forkpty`, las variantes `spawn*e`/`exec*e` y `webbrowser.open*`. Ningún código existente del harness las usa.
     - **Menores:**
       - las líneas de `/copy` nunca son «el último bloque»;
       - un fallo inesperado acaba igualmente en una línea `copy: failed: …`;

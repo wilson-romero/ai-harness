@@ -32,20 +32,34 @@ class FakeClipboard:
         self.tools = dict(tools or {})
         self.taken: list[tuple[str, bytes]] = []
         self.threads: list[str] = []  # the thread each run ran in
+        self.refused: list[tuple[Path, ...]] = []  # the folders each run was told to refuse
         self.before_run = None
 
-    def find(self, tool) -> Path | None:
-        return Path(f"/fake/{tool.name}") if tool.name in self.tools else None
-
-    def run(self, tool, program: Path, data: bytes, env) -> int:
+    def run(self, tool, data: bytes, search: Search, refused: tuple[Path, ...]) -> int | None:
+        """The whole runner, faked: it gets a table entry and the text, never a program."""
+        if tool.name not in self.tools:
+            return None
         self.threads.append(threading.current_thread().name)
+        self.refused.append(refused)
         if self.before_run is not None:
             self.before_run()
         self.taken.append((tool.name, data))
         return self.tools[tool.name]
 
     def board(self) -> Clipboard:
-        return Clipboard(search=Search(), find=self.find, run=self.run)
+        return Clipboard(search=Search(), run=self.run)
+
+
+class RealClipboard:
+    """The real runner over a search the test froze (a folder of its own on the PATH): for
+    the tests that plant a program and check that it is or is not started."""
+
+    def __init__(self, search: Search) -> None:
+        self.search = search
+        self.taken: list = []
+
+    def board(self) -> Clipboard:
+        return Clipboard(search=self.search)
 
 
 class Tui:

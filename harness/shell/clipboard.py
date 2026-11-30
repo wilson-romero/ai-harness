@@ -16,7 +16,8 @@ of `TOOLS`, each from where it belongs, with the search frozen when the screen s
   of the start, by their bare name only: no PATHEXT, so never a `.bat` or `.cmd`.
 - Never a program inside the folder `chat` started in or the work folder, real path checked.
 
-It runs without a shell (`_run`, private, which takes a table entry, not words): the program
+It runs without a shell (`_run`, private, which takes a table entry, never words or a
+program, and finds the program itself with `locate`; review of #71 at 768af4e): the program
 alone plus that tool's fixed arguments, the text on its standard input, standard output and
 error to nowhere, a short timeout, and only the environment of `ENV_NAMES` taken at start
 (finding 2). When no tool takes the text, it goes to an owner-only file under the data
@@ -44,6 +45,7 @@ COPIES_DIR = "copies"
 FILE_MAX_CHARS = 8 * 1024 * 1024
 
 USR_BIN = "usr-bin"  # /usr/bin/<name>
+USR_BIN_DIR = "/usr/bin"
 SYSTEM32 = "system32"  # <SYSTEMROOT>\System32\<name>.exe
 ON_PATH = "path"  # the absolute entries of the PATH of the start, the bare name
 
@@ -79,6 +81,8 @@ class Search:
     """What the lookup and the run may use, taken once when the screen starts."""
 
     entries: tuple[str, ...] = ()  # the absolute entries of PATH
+    # where `pbcopy` may be: /usr/bin (the test suite points it at an empty folder of its own)
+    usr_bin: str = field(default_factory=lambda: USR_BIN_DIR)
     system_root: str = ""  # SYSTEMROOT, when absolute
     refused: tuple[Path, ...] = ()  # the folder `chat` started in, resolved
     env: Mapping[str, str] = field(default_factory=dict)  # ENV_NAMES and the absolute PATH
@@ -99,7 +103,8 @@ def search_at_start(environ: Mapping[str, str] | None = None,
     env = {name: environ[name] for name in ENV_NAMES if name in environ
            and not environ[name].startswith("()")}  # never a shell function
     env["PATH"] = os.pathsep.join(entries)
-    return Search(entries=entries, system_root=root if Path(root).is_absolute() else "",
+    return Search(entries=entries, usr_bin=USR_BIN_DIR,
+                  system_root=root if Path(root).is_absolute() else "",
                   refused=(_real(cwd),) if cwd is not None else (), env=env)
 
 
@@ -112,7 +117,7 @@ def locate(tool: Tool, search: Search, refused: tuple[Path, ...] = ()) -> Path |
     if tool not in TOOLS:
         return None
     if tool.where == USR_BIN:
-        candidate: Path | None = Path("/usr/bin") / tool.name
+        candidate: Path | None = Path(search.usr_bin) / tool.name
     elif tool.where == SYSTEM32:
         candidate = (Path(search.system_root) / "System32" / f"{tool.name}.exe"
                      if search.system_root else None)
@@ -134,42 +139,52 @@ def locate(tool: Tool, search: Search, refused: tuple[Path, ...] = ()) -> Path |
     return candidate
 
 
-def _run(tool: Tool, program: Path, data: bytes, env: Mapping[str, str]) -> int:
-    """Run one clipboard tool: `program` (what `locate` found for `tool`) alone with the
-    tool's fixed arguments, no shell, `data` on its standard input; its exit code."""
+def tool_env(tool: Tool, search: Search) -> dict[str, str]:
+    """The environment a tool runs with: the whitelist of the start and the tool's own."""
+    return {**search.env, **tool.env}
+
+
+def _run(tool: Tool, data: bytes, search: Search, refused: tuple[Path, ...]) -> int | None:
+    """Run one clipboard tool, found here and only here (`locate`): it takes a table entry,
+    never a program, so no caller can make it start anything but a tool of the table from
+    its place (review of #71 at 768af4e, item 1). The program alone with the tool's fixed
+    arguments, no shell, `data` on its standard input; its exit code, None when not found."""
     if tool not in TOOLS:
         raise ValueError("not a clipboard tool")
+    if not isinstance(data, bytes) or not isinstance(search, Search):
+        raise TypeError("the runner takes a tool, the text and the search; never a program")
+    program = locate(tool, search, refused)
+    if program is None:
+        return None
     done = subprocess.run([str(program), *tool.args], input=data, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, timeout=TIMEOUT_S, env=dict(env),
-                          check=False)
+                          stderr=subprocess.DEVNULL, timeout=TIMEOUT_S,
+                          env=tool_env(tool, search), check=False)
     return done.returncode
 
 
-Find = Callable[[Tool], Path | None]
-Run = Callable[[Tool, Path, bytes, Mapping[str, str]], int]
+# A stand-in for the whole runner (tests): it gets a table entry and the text, never a
+# program, and can reach the real runner only with a table entry.
+Run = Callable[[Tool, bytes, Search, tuple[Path, ...]], int | None]
 
 
 @dataclass(frozen=True)
 class Clipboard:
-    """The search of the start, and how a tool is found and run; tests give fakes."""
+    """The search of the start; `run` None is the real runner."""
 
     search: Search = field(default_factory=search_at_start)
-    find: Find | None = None  # None: `locate` over `search`
-    run: Run = _run
+    run: Run | None = None
 
 
 def to_clipboard(text: str, board: Clipboard, refused: tuple[Path, ...] = ()) -> str | None:
     """None when a tool took `text`; otherwise why none did, in a few words. `refused`: the
     work folder of now, where no tool may come from."""
     reasons: list[str] = []
+    run = board.run if board.run is not None else _run
     for tool in TOOLS:
-        path = (board.find(tool) if board.find is not None
-                else locate(tool, board.search, refused))
-        if path is None:
-            continue
         try:
-            code = board.run(tool, path, text.encode(tool.encoding),
-                             {**board.search.env, **tool.env})
+            code = run(tool, text.encode(tool.encoding), board.search, refused)
+            if code is None:
+                continue
         except subprocess.TimeoutExpired:
             reasons.append(f"{tool.name} took more than {TIMEOUT_S:g} s")
         except (OSError, ValueError) as error:

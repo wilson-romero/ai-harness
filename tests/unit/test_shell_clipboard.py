@@ -8,6 +8,8 @@ its stdin), never `pbcopy`, `clip`, `wl-copy` or `xclip`.
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import json
 import os
 import stat
@@ -29,6 +31,7 @@ from harness.shell.clipboard import (
     save_copy,
     search_at_start,
     to_clipboard,
+    tool_env,
 )
 
 TEXT = "línea uno\nlínea dos ✓"
@@ -37,25 +40,25 @@ BY_NAME = {tool.name: tool for tool in TOOLS}
 
 
 class FakeRun:
-    """Which tools are found (their path) and what each run returns."""
+    """A stand-in for the whole runner: which tools it finds and what each run returns. It
+    gets a table entry and the text, never a program (review of #71 at 768af4e, item 1)."""
 
     def __init__(self, outcomes: dict[str, object]) -> None:
         self.outcomes = outcomes
-        self.calls: list[tuple[str, Path, bytes, dict[str, str]]] = []
+        self.calls: list[tuple[str, bytes, Search, tuple[Path, ...]]] = []
 
-    def locate(self, tool: Tool) -> Path | None:
-        return Path(f"/fake/bin/{tool.name}") if tool.name in self.outcomes else None
-
-    def run(self, tool: Tool, program: Path, data: bytes, env: dict[str, str]) -> int:
-        self.calls.append((tool.name, program, data, env))
+    def run(self, tool: Tool, data: bytes, search: Search,
+            refused: tuple[Path, ...]) -> int | None:
+        if tool.name not in self.outcomes:
+            return None  # not found
+        self.calls.append((tool.name, data, search, refused))
         outcome = self.outcomes[tool.name]
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome  # type: ignore[return-value]
 
-    def board(self, env: dict[str, str] | None = None) -> Clipboard:
-        return Clipboard(search=Search(env=env or {"PATH": "/usr/bin"}),
-                         find=self.locate, run=self.run)
+    def board(self) -> Clipboard:
+        return Clipboard(search=Search(env={"PATH": "/usr/bin"}), run=self.run)
 
 
 # -- the order, the encodings, the reasons -----------------------------------------------------
@@ -63,17 +66,21 @@ class FakeRun:
 
 def test_the_first_tool_found_takes_the_text():
     tools = FakeRun({"pbcopy": 0, "clip": 0})
-    assert to_clipboard(TEXT, tools.board()) is None
-    [(name, program, data, env)] = tools.calls
-    assert (name, program) == ("pbcopy", Path("/fake/bin/pbcopy"))
-    assert data == TEXT.encode("utf-8")
-    assert env.get("LC_CTYPE") == "UTF-8"  # pbcopy reads its bytes by the locale
+    assert to_clipboard(TEXT, tools.board(), refused=(Path("/w"),)) is None
+    [(name, data, _, refused)] = tools.calls
+    assert name == "pbcopy" and data == TEXT.encode("utf-8") and refused == (Path("/w"),)
+
+
+def test_pbcopy_gets_a_utf8_locale():
+    env = tool_env(BY_NAME["pbcopy"], Search(env={"PATH": "/usr/bin", "LANG": "C"}))
+    assert env == {"PATH": "/usr/bin", "LANG": "C", "LC_CTYPE": "UTF-8"}
+    assert "LC_CTYPE" not in tool_env(BY_NAME["xclip"], Search(env={"PATH": "/usr/bin"}))
 
 
 def test_clip_takes_utf16_with_its_mark():
     tools = FakeRun({"clip": 0})
     assert to_clipboard(TEXT, tools.board()) is None
-    [(_, _, data, _)] = tools.calls
+    [(_, data, _, _)] = tools.calls
     assert data.startswith((b"\xff\xfe", b"\xfe\xff")) and data.decode("utf-16") == TEXT
 
 
@@ -106,9 +113,7 @@ def test_the_environment_passed_is_the_whitelist_frozen_at_start():
     assert "PYTHONPATH" not in search.env
     assert search.env["PATH"] == f"{os.sep}usr{os.sep}bin"  # only the absolute entries
     assert search.env["LANG"] == "es_ES.UTF-8" and search.env["DISPLAY"] == ":0"
-    tools = FakeRun({"pbcopy": 0})
-    to_clipboard(TEXT, Clipboard(search=search, find=tools.locate, run=tools.run))
-    [(_, _, _, env)] = tools.calls
+    env = tool_env(BY_NAME["pbcopy"], search)
     assert PROBE not in env and env["LC_CTYPE"] == "UTF-8"
 
 
@@ -178,41 +183,118 @@ def test_the_search_is_frozen_at_start(tmp_path, monkeypatch):
     assert locate(BY_NAME["xclip"], search) is None
 
 
+def test_a_link_on_the_path_into_the_work_folder_is_refused(tmp_path):
+    """The real path is compared too (review of #71 at 768af4e, item 2): a link in an absolute
+    PATH folder outside the work folder, pointing to a program planted inside it."""
+    work = tmp_path / "repo"
+    planted = _program(work / "tools", "xclip")
+    on_path = tmp_path / "bin"
+    on_path.mkdir()
+    try:
+        (on_path / "xclip").symlink_to(planted)
+    except OSError:
+        pytest.skip("this system does not let the test make a link")
+    search = search_at_start({"PATH": str(on_path)}, cwd=tmp_path / "elsewhere")
+    assert locate(BY_NAME["xclip"], search) == on_path / "xclip"  # control
+    assert locate(BY_NAME["xclip"], search, refused=(work,)) is None
+    launched_there = search_at_start({"PATH": str(on_path)}, cwd=work)
+    assert locate(BY_NAME["xclip"], launched_there) is None
+    named_by_a_link = tmp_path / "work-link"
+    named_by_a_link.symlink_to(work)  # the work folder given by a link to it
+    assert locate(BY_NAME["xclip"], search, refused=(named_by_a_link,)) is None
+
+
+def test_no_test_reaches_the_system_pbcopy():
+    """The suite's guard (conftest `_no_real_clipboard`) reaches every search, a default one
+    too: `pbcopy` is looked for in an empty folder of the suite, never /usr/bin."""
+    assert Search().usr_bin == clipboard.USR_BIN_DIR != "/usr/bin"
+    assert search_at_start().usr_bin == clipboard.USR_BIN_DIR
+    assert locate(BY_NAME["pbcopy"], Search()) is None
+
+
 # -- the runner, with the test's own program -------------------------------------------------------
+#
+# `_run` takes a table entry, never a program: it finds the program itself with `locate`
+# (review of #71 at 768af4e, item 1). These tests plant the test's own program under the
+# name `xclip` in a folder of a frozen search: a script whose first line is this Python,
+# which POSIX starts by that line. Windows does not, so they run on POSIX only.
+
+posix_only = pytest.mark.skipif(os.name != "posix" or " " in sys.executable,
+                                reason="needs a script started by its #! line")
 
 
-def _script(out: Path) -> bytes:
-    """A script for `python` read on its stdin: it writes its argv and environment to `out`
-    and prints to its own stdout and stderr (which must go nowhere)."""
-    return (f"import json, os, sys\n"
-            f"open({str(out)!r}, 'w').write(json.dumps({{'argv': sys.argv, "
-            f"'env': dict(os.environ)}}))\n"
-            f"print('to stdout'); print('to stderr', file=sys.stderr)\n").encode("utf-8")
+def _plant(folder: Path, out: Path, body: str = "") -> Path:
+    """`folder/xclip`: writes its argv, environment and standard input to `out`, prints to
+    its own stdout and stderr (which must go nowhere), then runs `body`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "xclip"
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "data = sys.stdin.buffer.read().decode('utf-8')\n"
+        f"open({str(out)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], "
+        "'env': dict(os.environ), 'stdin': data}))\n"
+        "print('to stdout'); print('to stderr', file=sys.stderr)\n" + body,
+        encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
-def test_the_runner_starts_the_program_alone_with_the_text_on_stdin(tmp_path, capfd):
+@posix_only
+def test_the_runner_starts_the_tool_alone_with_the_text_on_stdin(tmp_path, capfd):
     out = tmp_path / "seen.json"
-    env = {**search_at_start({**os.environ, PROBE: "abc"}, cwd=tmp_path / "w").env}
-    code = clipboard._run(BY_NAME["pbcopy"], Path(sys.executable), _script(out),
-                          {**env, "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")})
-    assert code == 0
+    _plant(tmp_path / "bin", out)
+    search = search_at_start({**os.environ, "PATH": str(tmp_path / "bin"), PROBE: "abc"},
+                             cwd=tmp_path / "w")
+    assert clipboard._run(BY_NAME["xclip"], TEXT.encode("utf-8"), search, ()) == 0
     seen = json.loads(out.read_text(encoding="utf-8"))
-    assert seen["argv"] == [""]  # the program alone: no word of the text in argv
-    assert PROBE not in seen["env"] and seen["env"].get("PATH") == env["PATH"]
+    assert seen["argv"] == ["-selection", "clipboard"]  # its fixed words, no word of the text
+    assert seen["stdin"] == TEXT
+    assert PROBE not in seen["env"] and seen["env"]["PATH"] == str(tmp_path / "bin")
     captured = capfd.readouterr()
     assert "to stdout" not in captured.out and "to stderr" not in captured.err
 
 
+@posix_only
 def test_the_runner_keeps_its_timeout(tmp_path, monkeypatch):
+    _plant(tmp_path / "bin", tmp_path / "seen.json", "import time\ntime.sleep(30)\n")
     monkeypatch.setattr(clipboard, "TIMEOUT_S", 0.5)
+    search = search_at_start({"PATH": str(tmp_path / "bin")}, cwd=tmp_path / "w")
     with pytest.raises(subprocess.TimeoutExpired):
-        clipboard._run(BY_NAME["pbcopy"], Path(sys.executable),
-                       b"import time\ntime.sleep(30)\n", dict(os.environ))
+        clipboard._run(BY_NAME["xclip"], b"x", search, ())
 
 
-def test_the_runner_takes_only_a_tool_of_the_table(tmp_path):
+@posix_only
+def test_the_runner_never_starts_a_planted_tool_in_a_refused_folder(tmp_path):
+    out = tmp_path / "seen.json"
+    _plant(tmp_path / "repo" / "bin", out)
+    search = search_at_start({"PATH": str(tmp_path / "repo" / "bin")}, cwd=tmp_path / "w")
+    assert clipboard._run(BY_NAME["xclip"], b"x", search, (tmp_path / "repo",)) is None
+    assert not out.exists()
+
+
+def test_the_runner_takes_no_program_and_only_a_tool_of_the_table(tmp_path):
+    """The reviewer's call, `_run(TOOLS[0], Path("/bin/sh"), b"echo ...", {})`, cannot be
+    made: `_run` has no program to take. A shell planted in the search runs under no name."""
+    assert "program" not in inspect.signature(clipboard._run).parameters
+    with pytest.raises(TypeError):
+        clipboard._run(TOOLS[0], Path("/bin/sh"), b"echo x", {})  # type: ignore[call-arg]
     with pytest.raises(ValueError):
-        clipboard._run(Tool("sh", ("-c", "x")), Path(sys.executable), b"", {})
+        clipboard._run(Tool("sh", ("-c", "x")), b"", Search(), ())
+    shells = tmp_path / "bin"
+    for name in ("sh", "bash", "cmd.exe"):
+        _program(shells, name)
+    search = Search(entries=(str(shells),), env={"PATH": str(shells)})
+    assert [clipboard._run(tool, b"echo x", search, ()) for tool in TOOLS
+            if tool.where == clipboard.ON_PATH] == [None, None]
+
+
+def test_the_board_has_no_way_to_name_a_program():
+    """No `find`: the only stand-in is the whole runner, which gets a table entry and the
+    text, never a program, and has no way to the real runner but with a table entry."""
+    names = {f.name for f in dataclasses.fields(Clipboard)}
+    assert names == {"search", "run"}
+    assert Clipboard().run is None  # the real runner
 
 
 # -- the file, and the one line ---------------------------------------------------------------
@@ -289,8 +371,3 @@ def test_deliver_never_raises_when_nothing_works(tmp_path):
 
 def test_nothing_to_copy():
     assert deliver("", FakeRun({"pbcopy": 0}).board(), None) == "copy: nothing shown to copy yet"
-
-
-def test_the_default_board_uses_the_frozen_lookup_and_the_private_runner():
-    board = Clipboard()
-    assert board.find is None and board.run is clipboard._run  # locate() over board.search

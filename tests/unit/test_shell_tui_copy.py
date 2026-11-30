@@ -6,18 +6,25 @@ all`, `/copy file` and a mouse selection released. The clipboard tools are fakes
 from __future__ import annotations
 
 import base64
+import os
+import sys
 import threading
 
 import pytest
 from textual import events
 from textual.selection import Selection
 
+from harness.shell import clipboard as clipboard_module
+from harness.shell.clipboard import TOOLS, search_at_start
 from harness.shell.commands import BY_NAME, help_text
 from harness.shell.completion import CompletionData, suggest
 from harness.shell.parser import Command, LineError, parse_line, parse_short
 from harness.shell.tui import ForeignBlock
 from tests.shell_support import ScriptedTerminal, make_conversation
-from tests.tui_support import SIZE, FakeClipboard, Tui
+from tests.tui_support import SIZE, FakeClipboard, RealClipboard, Tui
+from tests.workspace_support import builder
+
+BY_TOOL = {tool.name: tool for tool in TOOLS}
 
 SECRET = "clave-" + "sintetica-123"
 # Built in pieces, as tests/unit/test_redaction.py does: no URL with a password in the source.
@@ -248,6 +255,56 @@ async def test_a_click_copies_nothing_and_says_nothing(tmp_path):
         await pilot.pause(0.3)
         assert tui.clipboard.taken == [] and len(tui.app._notifications) == 0
         await tui.send(pilot, "/exit")
+
+
+async def _with_work_folder(tui: Tui, pilot, root) -> None:
+    await tui.send(pilot, f"/workspace {root}")
+    await tui.until(pilot, lambda: str(root.resolve()) in tui.side().replace("\n", ""))
+
+
+async def test_the_screen_tells_the_runner_to_refuse_the_work_folder(tmp_path):
+    """Review of #71 at 768af4e, item 2: `_copy_out` passes the work folder of now."""
+    built = builder.build(tmp_path / "base")
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    tui = Tui(data_dir, clipboard=FakeClipboard({"pbcopy": 0}))
+    async with tui.app.run_test(size=(140, 40)) as pilot:
+        await _with_work_folder(tui, pilot, built.root)
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: _said(tui))
+        assert tui.clipboard.refused == [(built.root.resolve(),)]
+        await tui.send(pilot, "/exit")
+
+
+@pytest.mark.skipif(os.name != "posix" or " " in sys.executable,
+                    reason="needs a script started by its #! line")
+async def test_a_tool_planted_in_the_work_folder_on_the_path_is_never_started(tmp_path):
+    """Started elsewhere; the work folder (set with /workspace) has a planted `xclip` and is
+    on the frozen PATH: the real runner refuses it, and the copy goes to the file."""
+    built = builder.build(tmp_path / "base")
+    planted_bin = built.root / "bin"
+    planted_bin.mkdir()
+    marker = tmp_path / "ran"
+    planted = planted_bin / "xclip"
+    planted.write_text(f"#!{sys.executable}\nopen({str(marker)!r}, 'w').write('ran')\n",
+                       encoding="utf-8")
+    planted.chmod(0o755)
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    search = search_at_start({"PATH": str(planted_bin)}, cwd=tmp_path / "elsewhere")
+    tui = Tui(data_dir, clipboard=RealClipboard(search))
+    async with tui.app.run_test(size=(140, 40)) as pilot:
+        await _with_work_folder(tui, pilot, built.root)
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: _said(tui))
+        assert not marker.exists()
+        assert _said(tui)[0].startswith("copy: could not reach the clipboard: no clipboard tool")
+        await tui.send(pilot, "/exit")
+    # the control: the same planted program, the work folder not set, is started
+    control = search_at_start({"PATH": str(planted_bin)}, cwd=tmp_path / "elsewhere")
+    assert clipboard_module._run(BY_TOOL["xclip"], b"x", control, ()) == 0 and marker.exists()
 
 
 async def test_ctrl_c_still_interrupts_while_a_copy_runs(tmp_path, monkeypatch):
