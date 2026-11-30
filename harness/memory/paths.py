@@ -328,3 +328,47 @@ def _file_skip_reason(entry: Path, name: str, root: Path) -> str | None:
     if not is_within(real, root):
         return SKIP_OUTSIDE_ROOT
     return None
+
+
+# -- fixed places (memory-recall D1, D6) ---------------------------------------------------------
+
+
+def look_up(root: Path, relative: str) -> VaultFile | None:
+    """The note at a fixed POSIX `relative` path, checked as the walk checks it (no link,
+    junction, hidden or archived folder on the way; a regular Markdown file with one link,
+    under the size limit, inside the root), or None. `root` is the real vault root."""
+    parts = relative.split("/")
+    current = root
+    for depth, name in enumerate(parts[:-1], start=1):
+        entry = current / name
+        if _dir_skip_reason(entry, name, "/".join(parts[:depth])) or not entry.is_dir():
+            return None
+        current = entry
+    entry = current / parts[-1]
+    if _file_skip_reason(entry, parts[-1], root) is not None:
+        return None
+    try:
+        info = entry.lstat()
+    except OSError:
+        return None
+    return VaultFile(entry, relative, info.st_size, info.st_dev, info.st_ino)
+
+
+def list_folder(root: Path, folder: str, max_files: int = WALK_MAX_FILES) -> list[VaultFile]:
+    """The notes directly in the vault folder `folder` (not in its subfolders), in name order,
+    with the walk's checks; empty when the folder is missing, a link or cannot be listed."""
+    base = root / folder
+    if _dir_skip_reason(base, folder.rsplit("/", 1)[-1], folder) or not base.is_dir():
+        return []
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    found: list[VaultFile] = []
+    for name in names:
+        if len(found) >= max_files:
+            break
+        file = look_up(root, f"{folder}/{name}")
+        if file is not None:
+            found.append(file)
+    return found

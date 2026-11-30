@@ -96,6 +96,7 @@ def test_every_command_of_d10_and_nothing_else():
     assert set(COMMANDS) == {"help", "status", "new", "sessions", "resume", "history",
                              "memory", "context", "skill", "file", "exit",
                              "mode",  # response-mode, 2026-11-27
+                             "recall",  # memory-recall
                              "plan",  # code-mode slice 2
                              "agent",  # code-mode A3
                              "workspace",  # workspace-tools B2

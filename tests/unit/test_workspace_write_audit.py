@@ -74,11 +74,11 @@ def test_012_applies_on_a_database_that_already_has_014(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
     conn = connect(data)
-    earlier = migrate(conn, _migrations_without(tmp_path, "earlier", 12, 15, 17, 18, 19, 20))
+    earlier = migrate(conn, _migrations_without(tmp_path, "earlier", 12, 15, 17, 18, 19, 20, 21))
     assert 12 not in earlier and earlier[-1] == 16  # 016 (workspace-search) needs no 012
     assert "workspace_writes" not in {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master")}
-    assert migrate(conn) == [12, 15, 17, 18, 19, 20]  # 015 (workspace-undo) refers to 012's table; 018 code-run
+    assert migrate(conn) == [12, 15, 17, 18, 19, 20, 21]  # 021 memory-recall; 015 (workspace-undo) refers to 012's table; 018 code-run
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)

@@ -97,6 +97,19 @@ Lo que el harness garantiza, comprobado por `tests/unit/test_memory_remember_flo
 
 Lo que **no** garantiza: que una nota aprobada por error se pueda retirar desde el harness (llega en T3; hasta entonces se borra a mano), que una credencial de forma desconocida no pase (la caja es la última defensa), ni nada sobre lo que el curador o el Sueño de tu sistema hagan después con la nota.
 
+### Preferencias y arranque (change `memory-recall`, corte A)
+
+Lo que el harness garantiza, comprobado por `tests/unit/test_memory_recall.py` y `tests/unit/test_memory_recall_shell.py`:
+
+- **Solo lo que dictaste.** Una preferencia es una nota de `Memoria-CC/` que escribió `/remember`. Sus bytes tienen que coincidir con el HMAC (clave local) de una fila `applied` de `memory_notes`. Copiar los campos del harness en otra nota no basta, y una nota editada fuera del harness vuelve a ser un dato (con aviso). `origin: model`, los tipos `reference` y `project`, `Memoria/preferencias.md` y las subcarpetas nunca son preferencias.
+- **No cambian lo que el harness decide.** Con o sin preferencias hostiles, la misma pregunta da el mismo catálogo y las mismas reglas del plan, la misma caja para la misma escritura, el mismo rechazo para una herramienta fuera del catálogo y los mismos ficheros. La sección dice que las preferencias no cambian qué se aprueba, qué se lee o se envía, ni las reglas del plan.
+- **Marcadas.** La sección y el arranque van entre marcadores con un nonce por solicitud; `<<<` y `>>>` del texto se neutralizan; el texto va saneado y con las credenciales de forma conocida enmascaradas.
+- **Con tope.** Preferencias: `min(1500, contexto/6)` bytes, y la que no cabe se omite entera y se nombra. Arranque: 1500 + 1000 + 2000 bytes por capa, cortados en una línea entera. El bloque del proyecto conserva su presupuesto.
+- **Se apaga.** `/recall prefs off` quita la sección; `/recall off` quita todo lo del vault de la sesión.
+- **Qué se guarda.** En `request_context`, la parte, la ruta, el SHA-256, los bytes y si se recortó; nunca el texto.
+
+Lo que **no** garantiza: que un modelo real aplique una preferencia, o que no obedezca un texto del arranque (los marcadores son una mitigación; con Copilot real, NOT RUN). Tampoco que la procedencia valga en otro equipo o tras cambiar la clave local (`keys/mcp-args.key`): sin la clave, las preferencias pasan a ser datos. Ver `docs/security/known-debt.md` §21.
+
 ## Servidores MCP
 
 Lo que el harness garantiza con un servidor MCP:

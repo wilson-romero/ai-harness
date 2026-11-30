@@ -64,6 +64,8 @@ from harness.mcp.plan_prompt import PlanUnavailable, build_catalogue, shown_inst
 from harness.memory.config import MemorySettings, ensure_data_dir_outside_vault
 from harness.memory.context import ProjectContext, build_context, new_nonce
 from harness.memory.paths import PROJECTS_DIR, is_safe_name, resolve_project, validate_project_slug
+from harness.memory import recall as memory_recall
+from harness.memory_provenance import checker as provenance_checker
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
 from harness.shell import output
@@ -156,6 +158,12 @@ AGENT_OFF = ("the agent is off for {provider} ({env}); plain messages go as plai
              "/agent is refused")
 BLANK_PROVIDERS = ("{env} is set but blank, which means no provider; unset it to let the "
                    "agent run for every provider")
+# memory-recall A.11 (design, «Problema conocido»): said after /new when the session starts
+# without a work folder, so that a message going as plain chat is no surprise.
+NO_FOLDER = ("this session has no work folder: a message goes as plain chat unless another "
+             "tool is offered; /workspace <folder> sets one")
+RECALL_OFF_SAID = ("nothing of the vault goes to the provider in this session (preferences, "
+                   "start block, project block, memory line)")
 FILE_OPEN = "<<<FICHERO {nonce}"
 FILE_CLOSE = "FICHERO {nonce}>>>"
 
@@ -333,6 +341,10 @@ class Conversation:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._current: asyncio.Task | None = None
         self._notes: tuple[str, ...] = ()  # memory notes of the last question (shell-tui D4)
+        # memory-recall: what the last question carried of the vault besides the project
+        # block (None: nothing, or no vault), and whether recall was off for it.
+        self._recall: memory_recall.Recall | None = None
+        self._recall_was_off = False
         # workspace-tools B2: the work folder of this session, in memory only (design B2-1),
         # and whether a /plan or /agent is in course (the folder cannot change then).
         self._workspace: Folder | None = None
@@ -756,6 +768,7 @@ class Conversation:
         self._session, self._lock = taken
         self._attachment = None
         self._notes = ()
+        self._recall, self._recall_was_off = None, False
         # `/detail N` shows only this session's texts (review of #62, finding 5); the numbers
         # go on, so an old number says it is not kept rather than showing another text.
         self._details.clear()
@@ -846,7 +859,35 @@ class Conversation:
             workspace=self._workspace_shown(),
             workspace_send=(self._send_shown(short=True) if self._workspace is not None
                             else "-"),
+            memory=self._memory_shown(),
+            memory_notes=self._memory_said(session),
         )
+
+    def _memory_shown(self) -> str:
+        """memory-recall D8: what the last question carried, counted; harness words only."""
+        if self._recall_was_off:
+            return "off for this session (/recall on)"
+        recall = self._recall
+        sent = recall.sent_preferences if recall is not None else 0
+        start = recall.start.size if recall is not None and recall.start is not None else 0
+        return (f"{sent} preference(s), start {start} B, project {len(self._notes)} note(s) in "
+                "the last question")
+
+    def _memory_said(self, session: Session) -> tuple[str, ...]:
+        """The lines under the memory count: preferences off, each one left out by the cap
+        (named, owner decision 4) and those changed outside the harness. Cleaned already."""
+        lines: list[str] = []
+        if session.recall == "on" and session.prefs == "off":
+            lines.append("preferences: off for this session (/recall prefs on)")
+        section = self._recall.preferences if self._recall is not None else None
+        if section is not None:
+            lines += [f"omitted preference: {p.title} (cap {section.cap} B)"
+                      for p in section.omitted]
+            if section.changed:
+                count = len(section.changed)
+                lines.append(f"{count} preference{'' if count == 1 else 's'} changed outside "
+                             "the harness: now data (dictate it again with /remember)")
+        return tuple(lines)
 
     def _mode_shown(self, session: Session) -> str:
         """The session's response mode, and the mode its last request ended in when that is
@@ -886,22 +927,86 @@ class Conversation:
         ensure_data_dir_outside_vault(self._deps.data_dir, memory.vault_root)
         return memory
 
-    def _build_context(self, project: str) -> ProjectContext:
+    def _build_context(self, project: str,
+                       recall: memory_recall.Recall | None = None) -> ProjectContext:
+        """The project block; without the checked preferences, which go in their own section
+        (memory-recall D2) unless `/recall prefs off` left them as data."""
         memory = self._check_memory()
-        return build_context(memory.vault_root, project, memory.context_max_bytes)
+        section = recall.preferences if recall is not None else None
+        return build_context(memory.vault_root, project, memory.context_max_bytes,
+                             exclude=section.paths if section is not None else frozenset())
+
+    def _recall_summary(self, recall: memory_recall.Recall) -> None:
+        """memory-recall D3, D8: the `context:` line of the preferences and the start block,
+        with each preference left out by the cap, by path."""
+        section = recall.preferences
+        if section is not None:
+            for preference in section.omitted:
+                self._say(f"omitted preference: {preference.relative}")
+            for relative in section.changed:
+                self._say(f"warning: {relative} was a preference and changed outside the "
+                          "harness: it goes as data now (dictate it again with /remember)")
+            said = (f"preferences {len(section.included)} sent, {len(section.omitted)} "
+                    f"omitted (cap {section.cap} B)")
+        else:
+            said = "preferences off (/recall prefs on)"
+        start = recall.start
+        layers = len(start.layers) if start is not None else 0
+        size = start.size if start is not None else 0
+        redactions = (section.redactions if section is not None else 0) + (
+            start.redactions if start is not None else 0)
+        self._say(f"context: {said}; start {size} B, {layers} layer(s); "
+                  f"{redactions} credential(s) redacted")
+
+    def _vault_settings(self) -> MemorySettings | None:
+        """The memory settings, or None when no vault is configured; a data folder inside
+        the vault is refused, as for every memory command."""
+        try:
+            return self._check_memory()
+        except MemoryNotConfigured:
+            return None
+
+    def _build_recall(self, session: Session,
+                      memory: MemorySettings) -> memory_recall.Recall:
+        """memory-recall D1-D7: the memory line, the checked preferences (unless
+        `/recall prefs off`) and the start block, built from the vault for this question."""
+        root = memory.vault_root
+        section = None
+        if session.prefs == "on":
+            checker = provenance_checker(self._deps.conn, args_key(self._deps.data_dir))
+            section = memory_recall.preference_section(
+                root, checker, session.project_id, context_max_bytes=memory.context_max_bytes)
+        start = memory_recall.start_block(root)
+        return memory_recall.Recall(memory_recall.MEMORY_RULE, section,
+                                    start if start.text else None)
 
     def _context_for_question(self, text: str) -> ProjectContext | None:
-        """Same checks, refusals and audit as `ask --project` with the session's project."""
+        """Same checks, refusals and audit as `ask --project` with the session's project.
+        memory-recall: also builds what the question carries besides the project block
+        (`self._recall`), unless `/recall off` holds for the session."""
         self._notes = ()
+        self._recall, self._recall_was_off = None, False
         session = self._service.require_session(str(self._session_id))
+        if session.recall == "off":
+            self._recall_was_off = True
+            self._say(f"context: recall off: {RECALL_OFF_SAID} (/recall on)")
+            return None
         if session.project_id is None:
+            memory = self._vault_settings()
+            if memory is not None:
+                self._recall = self._build_recall(session, memory)
+                self._recall_summary(self._recall)
             return None
         self._service.check_project_question(str(session.session_id), text, session.project_id)
         try:
-            context = self._build_context(session.project_id)
+            memory = self._check_memory()
+            self._recall = self._build_recall(session, memory)
+            context = self._build_context(session.project_id, self._recall)
         except (MemoryNotConfigured, ProjectNotFound):
+            self._recall = None
             self._service.deny_project_question(str(session.session_id))
             raise
+        self._recall_summary(self._recall)
         self._context_summary(context)
         # The names the context already lists, cleaned and redacted (shell-tui D4).
         self._notes = tuple(safe_line(note.relative).text for note in context.included)
@@ -943,6 +1048,7 @@ class Conversation:
         ask = self._service.ask_taken(
             self._session_id, self._deps.provider, text, context,
             attachment=attachment[1] if attachment is not None else None,
+            recall=self._recall,
         )
         if isinstance(self._terminal, StyledTerminal):
             async with self._terminal.working(self._deps.provider_name):
@@ -1036,7 +1142,8 @@ class Conversation:
             + (f", send: {self._send_shown()}" if self._workspace is not None else ""),
             *([f"results: {HOLDS_RESULTS}"]
               if holds_results(self._deps.conn, session.session_id) else []),
-            f"memory: {len(panel.notes)} note(s) in the last question",
+            f"memory: {panel.memory}",
+            *(f"  {line}" for line in panel.memory_notes),
             *(f"  {terminal_safe(note)}" for note in panel.notes),
             "attachment: " + (self._attachment[0] if self._attachment else "-"),
         ]))
@@ -1054,6 +1161,8 @@ class Conversation:
         self._switch_to(self._take_new(project, name), said=lambda: (
             f"new session {self._session_id} ({terminal_safe(self._session.name)}), "
             f"project {project or '-'}"))
+        if self._workspace is None:
+            self._say(NO_FOLDER)
 
     def _cmd_sessions(self) -> None:
         sessions = self._service.list_sessions()
@@ -1145,19 +1254,68 @@ class Conversation:
                   f"{result.redactions} credential(s) redacted"
                   + (f", in project {project}" if project else ""))
 
+    def _cmd_recall(self, *words: str) -> None:
+        """memory-recall D8: show or set, for this session, whether the vault goes to the
+        provider (`on|off`: everything; `prefs on|off`: the owner's preferences). It writes
+        only the session row: nothing is sent."""
+        session = self._service.require_session(str(self._session_id))
+        if not words:
+            self._say(f"recall: {session.recall} for this session; preferences: "
+                      f"{session.prefs}; /recall off stops everything of the vault towards "
+                      "the provider, /recall prefs off only your dictated preferences")
+            return
+        if len(words) == 1 and words[0] in ("on", "off"):
+            column, value = "recall", words[0]
+        elif len(words) == 2 and words[0] == "prefs" and words[1] in ("on", "off"):
+            column, value = "prefs", words[1]
+        else:
+            raise UsageError("/recall takes on, off, prefs on or prefs off")
+        with transaction(self._deps.conn):
+            repo.set_recall(self._deps.conn, self._session_id, column, value)
+        if column == "recall":
+            said = (RECALL_OFF_SAID if value == "off" else
+                    "the preferences, the start block and the project block go with each "
+                    "question")
+            self._say(f"recall: {value} for this session: {said}; nothing was sent")
+            return
+        said = ("your dictated preferences no longer go in their own section" if value == "off"
+                else "your dictated preferences go in their own section")
+        self._say(f"preferences: {value} for this session: {said}; nothing was sent")
+
     def _cmd_context(self) -> None:
         session = self._service.require_session(str(self._session_id))
         notice = self._service.answer_notice
-        if session.project_id is None:
+        if session.recall == "off":
+            self._say(f"recall: off for this session: {RECALL_OFF_SAID} (/recall on)")
+            if notice is not None:
+                self._say("before each question the harness sends:")
+                self._foreign(notice)
+            self._plan_context()
+            return
+        memory = self._vault_settings() if session.project_id is None else self._check_memory()
+        recall = self._build_recall(session, memory) if memory is not None else None
+        if recall is not None and recall.rule:
+            notice = recall.rule if notice is None else f"{notice}\n{recall.rule}"
+        blocks = list(recall.blocks) if recall is not None else []
+        context = (self._build_context(session.project_id, recall)
+                   if session.project_id is not None else None)
+        if context is not None:
+            blocks.append(context.text)
+        if not blocks:
             self._say("this session has no project: its questions go without memory")
             if notice is not None:
                 self._say("before each question the harness sends:")
                 self._foreign(notice)
             self._plan_context()
             return
-        context = self._build_context(session.project_id)
-        self._foreign(with_notice(notice, context.text))
-        self._context_summary(context)
+        if session.project_id is None:
+            self._say("this session has no project: its questions go with your preferences "
+                      "and the start block only")
+        self._foreign(with_notice(notice, "\n\n".join(blocks)))
+        if recall is not None:
+            self._recall_summary(recall)
+        if context is not None:
+            self._context_summary(context)
         self._plan_context()
 
     def _plan_context(self) -> None:
@@ -1226,7 +1384,8 @@ class Conversation:
         try:
             await run_plan(
                 PlanRequest(question, self._session_id, self._deps.provider, context,
-                            attachment[1] if attachment is not None else None),
+                            attachment[1] if attachment is not None else None,
+                            recall=self._recall),
                 service=self._service, conn=self._deps.conn, view=_PlanScreen(self),
                 terminal=self._terminal, setting=setting,
             )
@@ -1312,7 +1471,8 @@ class Conversation:
         try:
             await run_loop(
                 PlanRequest(question, self._session_id, provider, context,
-                            attachment[1] if attachment is not None else None),
+                            attachment[1] if attachment is not None else None,
+                            recall=self._recall),
                 service=self._service, conn=self._deps.conn, view=_PlanScreen(self),
                 terminal=self._terminal, setting=setting, loop=loop,
                 provider_name=terminal_safe(provider.name),

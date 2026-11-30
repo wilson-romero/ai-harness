@@ -8,6 +8,7 @@ import re
 import pytest
 
 from harness.core.answer_style import CONCISE_NOTICE
+from harness.memory.recall import MEMORY_RULE
 from harness.shell.conversation import FOREIGN_PREFIX, MAX_QUESTION_BYTES
 from tests.conftest import SECRET_SAMPLES, fingerprint, make_symlink, note_header
 from tests.shell_support import CountingProvider, ScriptedTerminal, make_conversation, statuses
@@ -41,7 +42,10 @@ async def test_a_question_with_memory(conn, data_dir, vault):
     terminal, _, provider = await _run(conn, data_dir, ["pregunta", "/exit"], vault=vault,
                                        project="demo-alpha")
     (sent,) = provider.prompts
-    assert sent.startswith("Lo que sigue es memoria local del proyecto `demo-alpha`")
+    # memory-recall D6, D7: the memory line, then the start block, then the project block.
+    assert sent.startswith(MEMORY_RULE + "\n\n")
+    assert "\n\nLo que sigue es memoria local del proyecto `demo-alpha`" in sent
+    assert sent.index("<<<ARRANQUE ") < sent.index("<<<MEMORIA ")
     assert "<<<MEMORIA " in sent and sent.endswith("\n\npregunta")
     assert note_header("projects/demo-alpha/_project.md") in sent
     paths = [row[0] for row in conn.execute("SELECT note_path FROM request_context")]
@@ -54,11 +58,14 @@ async def test_a_question_with_memory(conn, data_dir, vault):
     assert outcomes == ["ok"]
 
 
-async def test_a_session_without_project_sends_only_the_question(conn, data_dir, vault):
-    """Scenario «Sesión sin proyecto»."""
+async def test_a_session_without_project_sends_no_project_block(conn, data_dir, vault):
+    """Scenario «Sesión sin proyecto»: no project block; since memory-recall, the memory line
+    and the start block go (D6, D7), and their provenance is kept as `start`."""
     _, _, provider = await _run(conn, data_dir, ["pregunta", "/exit"], vault=vault)
-    assert provider.prompts == ["pregunta"]
-    assert conn.execute("SELECT count(*) FROM request_context").fetchone()[0] == 0
+    (sent,) = provider.prompts
+    assert sent.startswith(MEMORY_RULE + "\n\n") and sent.endswith("\n\npregunta")
+    assert "<<<ARRANQUE " in sent and "<<<MEMORIA " not in sent
+    assert {row[0] for row in conn.execute("SELECT part FROM request_context")} == {"start"}
 
 
 async def test_context_shows_the_block_of_memory_context(conn, data_dir, vault, cli):
@@ -70,8 +77,13 @@ async def test_context_shows_the_block_of_memory_context(conn, data_dir, vault, 
                        HARNESS_CONCISE_ANSWERS="on")
     assert out.startswith(CONCISE_NOTICE + "\n\nLo que sigue es memoria local")
     assert code == 0
-    shown = [line[len(FOREIGN_PREFIX):] for line in terminal.foreign()]
-    assert NONCE.sub("N", "\n".join(shown)) == NONCE.sub("N", out.rstrip("\n"))
+    shown = "\n".join(line[len(FOREIGN_PREFIX):] for line in terminal.foreign())
+    # memory-recall: /context also shows the memory line and the start block, which
+    # `memory context` (the project block of `ask --project`) does not send.
+    block = "Lo que sigue es memoria local del proyecto"
+    assert shown.startswith(CONCISE_NOTICE + "\n" + MEMORY_RULE + "\n\n")
+    assert NONCE.sub("N", shown[shown.index(block):]) == NONCE.sub(
+        "N", out.rstrip("\n")[out.index(block):])
     assert provider.calls == 0
 
 
@@ -87,10 +99,10 @@ async def test_a_question_carries_the_notice_first_and_context_shows_it(conn, da
     terminal, _, provider = await _run(conn, data_dir, ["/context", "pregunta", "/exit"],
                                        vault=vault, project="demo-alpha", notice=CONCISE_NOTICE)
     (sent,) = provider.prompts
-    assert sent.startswith(CONCISE_NOTICE + "\n\nLo que sigue es memoria local")
+    assert sent.startswith(CONCISE_NOTICE + "\n" + MEMORY_RULE + "\n\n")
     assert sent.endswith("\n\npregunta") and sent.count(CONCISE_NOTICE) == 1
     shown = "\n".join(line[len(FOREIGN_PREFIX):] for line in terminal.foreign())
-    shown = shown[:shown.index(">>>") + 3]  # what /context printed; the answer comes after
+    shown = shown[:shown.index(">>>", shown.index("<<<MEMORIA ")) + 3]  # the project block's end  # what /context printed; the answer comes after
     assert NONCE.sub("N", sent) == NONCE.sub("N", shown) + "\n\npregunta"  # seen == sent
     assert CONCISE_NOTICE not in _stored_text(conn)  # never stored, like the memory block
 
@@ -98,7 +110,9 @@ async def test_a_question_carries_the_notice_first_and_context_shows_it(conn, da
 async def test_without_project_the_notice_still_goes_and_context_says_so(conn, data_dir, vault):
     terminal, _, provider = await _run(conn, data_dir, ["/context", "pregunta", "/exit"],
                                        vault=vault, notice=CONCISE_NOTICE)
-    assert provider.prompts == [CONCISE_NOTICE + "\n\npregunta"]
+    (sent,) = provider.prompts
+    assert sent.startswith(CONCISE_NOTICE + "\n" + MEMORY_RULE + "\n\n")
+    assert sent.endswith("\n\npregunta") and "<<<MEMORIA" not in sent
     assert "this session has no project" in terminal.text
     assert CONCISE_NOTICE in "\n".join(terminal.foreign())
 
