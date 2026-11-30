@@ -69,7 +69,8 @@ from harness.memory_provenance import checker as provenance_checker
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
 from harness.shell import output
-from harness.shell.commands import help_text
+from harness.shell.clipboard import copies_dir
+from harness.shell.commands import COPY_WORDS, help_text
 from harness.shell.completion import (
     MAX_PROJECTS,
     MAX_SESSIONS,
@@ -97,6 +98,7 @@ from harness.shell.render import (  # noqa: F401 - re-exported: the names tests 
 from harness.shell.terminal import (
     ApprovalTerminal,
     ConversationTerminal,
+    CopyingTerminal,
     FoldingTerminal,
     PanelState,
     ShellState,
@@ -494,6 +496,7 @@ class Conversation:
                 panel=self._panel,
                 sessions=self._session_choices,
                 completion=self._completion_data,
+                copies=lambda: copies_dir(self._deps.data_dir, self._session_id),
             ))
         if session_id is not None:
             self._switch_to(self._take_existing(session_id), opening=True)
@@ -1133,6 +1136,19 @@ class Conversation:
         summary, text, markdown = self._details[number]
         self._say(f"detail {number}: {summary}, whole:")
         self._foreign(text, markdown=markdown)
+
+    def _cmd_copy(self, *words: str) -> None:
+        """shell-tui D7 (revised 2026-11-30): what the screen shows, as shown, to the
+        clipboard or to a file. The screen does it and says the outcome in one line. Nothing
+        is sent and no approval is asked: the person asked, for text already shown."""
+        which = words[0] if words else "last"
+        if which not in ("last", *COPY_WORDS):
+            raise UsageError(f"/copy takes nothing, {' or '.join(COPY_WORDS)}")
+        if not isinstance(self._terminal, CopyingTerminal):
+            self._say("copy: in plain text the conversation is your terminal's own text: "
+                      "select it there and copy it as usual")
+            return
+        self._terminal.copy_shown(which)
 
     def _cmd_status(self) -> None:
         session = self._service.require_session(str(self._session_id))

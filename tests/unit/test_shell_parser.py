@@ -103,7 +103,8 @@ def test_every_command_of_d10_and_nothing_else():
                              "undo",  # workspace-undo
                              "run",  # code-run
                              "detail", "output",  # loop-prompt-economy
-                             "remember"}  # memory-remember
+                             "remember",  # memory-remember
+                             "copy"}  # shell-tui D7, revised 2026-11-30
 
 
 @pytest.mark.parametrize("line, message", [

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from textual.widgets import Static
 
+from harness.shell.clipboard import Clipboard
 from harness.shell.tui import ApprovalScreen, HarnessApp, TuiTerminal
 from harness.storage.database import open_database
 from tests.shell_support import CountingProvider, make_conversation
@@ -21,12 +22,34 @@ from tests.shell_support import CountingProvider, make_conversation
 SIZE = (110, 32)
 
 
+class FakeClipboard:
+    """The system's clipboard tools, faked: no test runs `pbcopy`, `clip` or `xclip`.
+    `tools`: the names found, each with the exit code its run returns."""
+
+    def __init__(self, tools: dict[str, int] | None = None) -> None:
+        self.tools = dict(tools or {})
+        self.taken: list[tuple[str, bytes]] = []
+
+    def which(self, name: str) -> str | None:
+        return f"fake-{name}" if name in self.tools else None
+
+    def run(self, argv: list[str], data: bytes, timeout: float, env: dict[str, str]) -> int:
+        name = argv[0].removeprefix("fake-")
+        self.taken.append((name, data))
+        return self.tools[name]
+
+    def board(self) -> Clipboard:
+        return Clipboard(which=self.which, run=self.run)
+
+
 class Tui:
     """One full-screen conversation over a temporary data directory."""
 
     def __init__(self, data_dir: Path, provider=None, *, arm_s: float = 0.0,
-                 session: str | None = None, **options) -> None:
+                 session: str | None = None, clipboard: FakeClipboard | None = None,
+                 **options) -> None:
         self.data_dir = data_dir
+        self.clipboard = clipboard if clipboard is not None else FakeClipboard()
         self.provider = provider if provider is not None else CountingProvider()
         self.terminal = TuiTerminal()
         self.conversation = None
@@ -45,7 +68,8 @@ class Tui:
             finally:
                 conn.close()
 
-        self.app = HarnessApp(self.terminal, body, arm_s=arm_s)
+        self.app = HarnessApp(self.terminal, body, arm_s=arm_s,
+                              clipboard=self.clipboard.board())
 
     # -- reading the screen -------------------------------------------------------------------
 

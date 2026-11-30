@@ -21,6 +21,8 @@ from pathlib import Path
 from harness.shell.commands import (
     BY_NAME,
     INPUT_PATH,
+    COPY,
+    COPY_WORDS,
     MODE,
     MODES,
     OUTPUT,
@@ -317,6 +319,11 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
         if args:
             return NONE  # /mode takes one value at most
         items = [Item(mode, "response mode", MODE_ITEM) for mode in MODES]
+        return Suggestions(start, word, tuple(rank(word, items)))
+    if takes == COPY:
+        if args:
+            return NONE  # /copy takes one word at most
+        items = [Item(w, "what to copy", MODE_ITEM) for w in COPY_WORDS]
         return Suggestions(start, word, tuple(rank(word, items)))
     if takes == OUTPUT:
         if args:

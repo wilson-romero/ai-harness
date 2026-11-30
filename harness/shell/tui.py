@@ -110,6 +110,8 @@ from harness.shell.render import (
     rows_of_plain_text,
 )
 from harness.shell import spacing
+from harness.shell.clipboard import Clipboard
+from harness.shell.clipboard import deliver as deliver_copy
 from harness.shell.palette import ROLES
 from harness.shell.palette import css_variables as palette_css
 from harness.shell.terminal import PanelState, ShellState, WaitInterrupted
@@ -234,7 +236,7 @@ def plain(text: str, style: str = "") -> Content:
 
 
 CORE_CALLS = frozenset({
-    "bind_completion", "bind_state", "close_approval", "exit", "open_approval",
+    "bind_completion", "bind_state", "close_approval", "copy_shown", "exit", "open_approval",
     "open_session_picker",
     "set_ready", "set_working", "show_approval_header", "show_folded", "show_panel",
     "show_rows",
@@ -338,6 +340,10 @@ class TuiTerminal:
         if any(_is_foreign(row) for row in rows):
             self._label = None
         self._post("show_rows", rows, label)
+
+    def copy_shown(self, which: str) -> None:
+        """`/copy` (shell-tui D7, revised): the screen copies what it shows."""
+        self._post("copy_shown", which)
 
     def forget_label(self) -> None:
         """The reply was shown as one line, not as a block: the foreign text that follows
@@ -678,6 +684,11 @@ class FoldBlock(Block):
         last = self.outer_size.height - 1
         if self.fold is Fold.COLLAPSED or event.y in (0, last) or not self.foreign:
             self.app.toggle_item(self)  # type: ignore[attr-defined]
+
+
+def _block_text(block: FoldBlock) -> str:
+    """A block's rows as shown when open: without the `| ` gutter, which is not drawn."""
+    return "\n".join(body_text(row) for row in block.rows)
 
 
 class ForeignBlock(FoldBlock):
@@ -1902,12 +1913,14 @@ class HarnessApp(App[int]):
     """
 
     def __init__(self, terminal: TuiTerminal, body: Callable[[], int], *,
-                 arm_s: float = ARM_S) -> None:
+                 arm_s: float = ARM_S, clipboard: Clipboard | None = None) -> None:
         if not textual_is_quiet():
             raise RuntimeError("a Textual debugging switch is set; the conversation is plain")
         super().__init__()
         self.terminal = terminal
         self.arm_s = arm_s
+        # How the system's clipboard tools are found and run (D7, revised); tests give fakes.
+        self.board = clipboard if clipboard is not None else Clipboard()
         self._body = body
         self.ui_loop: asyncio.AbstractEventLoop | None = None
         self.state: ShellState | None = None
@@ -1974,6 +1987,51 @@ class HarnessApp(App[int]):
     def copy_to_clipboard(self, text: str) -> None:
         """Inside the screen only: never to the terminal's clipboard (OSC 52)."""
         self._clipboard = text
+
+    # -- copying out, only when the person asks (D7, revised 2026-11-30) ----------------------
+
+    def copy_shown(self, which: str) -> None:
+        """`/copy`: what the screen shows, as shown (rows the core cleaned and redacted)."""
+        self.run_worker(self._copy_out(self.shown_text(which), to_file=which == "file",
+                                       line=True), group="copy", exit_on_error=False)
+
+    def shown_text(self, which: str) -> str:
+        """The newest block shown before the line that asked (`last`), or every turn of the
+        session before it: what the person typed after `> `, then its blocks, whole even when
+        folded. The newest turn is the `/copy` line's own and is left out."""
+        turns = self.session_log.turns[:-1]
+        if which == "last":
+            block = next((turn.items[-1] for turn in reversed(turns) if turn.items), None)
+            return _block_text(block) if block is not None else ""
+        parts: list[str] = []
+        for turn in turns:
+            if turn.line is not None:
+                parts.append(f"> {turn.line}")
+            parts.extend(_block_text(block) for block in turn.items)
+        return "\n\n".join(parts)
+
+    def on_text_selected(self) -> None:
+        """A mouse selection released (Textual's `TextSelected`, also inside the approval
+        box): what it selected goes out at once. A click selects nothing and copies nothing.
+        Ctrl+C keeps its meaning (D8): there is no copy key to collide with it."""
+        text = self.screen.get_selected_text()
+        if text:
+            self.run_worker(self._copy_out(text, to_file=False, line=False), group="copy",
+                            exit_on_error=False)
+
+    async def _copy_out(self, text: str, *, to_file: bool, line: bool) -> None:
+        """To the terminal's clipboard (OSC 52, which some terminals ignore: macOS Terminal
+        does) and to the system's by its own tool, else to a file; one line says which.
+        The tool runs off the screen's thread, so a slow one never freezes the screen."""
+        state = self.state
+        folder = state.copies if state is not None else None
+        if text and not to_file:
+            App.copy_to_clipboard(self, text)  # Textual's own: OSC 52
+        said = await asyncio.to_thread(deliver_copy, text, self.board, folder, to_file=to_file)
+        if line:
+            self._add_rows(harness_rows([said], None), False, None)
+        else:
+            self.notify(plain(said), timeout=6)  # type: ignore[arg-type]
 
     def _refused(self, what: str) -> None:
         self.notify(plain(f"{what.capitalize()} is off in the conversation"),  # type: ignore[arg-type]
