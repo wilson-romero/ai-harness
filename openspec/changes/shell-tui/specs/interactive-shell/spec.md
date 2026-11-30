@@ -144,6 +144,10 @@ Cuando la persona lo pide (`/copy`, `/copy all`, `/copy file` o una selección c
 - **WHEN** la persona selecciona texto de la conversación con el ratón y suelta el botón
 - **THEN** ese texto se copia y un aviso de una línea lo dice; un clic sin selección no copia nada
 
+#### Scenario: Herramienta plantada en la carpeta
+- **WHEN** la carpeta donde se arrancó `chat` o la de trabajo tiene un programa con el nombre de una herramienta de portapapeles (también `.cmd` o `.bat`), y el PATH tiene `.` o una entrada vacía
+- **THEN** ese programa no se ejecuta, y la herramienta, si se usa, recibe solo el entorno de la lista blanca
+
 #### Scenario: Texto plano
 - **WHEN** la persona escribe `/copy` en la conversación de texto plano
 - **THEN** una línea le dice que seleccione con su terminal, y no se escribe ningún fichero

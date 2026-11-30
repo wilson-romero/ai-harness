@@ -8,13 +8,14 @@ alone: `until` polls a condition with a deadline.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 from textual.widgets import Static
 
-from harness.shell.clipboard import Clipboard
+from harness.shell.clipboard import Clipboard, Search
 from harness.shell.tui import ApprovalScreen, HarnessApp, TuiTerminal
 from harness.storage.database import open_database
 from tests.shell_support import CountingProvider, make_conversation
@@ -24,22 +25,27 @@ SIZE = (110, 32)
 
 class FakeClipboard:
     """The system's clipboard tools, faked: no test runs `pbcopy`, `clip` or `xclip`.
-    `tools`: the names found, each with the exit code its run returns."""
+    `tools`: the names found, each with the exit code its run returns. `before_run`: called
+    in the run (a test can block it there, or raise)."""
 
     def __init__(self, tools: dict[str, int] | None = None) -> None:
         self.tools = dict(tools or {})
         self.taken: list[tuple[str, bytes]] = []
+        self.threads: list[str] = []  # the thread each run ran in
+        self.before_run = None
 
-    def which(self, name: str) -> str | None:
-        return f"fake-{name}" if name in self.tools else None
+    def find(self, tool) -> Path | None:
+        return Path(f"/fake/{tool.name}") if tool.name in self.tools else None
 
-    def run(self, argv: list[str], data: bytes, timeout: float, env: dict[str, str]) -> int:
-        name = argv[0].removeprefix("fake-")
-        self.taken.append((name, data))
-        return self.tools[name]
+    def run(self, tool, program: Path, data: bytes, env) -> int:
+        self.threads.append(threading.current_thread().name)
+        if self.before_run is not None:
+            self.before_run()
+        self.taken.append((tool.name, data))
+        return self.tools[tool.name]
 
     def board(self) -> Clipboard:
-        return Clipboard(which=self.which, run=self.run)
+        return Clipboard(search=Search(), find=self.find, run=self.run)
 
 
 class Tui:

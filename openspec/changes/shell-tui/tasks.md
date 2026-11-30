@@ -74,6 +74,40 @@ Cada `[x]` lleva su recibo debajo, con fecha y plataforma. Los oráculos se nomb
     - fichero 0644 → `test_the_copy_file_is_owner_only_under_the_given_folder`;
     - `/copy` en texto plano por la vía de la pantalla → `test_copy_in_plain_text_points_to_the_terminal`.
   - El control estructural `tests/security/test_workspace_run_structure.py` dijo NO en la primera pasada de la puerta: la conversación no tenía ningún proceso fuera de `/run`, y `clipboard.py` añade uno. No se esquiva moviendo el módulo. La excepción tiene nombre (`SHELL_ALLOWED`: solo `clipboard.py`, `import subprocess` y una `run`) y la fija `test_the_clipboard_runs_only_its_fixed_tools`: una sola `subprocess.run`, sin `shell`, el texto por `input` y como programas solo los de `TOOLS` con sus argumentos fijos. Controles negativos: `shell=True` en `run_tool` → `2 failed`; `import subprocess` en `tui.py` → `1 failed`.
+  - Revisión independiente de #71 (`07b19b2`), corregida en la misma rama y con las pruebas primero (`design.md` D7, «Endurecida tras la revisión independiente de #71»; `SECURITY.md`, «Copiar lo que se muestra»). Oráculos:
+    - **ALTA 1, programa de la carpeta:** `test_a_tool_in_the_current_folder_is_never_found`, `test_a_tool_inside_the_launch_or_work_folder_is_refused`, `test_a_batch_file_is_never_a_tool`, `test_pbcopy_and_clip_come_only_from_their_system_folder`, `test_the_search_is_frozen_at_start`.
+    - **MEDIA 2, entorno:** `test_the_environment_passed_is_the_whitelist_frozen_at_start` y la ejecución real de `_run` (una variable de token sintética no llega).
+    - **MEDIA 3, estructura:** `test_the_clipboard_names_subprocess_only_plainly`, `test_the_clipboard_runner_is_one_call_with_a_timeout_stdin_and_no_shell`, `test_only_the_clipboard_reaches_its_runner`, `test_the_clipboard_tools_are_the_table_with_its_fixed_words`, y `test_the_runner_starts_the_program_alone_with_the_text_on_stdin` / `test_the_runner_keeps_its_timeout` / `test_the_runner_takes_only_a_tool_of_the_table`, que ejecutan `_run` con el Python de la prueba leyendo un guion por la entrada estándar.
+    - **BAJAS:** `test_copy_twice_copies_the_reply_both_times`, `test_an_unexpected_failure_still_ends_with_one_line`, `test_a_long_text_skips_osc52_and_says_so`, `test_the_copy_file_is_capped_and_says_so`, `test_copy_file_sends_nothing_to_the_terminal`, `test_a_linked_copies_folder_is_refused`, `test_the_tool_runs_off_the_screen_thread_in_a_worker_that_cannot_end_the_app`, `test_a_click_copies_nothing_and_says_nothing`.
+    - **Ctrl+C durante una copia:** `test_ctrl_c_still_interrupts_while_a_copy_runs`.
+  - Recibo (2026-11-30, macOS arm64): las pruebas nuevas fallaron antes del código, por la colección sin `search_at_start` y `locate`, y por 3 fallos de la pantalla (el segundo `/copy`, el fallo inesperado y OSC 52 sin tope); las de pantalla que ya pasaban quedan como fijación. Mutantes, 25 de 25 → `failed` (guion fuera del repositorio):
+    - (R1) `conversation.py` importa `_run`;
+    - (R2) argv tomado de una variable;
+    - (R3) el texto en argv;
+    - (R4) `import subprocess as sp`;
+    - (R5) `getattr(subprocess, 'run')`;
+    - (R6) `r = subprocess.run`;
+    - (R7) entradas relativas del PATH;
+    - (R8) sin `timeout`;
+    - (R9) `shutil.which`;
+    - (R10) todo el entorno;
+    - (R11) entorno vacío;
+    - (R12) sin DEVNULL;
+    - (R13) sin rechazar la carpeta de trabajo;
+    - (R15) `pbcopy` desde el PATH;
+    - (R16) enlaces seguidos;
+    - (R17) sin tope del fichero;
+    - (R18) las vueltas de `/copy` cuentan;
+    - (R19) sin captura general;
+    - (R20) OSC 52 sin tope;
+    - (R21) copia en el hilo de la pantalla;
+    - (R22) `exit_on_error` por defecto;
+    - (R23) un clic copia texto vacío;
+    - (R24) sin `LC_CTYPE`;
+    - (R25) OSC 52 con `/copy file`;
+    - (R26) `_run` acepta cualquier herramienta.
+
+    El rechazo de `.bat`/`.cmd` por sufijo es una segunda defensa equivalente: `find_on_path` con `PATHEXT` vacío nunca añade extensión, y `clip` es siempre `.exe`.
   - Tres pruebas existentes cambian por el comando nuevo: la cuenta de comandos (`test_shell_parser.py`, `test_shell_input.py`, la lista de `/` en `test_shell_tui_completion.py`, de 21 a 22) y `/c`, que ya no es solo `/context`.
 - [ ] 4.6 Windows (Wilson): lo que dice «Supuestos de Windows» en `design.md`. Además, en Windows PowerShell 5.1 (`powershell.exe`) y en 7 (`pwsh`), las líneas de `respuestas.json` del README: `Get-Content -Raw $w\respuestas.json` debe empezar por `{` y `(Get-Content -Raw $w\respuestas.json | ConvertFrom-Json).'tarea: architecture-memory/extract'.GetType().Name` debe dar `String`; y `/skill architecture-memory` debe llegar a la caja de aprobación. En Windows Terminal (4.12): una pregunta con el Mock cuya respuesta lleve acentos, `/copy` y pegar en el Bloc de notas debe dar el mismo texto (`clip` recibe UTF-16), y seleccionar con el ratón y soltar debe copiar igual. Resultado: PASS, FAIL o NOT RUN con lo que se vio.
 

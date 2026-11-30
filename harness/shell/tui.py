@@ -139,6 +139,10 @@ def below_hint(rows: int) -> str:
 ARM_S = 0.5  # the approval buttons stay disabled this long after the box opens
 HISTORY_MAX = 200  # lines typed at the conversation input, kept in memory only
 TICK_S = 1.0
+# The longest text sent to the terminal's clipboard by OSC 52 (D7, revised; review of #71,
+# LOW 3): terminals cap the sequence, and a long one is a long write to the screen. Longer
+# text goes by the system's tool or the file only, and the line says so.
+OSC52_MAX_CHARS = 100_000
 # Refreshes a reply just mounted may wait for its layout before the pane decides where to show
 # it (reply-rendering D6); past them it is shown from its end, as before.
 LAYOUT_WAIT_REFRESHES = 20
@@ -1998,8 +2002,10 @@ class HarnessApp(App[int]):
     def shown_text(self, which: str) -> str:
         """The newest block shown before the line that asked (`last`), or every turn of the
         session before it: what the person typed after `> `, then its blocks, whole even when
-        folded. The newest turn is the `/copy` line's own and is left out."""
-        turns = self.session_log.turns[:-1]
+        folded. The turns of `/copy` lines (their `running:` line, their outcome) are never
+        part of it, so a second `/copy` copies the same block again."""
+        turns = [turn for turn in self.session_log.turns
+                 if _command_word(turn.line) != "/copy"]
         if which == "last":
             block = next((turn.items[-1] for turn in reversed(turns) if turn.items), None)
             return _block_text(block) if block is not None else ""
@@ -2022,12 +2028,24 @@ class HarnessApp(App[int]):
     async def _copy_out(self, text: str, *, to_file: bool, line: bool) -> None:
         """To the terminal's clipboard (OSC 52, which some terminals ignore: macOS Terminal
         does) and to the system's by its own tool, else to a file; one line says which.
-        The tool runs off the screen's thread, so a slow one never freezes the screen."""
-        state = self.state
-        folder = state.copies if state is not None else None
-        if text and not to_file:
-            App.copy_to_clipboard(self, text)  # Textual's own: OSC 52
-        said = await asyncio.to_thread(deliver_copy, text, self.board, folder, to_file=to_file)
+        The tool runs off the screen's thread, so a slow one never freezes the screen; any
+        failure still ends in one `copy:` line."""
+        try:
+            state = self.state
+            folder = state.copies if state is not None else None
+            panel = self.query_one(SidePanel).panel
+            refused = (Path(panel.workspace),) if panel is not None and \
+                Path(panel.workspace).is_absolute() else ()
+            osc52 = bool(text) and not to_file
+            if osc52 and len(text) <= OSC52_MAX_CHARS:
+                App.copy_to_clipboard(self, text)  # Textual's own: OSC 52
+            said = await asyncio.to_thread(deliver_copy, text, self.board, folder,
+                                           to_file=to_file, refused=refused)
+            if osc52 and len(text) > OSC52_MAX_CHARS:
+                said += (f" (not sent to the terminal's clipboard: over {OSC52_MAX_CHARS} "
+                         "chars)")
+        except Exception as error:  # noqa: BLE001 - a copy never stops the conversation
+            said = f"copy: failed: {type(error).__name__}"
         if line:
             self._add_rows(harness_rows([said], None), False, None)
         else:

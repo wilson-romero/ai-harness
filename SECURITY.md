@@ -301,6 +301,21 @@ Lo que **no** garantiza (deuda conocida 20):
 - **Procesos que se escapan.** Un proceso que llama a `setsid` o se demoniza sale del grupo y sobrevive. Si el propio harness muere, en POSIX nadie termina el grupo de la orden.
 - **Windows.** NOT RUN: el Job Object, la búsqueda con `PATHEXT` (simulada en macOS), la decodificación con CRLF y la identidad del programa (allí `st_ctime` es la hora de creación: una reescritura en el sitio que conserva tamaño y `mtime` no se ve) no se han ejecutado allí.
 
+## Copiar lo que se muestra (`/copy` y la selección con el ratón, `shell-tui` D7)
+
+Es el único proceso que la conversación arranca fuera de `/run`, y sin caja, porque lo pide la persona y solo lleva texto que ya está en su pantalla (saneado y enmascarado). `tests/security/test_workspace_run_structure.py` lo fija.
+
+- **Qué programa.** Solo uno de cuatro, cada uno desde su sitio:
+  - `pbcopy`, solo como `/usr/bin/pbcopy`;
+  - `clip`, solo como `<SYSTEMROOT>\System32\clip.exe`, con el `SYSTEMROOT` absoluto que había al arrancar;
+  - `wl-copy` y `xclip`, por su nombre exacto en las entradas absolutas del PATH que había al arrancar.
+
+  Nunca `shutil.which` ni la carpeta actual, nunca un `.bat` o `.cmd`, y nunca un programa dentro de la carpeta donde se arrancó `chat` ni de la carpeta de trabajo (también por su ruta real). Una herramienta ajena al sistema no puede ganar: en Windows `/usr/bin/pbcopy` no es una ruta absoluta, y macOS no tiene `SYSTEMROOT`.
+- **Cómo corre.** Sin shell. Solo el programa y los argumentos fijos de la tabla, con el texto por la entrada estándar. La salida estándar y la de error se descartan, y el plazo es de 3 s.
+- **Qué entorno.** Una lista blanca tomada al arrancar: `HOME`, `LANG`, `LC_*`, `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `SYSTEMROOT`, `WINDIR` y el PATH reducido a sus entradas absolutas. Ningún token ni `HARNESS_*`.
+- **Si no hay herramienta.** El texto va a un fichero 0600 en `HARNESS_DATA_DIR/copies/<sesión>/`, de hasta 8 Mi caracteres; si se corta, la línea lo dice. Si `copies/` o la carpeta de la sesión es un enlace, no se escribe. Por OSC 52 a la terminal solo salen hasta 100 000 caracteres, y nunca con `/copy file`.
+- **Lo que no garantiza.** Lo que hace la herramienta con el portapapeles, y que otro programa de tu sesión lo lea después. `clip` en Windows: NOT RUN.
+
 ## Matriz SEC y deuda conocida
 
 Qué propiedad de seguridad (SEC-01..SEC-17) prueba qué test, con su control negativo y sus límites, está en [`docs/security/sec-matrix.md`](docs/security/sec-matrix.md); `scripts/verify.sh` comprueba que lo que cita existe. Lo que no se hace o no se prueba, con su decisión, está en [`docs/security/known-debt.md`](docs/security/known-debt.md).

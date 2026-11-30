@@ -6,6 +6,7 @@ all`, `/copy file` and a mouse selection released. The clipboard tools are fakes
 from __future__ import annotations
 
 import base64
+import threading
 
 import pytest
 from textual import events
@@ -149,3 +150,122 @@ async def test_copy_in_plain_text_points_to_the_terminal(conn, data_dir):
     assert any(line.startswith("copy: in plain text") for line in terminal.shown)
     assert provider.calls == 1  # the question; /copy sends nothing
     assert not (data_dir / "copies").exists()
+
+
+# -- independent review of #71: the LOW findings and Ctrl+C during a copy ---------------------
+
+
+async def _one_reply(tui: Tui, pilot, answer: str = "respuesta sintética") -> None:
+    tui.provider.answer = answer
+    await tui.send(pilot, "pregunta uno")
+    await tui.until(pilot, lambda: tui.blocks("foreign"))
+
+
+async def test_copy_twice_copies_the_reply_both_times(tmp_path):
+    tui = Tui(tmp_path, clipboard=FakeClipboard({"pbcopy": 0}))
+    async with tui.app.run_test(size=SIZE) as pilot:
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: len(_said(tui)) == 1)
+        await tui.send(pilot, "/cop")  # a cut name, and its `running:` line, too
+        await tui.until(pilot, lambda: len(_said(tui)) == 2)
+        assert _copied(tui) == ["respuesta sintética", "respuesta sintética"]
+        await tui.send(pilot, "/exit")
+
+
+async def test_an_unexpected_failure_still_ends_with_one_line(tmp_path):
+    clipboard = FakeClipboard({"pbcopy": 0})
+
+    def boom() -> None:
+        raise RuntimeError("inesperado")
+
+    clipboard.before_run = boom
+    tui = Tui(tmp_path, clipboard=clipboard)
+    async with tui.app.run_test(size=SIZE) as pilot:
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: _said(tui))
+        assert _said(tui) == ["copy: failed: RuntimeError"]
+        assert tui.app.is_running
+        await tui.send(pilot, "/exit")
+
+
+async def test_a_long_text_skips_osc52_and_says_so(tmp_path, monkeypatch):
+    from harness.shell import tui as tui_module
+    monkeypatch.setattr(tui_module, "OSC52_MAX_CHARS", 5)
+    tui = Tui(tmp_path, clipboard=FakeClipboard({"pbcopy": 0}))
+    async with tui.app.run_test(size=SIZE) as pilot:
+        written: list[str] = []
+        monkeypatch.setattr(tui.app._driver, "write", lambda data: written.append(data))
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: _said(tui))
+        assert _osc52(written) == []
+        assert _said(tui)[0].endswith("(not sent to the terminal's clipboard: over 5 chars)")
+        assert _copied(tui) == ["respuesta sintética"]
+        await tui.send(pilot, "/exit")
+
+
+async def test_copy_file_sends_nothing_to_the_terminal(tmp_path, monkeypatch):
+    tui = Tui(tmp_path, clipboard=FakeClipboard({"pbcopy": 0}))
+    async with tui.app.run_test(size=SIZE) as pilot:
+        written: list[str] = []
+        monkeypatch.setattr(tui.app._driver, "write", lambda data: written.append(data))
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy file")
+        await tui.until(pilot, lambda: _said(tui))
+        assert _osc52(written) == [] and tui.clipboard.taken == []
+        await tui.send(pilot, "/exit")
+
+
+async def test_the_tool_runs_off_the_screen_thread_in_a_worker_that_cannot_end_the_app(
+        tmp_path, monkeypatch):
+    tui = Tui(tmp_path, clipboard=FakeClipboard({"pbcopy": 0}))
+    workers: list[dict] = []
+    original = tui.app.run_worker
+
+    def spy(work, *args, **kwargs):
+        workers.append(kwargs)
+        return original(work, *args, **kwargs)
+
+    monkeypatch.setattr(tui.app, "run_worker", spy)
+    async with tui.app.run_test(size=SIZE) as pilot:
+        await _one_reply(tui, pilot)
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: _said(tui))
+        screen_thread = threading.current_thread().name
+        assert tui.clipboard.threads and screen_thread not in tui.clipboard.threads
+        assert [w.get("exit_on_error") for w in workers if w.get("group") == "copy"] == [False]
+        await tui.send(pilot, "/exit")
+
+
+async def test_a_click_copies_nothing_and_says_nothing(tmp_path):
+    tui = Tui(tmp_path, clipboard=FakeClipboard({"pbcopy": 0}))
+    async with tui.app.run_test(size=SIZE) as pilot:
+        await _one_reply(tui, pilot)
+        await tui.ready(pilot)
+        tui.app.screen.post_message(events.TextSelected())
+        await pilot.pause(0.3)
+        assert tui.clipboard.taken == [] and len(tui.app._notifications) == 0
+        await tui.send(pilot, "/exit")
+
+
+async def test_ctrl_c_still_interrupts_while_a_copy_runs(tmp_path, monkeypatch):
+    release = threading.Event()
+    clipboard = FakeClipboard({"pbcopy": 0})
+    clipboard.before_run = lambda: release.wait(10)
+    tui = Tui(tmp_path, clipboard=clipboard)
+    async with tui.app.run_test(size=SIZE) as pilot:
+        await _one_reply(tui, pilot)
+        interrupts: list[int] = []
+        original = tui.terminal.interrupt
+        monkeypatch.setattr(tui.terminal, "interrupt",
+                            lambda: (interrupts.append(1), original())[1])
+        await tui.send(pilot, "/copy")
+        await tui.until(pilot, lambda: clipboard.threads)  # the copy is in its run
+        await pilot.press("ctrl+c")
+        await tui.until(pilot, lambda: interrupts)
+        assert tui.app.is_running and _said(tui) == []
+        release.set()
+        await tui.until(pilot, lambda: _said(tui))
+        await tui.send(pilot, "/exit")
