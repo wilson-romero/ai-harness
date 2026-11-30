@@ -105,7 +105,8 @@ async def test_status_says_what_the_side_panel_says(conn, data_dir):
     conversation, _, _ = make_conversation(conn, data_dir, terminal)
     await conversation.run()
     assert "sends: 1" in terminal.shown
-    assert "memory: 0 note(s) in the last question" in terminal.shown
+    assert ("memory: 0 preference(s), start 0 B, project 0 note(s) in the last question"
+            in terminal.shown)
 
 
 # -- the person's messages (D3) --------------------------------------------------------------

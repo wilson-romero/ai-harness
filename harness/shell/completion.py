@@ -25,6 +25,8 @@ from harness.shell.commands import (
     MODES,
     OUTPUT,
     OUTPUT_STYLES,
+    RECALL,
+    RECALL_WORDS,
     NOTE_TYPE,
     NOTE_TYPES,
     PATH,
@@ -299,6 +301,15 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
                  for w in WORKSPACE_WORDS]
         return Suggestions(start, word, tuple(rank(word, items, lambda i: i.insert.strip())),
                            path=word)
+    if takes == RECALL:  # memory-recall D8: /recall on|off|prefs on|off
+        if args and args[0] == "prefs" and len(args) == 1:
+            items = [Item(w, "the preferences you dictated", MODE_ITEM) for w in SEND_WORDS]
+            return Suggestions(start, word, tuple(rank(word, items)))
+        if args:
+            return NONE
+        items = [Item(f"{w} " if w == "prefs" else w, "memory towards the provider", MODE_ITEM)
+                 for w in RECALL_WORDS]
+        return Suggestions(start, word, tuple(rank(word, items, lambda i: i.insert.strip())))
     if takes == NOTE_TYPE:  # memory-remember: /remember --type
         items = [Item(f"{kind} ", "note type", MODE_ITEM) for kind in NOTE_TYPES]
         return Suggestions(start, word, tuple(rank(word, items, lambda i: i.insert.strip())))

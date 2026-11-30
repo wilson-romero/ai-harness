@@ -466,8 +466,11 @@ def test_the_largest_note_allowed_is_recalled_whole(conn, data_dir, vault):
 
 
 def test_the_box_says_how_much_of_the_context_a_project_note_takes(conn, data_dir, vault):
+    # memory-recall D1: a feedback or user note is a preference now; a reference note is
+    # still data of the project block, and the box counts its bytes there.
     terminal = ApprovingTerminal()
-    outcome = remember(conn, data_dir, vault, terminal=terminal, project="demo-alpha")
+    outcome = remember(conn, data_dir, vault, terminal=terminal, project="demo-alpha",
+                       kind="reference")
     size, truncated = _recalled(vault, outcome.relative, "demo-alpha")
     assert not truncated
     assert f"enters the context of demo-alpha ({size} of 8192 bytes)" in terminal.shown[-1]
@@ -475,7 +478,7 @@ def test_the_box_says_how_much_of_the_context_a_project_note_takes(conn, data_di
 
 def test_the_box_uses_the_configured_context_size(conn, data_dir, vault):
     terminal = ApprovingTerminal()
-    remember(conn, data_dir, vault, terminal=terminal, project="demo-alpha",
+    remember(conn, data_dir, vault, terminal=terminal, project="demo-alpha", kind="reference",
              env={**ENV, "HARNESS_VAULT_ROOT": str(vault),
                   "HARNESS_MEMORY_CONTEXT_MAX_BYTES": "4096"})
     assert " of 4096 bytes)" in terminal.shown[-1]
@@ -483,9 +486,21 @@ def test_the_box_uses_the_configured_context_size(conn, data_dir, vault):
 
 def test_a_global_note_enters_no_context(conn, data_dir, vault):
     terminal = ApprovingTerminal()
-    remember(conn, data_dir, vault, terminal=terminal)
+    remember(conn, data_dir, vault, terminal=terminal, kind="reference")
     assert "enters the context" not in terminal.shown[-1]
-    assert "a global note (no project): no question sends it yet" in terminal.shown[-1]
+    assert "a global note (no project) of this type: no question sends it" in terminal.shown[-1]
+
+
+def test_a_feedback_note_says_it_goes_as_a_preference(conn, data_dir, vault):
+    """memory-recall D1: the box says where the note goes now, by its type and scope."""
+    for project, said in ((None, "a global note: it enters every question as a preference"),
+                          ("demo-alpha", "tagged demo-alpha: it enters the questions of a "
+                                         "session of project demo-alpha as a preference")):
+        terminal = ApprovingTerminal()
+        remember(conn, data_dir, vault, f"{TEXT} {project}", terminal=terminal,
+                 project=project)
+        assert said in terminal.shown[-1]
+        assert "enters the context of" not in terminal.shown[-1]
 
 
 def test_the_box_shows_the_inert_text_exactly_as_written(conn, data_dir, vault):
@@ -498,3 +513,12 @@ def test_the_box_shows_the_inert_text_exactly_as_written(conn, data_dir, vault):
     shown_rows = [line for line in terminal.shown[-1].splitlines() if line.startswith("+")
                   and not line.startswith("+++")]
     assert shown_rows == [f"+{line}" for line in written.splitlines()]
+
+
+@pytest.mark.parametrize("line", ["DB_PASSWORD=Tr0ub4dor3xQ9", "export API_KEY=abcd1234efgh5678",
+                                  "PASSWORD=correcthorse9"])
+def test_a_line_that_looks_like_a_credential_is_refused(conn, data_dir, vault, line):
+    """Review of #68, MEDIA-2: what `/run` withholds from an output, `/remember` refuses."""
+    terminal = ApprovingTerminal()
+    outcome = remember(conn, data_dir, vault, f"Usa la base local\n{line}", terminal=terminal)
+    assert outcome.code == "credential_in_note" and not terminal.shown

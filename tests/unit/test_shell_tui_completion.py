@@ -56,7 +56,7 @@ async def test_slash_opens_the_commands_and_typing_filters_without_losing_a_key(
         await pilot.press("/")
         assert listing.showing and listing.highlighted is None  # nothing chosen yet
         assert _rows(listing)[0].startswith("/help") and "this list" in _rows(listing)[0]
-        assert len(listing.items) == 20  # with /mode, /plan, /agent, /undo, /detail, /output,
+        assert len(listing.items) == 21  # /recall (memory-recall); with /mode, /plan, /agent, /undo, /detail, /output,
         # /remember (memory-remember) and /run (code-run)
         # (code-mode) and /workspace (workspace-tools B2)
         await pilot.press(*"sk")

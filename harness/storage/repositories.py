@@ -190,13 +190,30 @@ def insert_request_context(
     sha256: str,
     size_bytes: int,
     truncated: bool,
+    part: str = "project",
 ) -> None:
-    """Record that a note went out with a request. Path and hash only, never the text."""
+    """Record that a note went out with a request, and in which part of its memory
+    (memory-recall D13: `preference`, `start` or `project`). Path and hash only, never the
+    text."""
     conn.execute(
-        "INSERT INTO request_context (request_id, note_path, sha256, bytes, truncated)"
-        " VALUES (?, ?, ?, ?, ?)",
-        (str(request_id), note_path, sha256, size_bytes, int(truncated)),
+        "INSERT INTO request_context (request_id, part, note_path, sha256, bytes, truncated)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (str(request_id), part, note_path, sha256, size_bytes, int(truncated)),
     )
+
+
+def set_recall(conn: sqlite3.Connection, session_id: UUID, column: str, value: str) -> None:
+    """memory-recall D8: `/recall [prefs] on|off` for the session (the column's CHECK refuses
+    any other word)."""
+    params = (value, utc_now(), str(session_id))
+    if column == "recall":
+        conn.execute("UPDATE sessions SET recall = ?, updated_at = ? WHERE session_id = ?",
+                     params)
+    elif column == "prefs":
+        conn.execute("UPDATE sessions SET prefs = ?, updated_at = ? WHERE session_id = ?",
+                     params)
+    else:
+        raise ValueError(f"unknown recall column: {column}")
 
 
 class RemoteRefTaken(Exception):

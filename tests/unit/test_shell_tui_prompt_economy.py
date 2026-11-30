@@ -8,6 +8,7 @@ import re
 from harness.config import Settings
 from harness.core.answer_style import CONCISE_NOTICE
 from harness.core.service import SessionService
+from harness.memory.recall import MEMORY_RULE
 from harness.storage.database import open_database
 from tests.shell_support import CountingProvider
 from tests.tui_support import SIZE, Tui
@@ -33,7 +34,9 @@ async def test_context_and_a_question_on_the_full_screen(tmp_path, vault):
         await tui.until(pilot, lambda: tui.blocks("foreign"))
         await tui.ready(pilot)
         (shown,) = tui.blocks("foreign")
-        assert shown.startswith(CONCISE_NOTICE + "\n\nLo que sigue es memoria local")
+        # memory-recall D7: the memory line closes the instructions; then the start block.
+        assert shown.startswith(CONCISE_NOTICE + "\n" + MEMORY_RULE + "\n\nLo que sigue es memoria")
+        assert "\n\nLo que sigue es memoria local del proyecto" in shown
         assert "\n--- _project (project, 2026-11-21)\n" in shown
         assert "\n--- sessions/2026-11-21-121500 (session, 2026-11-21)\n" in shown
         assert "--- nota:" not in shown
@@ -63,7 +66,8 @@ async def test_by_default_the_full_screen_shows_and_sends_no_notice(tmp_path, va
         await tui.until(pilot, lambda: tui.blocks("foreign"))
         await tui.ready(pilot)
         (shown,) = tui.blocks("foreign")
-        assert shown.startswith("Lo que sigue es memoria local") and CONCISE_NOTICE not in shown
+        assert shown.startswith(MEMORY_RULE + "\n\nLo que sigue es memoria local")
+        assert CONCISE_NOTICE not in shown
         await tui.send(pilot, "pregunta")
         await tui.until(pilot, lambda: len(tui.blocks("foreign")) == 2)
         await tui.ready(pilot)

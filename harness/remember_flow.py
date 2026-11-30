@@ -21,7 +21,6 @@ writer as its one exemption.
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -48,6 +47,16 @@ from harness.memory.decisions import (
     write_note,
 )
 from harness.memory.paths import resolve_project
+from harness.memory.recall import PREFERENCE_TYPES
+from harness.text.credential_lines import credential_line
+from harness.memory_provenance import (  # noqa: F401 - re-exported: the names tests use
+    CONTENT_DOMAIN,
+    ID_DOMAIN,
+    PATH_DOMAIN,
+    content_hmac,
+    memory_hmac,
+    path_hmac,
+)
 from harness.skills.approvals import is_invisible
 from harness.storage.database import transaction, utc_now
 from harness.text.redaction import secret_kinds
@@ -60,9 +69,6 @@ REMEMBER_BUTTON_QUESTION = ("Approve writes this one note now, exactly as shown;
                             "nothing.")
 APPROVAL_FORMAT = "ai-harness/memory-note/1"
 APPROVAL_DOMAIN = b"ai-harness/memory-note-approval/v1\n"
-PATH_DOMAIN = b"ai-harness/memory-path/v1\n"
-CONTENT_DOMAIN = b"ai-harness/memory-content/v1\n"
-ID_DOMAIN = b"ai-harness/memory-id/v1\n"
 STATES = ("refused", "not_approved", "applying", "applied", "uncertain")
 CODES = ("ok", "no_vault", "data_dir_in_vault", "machine_not_set", "machine_invalid",
          "bad_type", "bad_project", "project_not_found", "empty_text", "text_too_long",
@@ -92,25 +98,10 @@ class RememberOutcome:
     relative: str | None = None
     sha256: str | None = None
     project: str | None = None
+    kind: str = notes.DEFAULT_TYPE
 
 
-# -- the keyed hashes (no column holds text) -----------------------------------------------------
-
-
-def _hmac(key: bytes, domain: bytes, data: bytes) -> str:
-    return hmac.new(key, domain + data, hashlib.sha256).hexdigest()
-
-
-def path_hmac(key: bytes, relative: str) -> str:
-    return _hmac(key, PATH_DOMAIN, relative.encode("utf-8"))
-
-
-def content_hmac(key: bytes, data: bytes) -> str:
-    return _hmac(key, CONTENT_DOMAIN, data)
-
-
-def memory_hmac(key: bytes, ident: str) -> str:
-    return _hmac(key, ID_DOMAIN, ident.encode("ascii"))
+# -- the keyed hashes (no column holds text): `harness.memory_provenance`, which recall reads too.
 
 
 # -- the rows (migration 019) --------------------------------------------------------------------
@@ -202,7 +193,10 @@ def check_text(raw: str) -> str:
         raise notes.RememberRefused(
             "text_too_long", f"the note has {len(text)} characters; the limit is "
             f"{notes.TEXT_MAX_CHARS}: shorten it (nothing is cut on its own)")
-    if secret_kinds(text) or secret_kinds("".join(c for c in text if not is_invisible(c))):
+    if secret_kinds(text) or secret_kinds("".join(c for c in text if not is_invisible(c))) or \
+            any(credential_line(line) for line in text.split("\n")):
+        # A line `/run` would withhold from an output (`DB_PASSWORD=…`) is refused too: the
+        # recall would withhold it anyway (independent review of #68, MEDIA-2).
         raise notes.RememberRefused(
             "credential_in_note", "the text holds a credential of a known form: a note never "
             "keeps one, masked or not; write it again without the secret")
@@ -244,19 +238,30 @@ def approval_hash(*, session: str, source: str, vault_hmac: str, relative: str, 
     return hashlib.sha256(APPROVAL_DOMAIN + canonical.encode("utf-8")).hexdigest()
 
 
-def recall_said(project: str | None) -> str:
+def recall_said(project: str | None, kind: str = notes.DEFAULT_TYPE) -> str:
+    """What the conversation's recall will do with the note (memory-recall D1): a feedback or
+    user note is a preference (of its project, or of every question); another type is data
+    of its project's block, or of no question."""
+    if kind in PREFERENCE_TYPES:
+        if project:
+            return (f"tagged {project}: it enters the questions of a session of project "
+                    f"{project} as a preference (/recall prefs off stops it)")
+        return ("a global note: it enters every question as a preference (/recall prefs off "
+                "stops it)")
     if project:
         return (f"tagged {project}: today's memory sends it with the questions of a session of "
-                f"project {project}")
-    return "a global note (no project): no question sends it yet"
+                f"project {project}, as data")
+    return "a global note (no project) of this type: no question sends it"
 
 
-def recall_line(project: str | None, recalled: int, budget: int) -> str:
-    """What recall will do with the note: the bytes it takes of the project's context."""
-    if project:
+def recall_line(project: str | None, recalled: int, budget: int,
+                kind: str = notes.DEFAULT_TYPE) -> str:
+    """What recall will do with the note: the bytes it takes of the project's context when
+    it is data there; a preference goes in its own section."""
+    if project and kind not in PREFERENCE_TYPES:
         return (f"enters the context of {project} ({recalled} of {budget} bytes): today's "
                 f"memory sends it with the questions of a session of project {project}")
-    return recall_said(None)
+    return recall_said(project, kind)
 
 
 SHOWN_NOTE = "the diff above is exactly what is written"
@@ -274,7 +279,7 @@ def header_lines(*, relative: str, vault: Path, vault_hmac: str, draft: notes.No
         f"  file:     {terminal_safe(relative)}: a new note (no file has that name; nothing "
         "is replaced)",
         f"  note:     type {draft.kind}, machine {draft.machine}, origin {draft.origin}",
-        f"  recall:   {recall or recall_said(draft.project)}",
+        f"  recall:   {recall or recall_said(draft.project, draft.kind)}",
         f"  bytes:    0 -> {len(data)}; lines +{added} -0",
     ]
     return Notice(head, *details_lines(
@@ -384,7 +389,8 @@ def _run(conn: sqlite3.Connection, *, key: bytes, data_dir: Path, vault: Callabl
     header = header_lines(relative=relative, vault=root, vault_hmac=vault_hmac, draft=draft,
                           data=data, added=added,
                           source=request.source, approval_hash_=approval, expires=expires,
-                          recall=recall_line(project, recalled, _context_budget(environ)))
+                          recall=recall_line(project, recalled, _context_budget(environ),
+                                             kind))
     state, means = ask(asker, header, list(shown), approval, asked,
                        button_question=REMEMBER_BUTTON_QUESTION)
     if state != "granted":
@@ -430,7 +436,8 @@ def _apply(conn: sqlite3.Connection, row: _Row, root: Path, name: str,
                                row.relative, project=project)
     finish_note(conn, row, code="ok", state="applied")
     return RememberOutcome("applied", "ok", f"{len(row.data)} bytes", row.call_id, relative,
-                           hashlib.sha256(row.data).hexdigest(), project)
+                           hashlib.sha256(row.data).hexdigest(), project,
+                           row.kind or notes.DEFAULT_TYPE)
 
 
 def outcome_line(outcome: RememberOutcome) -> str:
@@ -438,7 +445,7 @@ def outcome_line(outcome: RememberOutcome) -> str:
     where = terminal_safe(outcome.relative) if outcome.relative else "note"
     if outcome.status == "applied":
         return (f"remembered: {where}, sha256 {outcome.sha256[:12]}, {outcome.detail}; "
-                f"{recall_said(outcome.project)}")
+                f"{recall_said(outcome.project, outcome.kind)}")
     if outcome.status == "not_approved":
         return f"not remembered: {where}: {outcome.code}; nothing was written"
     if outcome.status == "uncertain":

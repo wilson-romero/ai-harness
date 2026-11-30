@@ -61,6 +61,7 @@ from harness.mcp.plan_run import (
     record_verdict,
 )
 from harness.memory.context import ProjectContext, new_nonce
+from harness.memory.recall import Recall
 from harness.providers.base import LLMProvider
 from harness.skills.approvals import Terminal, Verdict, decide
 from harness.text.safe_text import safe_line
@@ -112,6 +113,8 @@ class PlanRequest:
     provider: LLMProvider
     context: ProjectContext | None = None
     attachment: str | None = None
+    # memory-recall: the memory line, the preferences and the start block of turn 1.
+    recall: Recall | None = None
 
 
 @dataclass(frozen=True)
@@ -258,7 +261,7 @@ async def run_plan(request: PlanRequest, *, service: SessionService, conn, view:
         response = await service.ask_plan(
             request.session_id, request.provider, request.question, instructions,
             request.context, attachment=request.attachment,
-            stored_text=f"{PLAN_COMMAND} {request.question}",
+            stored_text=f"{PLAN_COMMAND} {request.question}", recall=request.recall,
         )
     for warning in response.warnings:
         view.say(f"warning: {warning}")

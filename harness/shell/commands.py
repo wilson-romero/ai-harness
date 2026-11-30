@@ -32,6 +32,8 @@ OUTPUT = "output"  # /output: an output style (loop-prompt-economy D6): one of O
 # The same words as `harness.shell.output.STYLES` (a test keeps them equal); this table stays
 # pure data with no import of the flows.
 OUTPUT_STYLES: tuple[str, ...] = ("concise", "normal", "explain")
+RECALL = "recall"  # /recall: on, off, or prefs on|off (memory-recall D8)
+RECALL_WORDS: tuple[str, ...] = ("on", "off", "prefs")
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 
@@ -99,6 +101,11 @@ TABLE: tuple[CommandSpec, ...] = (
                          Option("--project", PROJECT, "the project the note is tagged with "
                                 "(default: the session's)")),
                 raw_rest=True),
+    # memory-recall D8: what of the vault goes to the provider in this session; nothing is sent.
+    CommandSpec("recall", 0, 2, "/recall [on|off|prefs on|off]",
+                "what of the memory goes to the provider in this session: everything (on|off) "
+                "or the preferences you dictated (prefs on|off); nothing is sent",
+                positional=(RECALL,)),
     CommandSpec("skill", 1, None, "/skill NAME [NAME=VALUE ...] [--file NAME=PATH ...]",
                 "run a skill in this session",
                 positional=(SKILL, SKILL_INPUT),
