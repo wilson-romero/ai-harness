@@ -62,7 +62,7 @@ pregunta uno
 6. **¿La instrucción del bucle la desplaza?** Sí, de dos maneras. La única instrucción explícita sobre la forma de la respuesta es la del bucle («responde con texto normal, sin ningún bloque json»), en la zona de instrucciones; la preferencia está en la zona de datos. Y en chat simple, `CONCISE_NOTICE` añade «Si la pregunta pide otra extensión o formato, sigue la pregunta», que tampoco menciona preferencias.
 7. **¿Importa `/output`?** No: lo enviado es idéntico byte a byte (8 906 caracteres) con `/output whole`; `/output` solo cambia lo que se muestra en pantalla (loop-prompt-economy D6).
 
-**Lo que no se pudo verificar:** si Copilot real obedecería la preferencia con otro encuadre. Eso lo dice la demo del corte A con el dueño (tarea A.9), no un mock.
+**Lo que no se pudo verificar:** si Copilot real obedecería la preferencia con otro encuadre. Eso lo dice la demo del corte A con el dueño (tarea A.12), no un mock.
 
 ## Decisiones del dueño ya tomadas (2026-11-29)
 
@@ -223,7 +223,7 @@ Sin el corte B (o con `/recall off`), la línea dice solo la primera parte («mi
 
 **Qué.**
 - `/recall` muestra el estado; `/recall prefs off|on` apaga o enciende la sección de preferencias (corte A); `/recall off|on` apaga o enciende **todo** lo del vault hacia el proveedor en la sesión: preferencias, arranque, bloque del proyecto, línea de memoria y las herramientas `memory.*` del catálogo (corte B; en el corte A, `off` apaga preferencias y arranque). Se guardan en la sesión, como `/output`. No se usa `/memory send off` porque `/memory TERMS` ya es la búsqueda de la persona y `send off` serían dos términos.
-- El panel lateral y `/status`: `memory: N preference(s), start M B, project K note(s) in the last question` y, con el corte B, `memory reads: R in the last question`.
+- El panel lateral y `/status`: `memory: N preference(s), start M B, project K note(s) in the last question` y, con el corte B, `memory reads: R in the last question`; una preferencia omitida por el tope se nombra (decisión 4 del dueño).
 - Al arrancar la conversación con vault configurado y un proveedor no sintético, una línea: «memory: what the vault holds (preferences, start block, project notes and what the model searches or reads) goes to <proveedor> without asking; /recall off stops it for this session». Con el Mock: «(mock is synthetic: nothing leaves this machine)».
 
 **Por qué.** El dueño pidió poder apagarlo por sesión; es el mismo patrón que `/workspace send off` y la línea de `/workspace`. Contar las preferencias en el panel es lo que le habría dicho, en la prueba de hoy, que la nota iba como dato.
@@ -339,8 +339,8 @@ La decisión 3 del dueño: automático, como su sistema, sin caja **solo para no
 
 ## Risks / Trade-offs
 
-- [El modelo sigue sin obedecer con el nuevo encuadre] → la demo del corte A con Copilot real (A.9) lo mide antes de seguir con B; si falla, se prueba la variante «preferencias junto a la pregunta» (D2, alternativa 2) como corrección del mismo corte.
-- [Una preferencia choca con la pregunta] → «gana la pregunta», escrito en el encuadre (pregunta 1 al dueño).
+- [El modelo sigue sin obedecer con el nuevo encuadre] → la demo del corte A con Copilot real (A.12) lo mide antes de seguir con B; si falla, se prueba la variante «preferencias junto a la pregunta» (D2, alternativa 2) como corrección del mismo corte.
+- [Una preferencia choca con la pregunta] → «gana la pregunta», escrito en el encuadre (decisión 1 del dueño, contestada).
 - [El arranque se repite en cada pregunta] → topes pequeños y medidos; el envío único queda para `prompt-economy` D4. **Límite:** hasta entonces, unos 0,7–4,5 KB más por pregunta.
 - [Con vault configurado, todo mensaje es el agente] → unos 4,7 KB de instrucciones en cada pregunta. **Límite:** `/recall off` y una carpeta de trabajo apagada no lo quitan si hay otras herramientas en la lista local.
 - [`memory.read` con nombres Unicode] → validación de la ruta antes de abrir y lector confinado; en Windows, NOT RUN.
@@ -353,9 +353,17 @@ Corte A: una migración que añade a `sessions` las columnas del interruptor (`r
 
 ## Decisiones del dueño
 
-Las decisiones 1–5 del 2026-11-29 están arriba y no se vuelven a preguntar. Quedan cuatro preguntas, todas sobre lo que se puede juzgar tras una prueba de `/remember`:
+Las decisiones 1–5 del 2026-11-29 están arriba. Las cuatro preguntas que dejaba abiertas este diseño las **contestó el dueño** el mismo 2026-11-29, en diálogo con el coordinador. Las cuatro coinciden con la respuesta recomendada y ya no están abiertas:
 
-1. **Si una preferencia choca con lo que pides en la pregunta, ¿quién gana?** Por ejemplo, dictaste «máximo tres líneas» y hoy pides «explícame esto con detalle». **Recomiendo que gane la pregunta de hoy:** la preferencia es lo de siempre, la pregunta es lo de ahora. Si dices que gane la preferencia, solo cambia una frase del encuadre.
-2. **¿Dónde vale una preferencia que dictas dentro de un proyecto?** Hoy `/remember` en una sesión de `demo-alpha` la etiqueta con ese proyecto. **Recomiendo:** que valga solo en ese proyecto, y que para que valga en todas uses `/remember --global` (o la dictes en una sesión sin proyecto). Así una regla de un cliente no se cuela en otro.
-3. **Las notas que el harness capture solo, en el futuro (las del curador automático), ¿pueden convertirse en preferencias?** **Recomiendo que no:** se buscan y se envían como datos, pero solo se obedece lo que dictas tú con `/remember`. Si una te gusta, la dictas y pasa a preferencia.
-4. **¿Te bastan unas 10 preferencias cortas (1 500 bytes) a la vez?** Cada una va en cada pregunta y cuesta tiempo de envío. **Recomiendo empezar con 1 500 bytes** y que el panel te diga si alguna se queda fuera; si pasa, se sube.
+1. **Una preferencia choca con lo que pide la pregunta de hoy → gana la pregunta de hoy.** La preferencia es el comportamiento por defecto. En código: la frase «Si una choca con lo que pide la pregunta de hoy, gana la pregunta» del encuadre (D2) y el requisito «La sección de preferencias se encuadra como preferencias, fuera de los datos».
+2. **`/remember` dentro de un proyecto → vale solo en ese proyecto; `/remember --global` vale para todos.** En código: el filtro por `tags` de D1 y el escenario «Una preferencia de otro proyecto no entra». `/remember` no cambia: ya etiqueta con el proyecto de la sesión y ya tiene `--global`.
+3. **Notas del curador automático → solo conocimiento, nunca órdenes.** Se cargan y se buscan («úsalas antes de inventar»: D6, D7, D10). Solo las notas dictadas con `/remember` son preferencias (D1: `origin: owner` y su fila `applied`). En la hoja de ruta, una nota `origin: model` nunca es preferencia, y el dueño no tiene que «promoverla»: si quiere que una mande, la dicta.
+4. **Tope → unas 10 preferencias cortas (1 500 B), y el panel dice cuál se quedó fuera.** En código: D3. El cambio respecto a lo escrito antes es que el panel y `/status` **nombran** las omitidas (su título, saneado y redactado), además de contarlas. Requisito «La sección tiene su propio tope y lo dice».
+
+## Problema conocido de la prueba del dueño: `/new <proyecto>` deja la sesión sin carpeta de trabajo
+
+**Qué pasó.** En la conversación, `/new demo-alpha` crea una sesión nueva y dice «workspace: - (another session: it starts without a work folder)» (`harness/shell/conversation.py`, línea 774). Sin carpeta de trabajo y sin ninguna otra herramienta en la lista local, el catálogo queda vacío, y un mensaje normal va como **chat simple** (`_agent` devuelve `None`), no como agente. La medida del «Diagnóstico» lo reprodujo: con `/workspace` antes de `/new`, el envío no tenía reglas del plan; hubo que poner `/workspace` después.
+
+**Qué se hace aquí.**
+- **Corte B lo resuelve en lo que importa a la memoria.** Con vault configurado y `/recall` encendido, el catálogo siempre tiene `memory.*` (D12), así que un mensaje es el agente aunque la sesión no tenga carpeta de trabajo. Tarea B.11 con su oráculo.
+- **No es objetivo de este change que la carpeta de trabajo pase de una sesión a otra.** Que cada sesión empiece sin carpeta es una decisión de `workspace-tools`: la carpeta y su permiso de envío son de la sesión, y heredarlos en silencio ampliaría lo que una sesión nueva lee y envía sin que la persona lo pida. Si el dueño quiere que `/new` la conserve, va en un change de `workspace-tools`. Hasta entonces el runbook dice que hay que volver a escribir `/workspace <carpeta>` tras `/new`, y el corte A añade una línea tras `/new`: «this session has no work folder: a message goes as plain chat unless another tool is offered; /workspace <folder> sets one» (tarea A.11).

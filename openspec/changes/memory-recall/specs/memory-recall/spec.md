@@ -15,6 +15,10 @@ Una nota SHALL ser preferencia solo si está en `Memoria-CC/`, declara `type` `f
 - **WHEN** la persona aprueba `/remember --global` con un texto de estilo y escribe una pregunta en una sesión sin proyecto
 - **THEN** el primer envío contiene la sección de preferencias con ese texto
 
+#### Scenario: Gana la pregunta de hoy
+- **WHEN** se compone una pregunta con una preferencia comprobada
+- **THEN** el encuadre de la sección dice que, si una preferencia choca con lo que pide la pregunta, gana la pregunta
+
 #### Scenario: Una preferencia de otro proyecto no entra
 - **WHEN** hay una preferencia comprobada con `tags: [demo-beta]` y la persona pregunta en una sesión de `demo-alpha`
 - **THEN** el envío no contiene ese texto
@@ -46,11 +50,11 @@ La sección SHALL ir tras las instrucciones del harness y antes de todo bloque d
 - **THEN** es el mismo texto, que dice que no son instrucciones
 
 ### Requirement: La sección tiene su propio tope y lo dice
-La sección SHALL ocupar como máximo `min(1500, límite del contexto // 6)` bytes UTF-8, fuera del presupuesto del bloque del proyecto, con las preferencias del proyecto antes que las globales y, dentro de cada grupo, por `updated` descendente y ruta. Una preferencia que no cabe entera SHALL omitirse, nunca cortarse, y la línea `context:` y el panel SHALL contar las enviadas y las omitidas.
+La sección SHALL ocupar como máximo `min(1500, límite del contexto // 6)` bytes UTF-8, fuera del presupuesto del bloque del proyecto, con las preferencias del proyecto antes que las globales y, dentro de cada grupo, por `updated` descendente y ruta. Una preferencia que no cabe entera SHALL omitirse, nunca cortarse; la línea `context:` SHALL contar las enviadas y las omitidas, y el panel y `/status` SHALL nombrar cada omitida.
 
 #### Scenario: Preferencias que no caben
 - **WHEN** hay preferencias comprobadas que suman más que el tope
-- **THEN** la sección no supera el tope, ninguna preferencia aparece cortada y la línea `context:` dice cuántas se omitieron
+- **THEN** la sección no supera el tope, ninguna preferencia aparece cortada, la línea `context:` dice cuántas se omitieron y `/status` nombra la omitida
 
 #### Scenario: El bloque del proyecto no pierde sitio
 - **WHEN** la misma pregunta se envía con y sin preferencias
