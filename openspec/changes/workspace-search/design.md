@@ -144,6 +144,21 @@ La revisión no encontró fugas de confinamiento ni de contenido. Cada hallazgo 
 - **6. La carrera del recorrido.** La carpeta se lista por un descriptor abierto con `O_NOFOLLOW | O_DIRECTORY` cuya identidad (`st_dev`, `st_ino`) es la de su `lstat` del recorrido; donde no hay listado por descriptor (Windows), la identidad se comprueba otra vez después de listar. Unas veinte líneas; lo que queda abierto en Windows está en la deuda 19.
 - **Migración.** `/undo` (#56) se fusiona antes y se queda la 015; la de este change pasa a ser la 016.
 
+### D11. `.`, `./` y `""` como `path` opcional son la carpeta entera (prueba del dueño, 2026-11-30)
+
+**Qué pasó.** Con Copilot real, un plan se rechazó con `plan refused: argument_invalid (step buscar_calc): argument path does not meet its declared type or limits; nothing was run`. El modelo puso en `path` algo que `PATH_PATTERN` no acepta para decir «toda la carpeta»; el valor exacto no se pudo copiar, y lo más probable es `.`, `./` o `""`. La corrección que recibió el modelo solo repetía que el argumento no cumplía sus límites.
+
+**Qué.**
+- En las herramientas cuyo `path` es opcional (`list`, `glob`, `grep`), exactamente `""`, `.` y `./` se quitan del paso antes de cualquier comprobación (`WorkspaceServer.plan_arguments`, que el lector del plan llama solo para un servidor interno): es lo mismo que no poner `path`. Lo que se muestra, se resume con hash, se aprueba y se ejecuta es el paso sin `path`. Cualquier otro valor (`..`, `/`, `~`, `./src`, `.//`, con blancos) se comprueba como antes y se rechaza; un `path` obligatorio (`read`, `write`, `edit`) no se toca; un `path` que no es texto, tampoco.
+- La corrección tras un `argument_invalid` de `path` añade una línea fija: «Un path válido es relativo a la carpeta de trabajo, sin ./ ni / al principio y sin .. (por ejemplo src/app.py); para toda la carpeta, omite path.»
+- La descripción de `glob` y `grep` en el catálogo termina en «; no path: the whole folder» (27 caracteres cada una; `list` ya lo decía).
+
+**Por qué.** Es lo que un modelo escribe con naturalidad para «aquí», y no amplía nada: el paso resultante es uno que ya se aceptaba. El paso sigue siendo una lectura por regla con todos sus argumentos acotados (code-mode A3-12): se quita un argumento, no se añade ninguno.
+
+**Alternativas consideradas y rechazadas.** *Ampliar `PATH_PATTERN` para aceptar `.`*: lo aceptaría también en `read`, `write`, `edit` y `cwd`, y dentro de rutas (`src/./x`). *Normalizar en la política del gateway*: la política es la de todos los servidores MCP; el sentido de `.` es de la carpeta de trabajo. *Normalizar al ejecutar*: lo aprobado y lo ejecutado serían dos textos distintos.
+
+**Impacto.** Spec `workspace-search`: escenario «La carpeta entera como path». `InternalServer.plan_arguments` (por defecto no cambia nada), `plan._spelled`, `loop.PATH_HINT`. Sin migración. **Límite:** si el valor de la prueba fue otro (por ejemplo una ruta absoluta), se sigue rechazando, ahora con una corrección que dice cómo es una ruta válida.
+
 ## Riesgos / límites
 
 - [El proceso buscador hereda la cuenta de la persona y podría leer cualquier fichero] → su código es una constante del harness, solo lee su entrada estándar y escribe números; lo arranca `sys.executable` con `-I -S`, sin shell. **Límite:** si alguien puede cambiar el intérprete del entorno, ya puede cambiar el harness.

@@ -401,6 +401,7 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         if item.id in seen:
             return Refusal("duplicate_step_id", f"step id {item.id} is used twice", item.id)
         seen.add(item.id)
+    model = model.model_copy(update={"steps": [_spelled(item, config) for item in model.steps]})
     steps: list[PlanStep] = []
     for item in model.steps:
         if any(isinstance(v, dict) and REFERENCE_KEY in v for v in item.args.values()):
@@ -431,6 +432,17 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
                                      "propose the next one after seeing its result")
     whole = canonical_json(model.model_dump(mode="python"))
     return Plan(model.nonce, tuple(steps), whole, plan_hash(whole))
+
+
+def _spelled(item: _StepModel, config: LoadedConfig) -> _StepModel:
+    """The step with the arguments its internal server reads the same way spelled as it
+    checks them (`InternalServer.plan_arguments`), so that what is shown, hashed and run is
+    one thing. An MCP server's step is never changed."""
+    server = config.servers.get(item.server)
+    if not isinstance(server, InternalServer):
+        return item
+    arguments = server.plan_arguments(item.tool, item.args)
+    return item if arguments is item.args else item.model_copy(update={"args": dict(arguments)})
 
 
 def _clean(text: str) -> str:

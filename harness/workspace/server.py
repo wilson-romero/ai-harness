@@ -24,7 +24,7 @@ import hmac
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +62,10 @@ if TYPE_CHECKING:
 # version; `main.py workspace read` reads any name the confinement accepts.
 PATH_PATTERN = r"\.?[A-Za-z0-9_][A-Za-z0-9._-]*(/\.?[A-Za-z0-9_][A-Za-z0-9._-]*)*"
 PATH_MAX_CHARS = BOUNDED_STRING_MAX_LENGTH
+# How a plan may name the work folder itself where `path` is optional: the same as leaving
+# `path` out (workspace-search, owner's trial). Exactly these three; `..`, `/`, `~` and the
+# rest are checked against PATH_PATTERN as before.
+WHOLE_FOLDER = frozenset({"", ".", "./"})
 MAX_OFFSET = 1_000_000
 RESULT_MAX_BYTES = READ_MAX_OUTPUT_BYTES + 1024  # the rows plus the harness's two lines
 FOLDER_DOMAIN = b"ai-harness/workspace-folder/v1\n"
@@ -126,7 +130,8 @@ TOOLS: dict[str, ToolEntry] = {
         "operation": "read",
         "auto_read": True,
         "max_result_bytes": RESULT_MAX_BYTES,
-        "description": "files whose path matches (* ? **; without / at any depth)",
+        "description": "files whose path matches (* ? **; without / at any depth); "
+                       "no path: the whole folder",
         "arguments": {
             "pattern": {**_GLOB, "required": True},
             "path": {**_PATH, "required": False},
@@ -136,7 +141,8 @@ TOOLS: dict[str, ToolEntry] = {
         "operation": "read",
         "auto_read": True,
         "max_result_bytes": RESULT_MAX_BYTES,
-        "description": "lines matching a Python regex in text files; glob filters them",
+        "description": "lines matching a Python regex in text files; glob filters them; "
+                       "no path: the whole folder",
         "arguments": {
             "pattern": {"type": "string", "max_length": PATTERN_MAX_CHARS,
                         "pattern": REGEX_PATTERN, "required": True},
@@ -285,6 +291,19 @@ class WorkspaceServer(InternalServer):
         elif runs:  # the agent's view (code-run D11): the reads, the writes and `run`
             self.tools = {**TOOLS, RUN_TOOL: RUN_ENTRY}
             self.run_tools = frozenset({RUN_TOOL})
+
+    def plan_arguments(self, tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+        """workspace-search, owner's trial: for a tool whose `path` is optional (list, glob,
+        grep), exactly `""`, `.` and `./` are the work folder itself, as when `path` is left
+        out, so they are dropped before the checks. Any other value is checked as written; a
+        required `path` (read, write, edit) is never touched."""
+        entry = self.tools.get(tool)
+        spec = entry.arguments.get("path") if entry is not None else None
+        value = arguments.get("path")
+        if spec is None or spec.required or not isinstance(value, str) \
+                or value not in WHOLE_FOLDER:
+            return arguments
+        return {name: given for name, given in arguments.items() if name != "path"}
 
     def bound(self) -> dict[str, Any]:
         return {"internal": SERVER, "folder": self.folder}

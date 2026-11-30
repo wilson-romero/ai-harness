@@ -87,8 +87,10 @@ def test_the_catalogue_offers_both_searches_in_short_lines_without_the_path(conn
                                     writes=False)
     lines = build_catalogue(view).lines
     searches = [line for line in lines if line.startswith(("workspace.glob", "workspace.grep"))]
-    # Measured (tasks 3.1): 242 and 295 characters, no longer than read's own line (304).
-    assert [len(line) for line in searches] == [242, 295]
+    # Measured (tasks 3.1): 242 and 295 characters, no longer than read's own line (304);
+    # tasks 8.3: 269 and 322 with the clause that says no path is the whole folder.
+    assert [len(line) for line in searches] == [269, 322]
+    assert all(line.endswith("; no path: the whole folder") for line in searches)
     assert len("\n".join(lines)) < MAX_CATALOGUE_CHARS
 
 
