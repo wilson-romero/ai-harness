@@ -33,6 +33,8 @@ Un asistente personal sobre Copilot Web. Hace tres cosas, que se entregan en est
 
 La verificación completa (`scripts/verify.sh`, incluidos los tests marcados `edge`) pasó sobre `develop` `a9c51fe` el 2026-11-27: 2555 tests pasados y 2 omitidos.
 
+Esta sección es la foto de `a9c51fe`. El estado de cada paso, puesto al día sobre `develop` = `c3e288b` (2026-11-29), está en la columna «Estado» de las tablas de «Orden de trabajo»; lo que allí dice «fusionado» ya no está «en curso».
+
 **En `develop`:**
 
 - La conversación a pantalla completa (`main.py chat`): botones de aprobación con guarda, bloques plegables, espaciado, tablas y respuestas enteras, autocompletado y comandos cortos.
@@ -106,34 +108,34 @@ Cada hito termina en algo que el dueño puede usar. Dentro de un hito, los pasos
 
 | Paso | Qué | Estado |
 |---|---|---|
-| 1.1 | Lecturas por regla, sin caja (`code-mode` A2) | En curso, sin fusionar; falta la revisión independiente |
-| 1.2 | Lazo con vueltas, tope y turno de cierre (`code-mode` A3) | En curso, sin fusionar |
-| 1.3 | Velocidad V1: sin recarga y fin de respuesta por señal | Por empezar |
+| 1.1 | Lecturas por regla, sin caja (`code-mode` A2) | Hecho (fusionado con `feature/code-mode-loop`) |
+| 1.2 | Lazo con vueltas, tope y turno de cierre (`code-mode` A3) | Hecho (fusionado con `feature/code-mode-loop`; deltas del bucle en `loop-prompt-economy`, PR #62) |
+| 1.3 | Velocidad V1: sin recarga y fin de respuesta por señal | Hecho salvo el fin rápido (2026-11-29): la pestaña reutilizada, medida en la página real (total por pregunta 11 520 → 6967 ms); el fin por señal no se aceptó porque la sonda no leía los prompts 5 y 6 al final de una conversación larga (`bugfix/probe-long-prompts`, `copilot-turn-speed` D12); se repite la medida tras ese arreglo. La pestaña reutilizada cuenta como hecha solo con el arreglo del mismo PR que lee la respuesta por su elemento y no por un índice recordado (en una conversación larga de una página que desmonta turnos, una pregunta podía acabar `uncertain`; D12) |
 | 1.4 | Sonda de `/mode` en la página real, con el dueño (`response-mode` 8.1) | Pendiente del dueño |
-| 1.5 | Medición con Copilot real (`code-mode` A4, tramo 3): ¿escribe planes válidos?, ¿cuánto tarda una tarea de tres vueltas? | Por empezar |
+| 1.5 | Medición con Copilot real (`code-mode` A4, tramo 3): ¿escribe planes válidos?, ¿cuánto tarda una tarea de tres vueltas? | Hecho (2026-11-28/29, a mano): **go**. `/plan` válido a la primera en todos los casos probados; `/agent` en 2 envíos, 14 s con la pestaña reutilizada (36 s sin ella). Recibo en `code-mode` 5.4 |
 
 **Punto de control tras 1.5.** Si Copilot no escribe planes fiables, se cambia a una acción por turno (el mismo código, con más vueltas) o se abre V4. La decisión se toma **antes** de invertir en los hitos 2 a 4.
 
 ### Hito 2 · Agente de código
 
-| Paso | Qué |
-|---|---|
-| 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo, en una rama), y esas lecturas en el catálogo del lazo |
-| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. **En rama, sin fusionar (2026-11-28):** change `workspace-write` (tramo B3) en `feature/workspace-write`: `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3. **Forma final en rama, sin fusionar (2026-11-29):** change `agent-by-default` en `feature/agent-by-default` (decisión del dueño: «escribo sin `/plan` ni `/agent`»): un mensaje normal es el agente, que lee y propone cambios, cada uno con su caja; `/agent` es su alias y `/plan` el modo plan, que no escribe |
-| 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). **`/undo` en rama, sin fusionar (2026-11-28):** change `workspace-undo` (tramo B4) en `feature/workspace-undo`: la última escritura de `/plan` en la sesión, con su caja, un nivel, sin borrar (migración 015). **Buscar, en rama, sin fusionar (2026-11-28):** change `workspace-search` (tramo B5) en `feature/workspace-search`: `workspace.glob` y `workspace.grep` en `/plan` y `/agent`, por regla, con el patrón en un proceso que se mata si tarda (migración 016) |
-| 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) |
-| 2.4b | Instalar servidores MCP stdio con `/mcp add` y dos cajas, índice de solo nombres y `mcp.describe` (`mcp-install`, corte A; solo planificación en `feature/mcp-install`, 2026-11-29) |
-| 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) |
+| Paso | Qué | Estado |
+|---|---|---|
+| 2.1 | Carpeta de trabajo y lectura de ficheros (`workspace-tools`, primer tramo), y esas lecturas en el catálogo del lazo | Hecho (fusionado) |
+| 2.2 | Crear y editar con el diff exacto y aprobación; leer antes de editar; sin borrar ni mover. Change `workspace-write` (tramo B3): `/plan` y `main.py workspace write\|edit`, una caja por fichero, copia previa guardada para el `/undo` de 2.3. Forma final: change `agent-by-default` (decisión del dueño: «escribo sin `/plan` ni `/agent`»): un mensaje normal es el agente, que lee y propone cambios, cada uno con su caja; `/agent` es su alias y `/plan` el modo plan, que no escribe | Hecho: `workspace-write` fusionado (PR #51) y `agent-by-default` fusionado (PR #60); crear y editar probado a mano con Copilot real el 2026-11-29 |
+| 2.3 | `/undo` de un nivel; buscar (`grep`, `glob`). Change `workspace-undo` (tramo B4): la última escritura en la sesión, con su caja, un nivel, sin borrar (migración 015). Change `workspace-search` (tramo B5): `workspace.glob` y `workspace.grep` por regla, con el patrón en un proceso que se mata si tarda (migración 016) | Hecho: `/undo` fusionado (PR #56) y la búsqueda fusionada (PR #55) |
+| 2.4 | Ejecutar: `/run` y órdenes de una tabla fija (`code-run`) | En revisión: PR #63, abierto, sin fusionar |
+| 2.4b | Instalar servidores MCP stdio con `/mcp add` y dos cajas, índice de solo nombres y `mcp.describe` (`mcp-install`, corte A) | Solo planificación fusionada (PR #58); el código, por empezar |
+| 2.5 | Velocidad V2 (leer en bloque, referencias entre pasos) y V3 (respuesta en vivo, progreso) | Por empezar |
 
 ### Hito 3 · Que aprenda y se adapte
 
-| Paso | Qué |
-|---|---|
-| 3.1 | Estudio de `claude-memory-system`: correspondencia pieza a pieza (estructura, formatos, captura, curación) |
-| 3.2 | Hooks: observar y bloquear, como programas externos ([estudio de hooks](../estudios/2026-11-27-hooks.md)) |
-| 3.3 | `/remember` y captura al cerrar la sesión: el harness propone notas, el dueño las aprueba y se escriben con el formato de su sistema |
-| 3.4 | Curación asistida («Sueño»), con aprobación |
-| 3.5 | `AGENTS.md` de la carpeta como datos; modos plan y build. **Los modos, en rama (2026-11-29):** `agent-by-default` adelanta los modos: build es el mensaje normal y plan es `/plan` |
+| Paso | Qué | Estado |
+|---|---|---|
+| 3.1 | Estudio de `claude-memory-system`: correspondencia pieza a pieza (estructura, formatos, captura, curación) | Hecho (fusionado, PR #57) |
+| 3.2 | Hooks: observar y bloquear, como programas externos ([estudio de hooks](../estudios/2026-11-27-hooks.md)) | Por empezar |
+| 3.3 | `/remember` y captura al cerrar la sesión: el harness propone notas, el dueño las aprueba y se escriben con el formato de su sistema | `/remember` dictado por el dueño fusionado (`memory-remember` T1, PR #61); la captura al cerrar, por empezar |
+| 3.4 | Curación asistida («Sueño»), con aprobación | Por empezar |
+| 3.5 | `AGENTS.md` de la carpeta como datos; modos plan y build. `agent-by-default` adelanta los modos: build es el mensaje normal y plan es `/plan` | Los modos, fusionados (PR #60); `AGENTS.md`, por empezar |
 
 ### Hito 4 · Rutina diaria
 

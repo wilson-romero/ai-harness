@@ -9,10 +9,12 @@ full text of every reply. Headless Edge, temporary profile, nothing real.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
 import pytest
+from playwright.async_api import Locator
 
 from harness.browser.edge import EdgeLauncher
 from harness.config import Settings
@@ -716,3 +718,61 @@ async def test_a_declined_tab_that_reloads_into_a_page_never_ready_says_what_it_
     assert "not ready in time" in detail and "nothing was sent" in detail
     assert "ended by HARNESS_COPILOT_READY_TIMEOUT_S" in detail and "user turns" in detail
     assert copilot_app.prompt_count == 1  # only the first question was sent
+
+
+# bugfix/probe-long-prompts, review of b69f6bf, finding 3: a page that keeps four questions and
+# answers and removes the oldest while it replies (`keep_pairs=4`, at submit, with the new
+# answer, or once the reply ended). The reply moves one place up after it was found; whatever
+# the provider reads of it afterwards (the tab it remembers for reuse, the check after a fast
+# end) has to be that reply, never the turn now at its old index. Five sessions of six
+# questions each, to catch the race.
+
+
+@pytest.mark.parametrize("reuse", ["on", "off"])
+@pytest.mark.parametrize("unmount_at", ["submit", "reply", "end"])
+async def test_a_page_that_unmounts_old_turns_answers_every_question_whole(
+        talk, copilot_app, data_dir, unmount_at, reuse):
+    measured(data_dir)
+    outcomes = []
+    async with talk(copilot_app.url(keep_pairs="4", unmount_at=unmount_at),
+                    HARNESS_COPILOT_REUSE_TAB=reuse) as t:
+        for session in range(5):
+            s = t.session(f"S{session}")
+            for n in range(1, 7):
+                prompt = f"sesion {session} pregunta {n} ZQX-END-{n}"
+                r = await t.ask(s, prompt)
+                outcomes.append((session, n, r.status, r.text == make_reply(prompt), r.detail))
+    bad = [o for o in outcomes if o[2] is not RequestStatus.COMPLETED or not o[3]]
+    assert not bad, bad
+    assert copilot_app.prompt_count == 30
+    if reuse == "on":
+        assert [x.path for x in t.timings].count("reuse") >= 5 * 5 - 5, t.paths()
+
+
+@pytest.mark.parametrize("unmount_at", ["reply", "end"])
+async def test_a_turn_that_moves_while_it_is_taken_is_taken_again(
+        talk, copilot_app, data_dir, monkeypatch, unmount_at):
+    """The same race, widened: every element is taken 300 ms after its index was found, so the
+    page removes the oldest pair in between. An index then names nothing (a Locator would
+    wait 30 s) or another turn; the provider takes the turn again, never waits for it (the
+    gate of 4866c77 caught it once on the new user turn, `[end-off]`)."""
+    measured(data_dir)
+    taken = Locator.element_handle
+
+    async def slow(self, *args, **kwargs):
+        await asyncio.sleep(0.3)
+        return await taken(self, *args, **kwargs)
+
+    monkeypatch.setattr(Locator, "element_handle", slow)
+    outcomes = []
+    async with talk(copilot_app.url(keep_pairs="4", unmount_at=unmount_at, chunk_ms="120"),
+                    HARNESS_COPILOT_REUSE_TAB="off") as t:
+        s = t.session("S")
+        for n in range(1, 7):
+            prompt = f"pregunta {n} ZQX-END-{n}"
+            r = await t.ask(s, prompt)
+            outcomes.append((n, r.status, r.text == make_reply(prompt), r.detail))
+    bad = [o for o in outcomes if o[1] is not RequestStatus.COMPLETED or not o[2]]
+    assert not bad, bad
+    assert copilot_app.prompt_count == 6
+

@@ -238,3 +238,28 @@ El paso `speed` SHALL escribir una regla de fin rápido solo en una medida compl
 #### Scenario: Con `--only` no hay regla aceptada
 - **WHEN** el coordinador ejecuta `speed --only 5,6` y la regla se cumple en los dos envíos
 - **THEN** el resumen dice «met 2/2, early 0, … (--only: not judged)» y no dice «valid»
+
+### Requirement: La sonda juzga el turno que lee el proveedor
+En cada envío de las reglas de `speed`, el turno que la sonda juzga SHALL ser el que lee el proveedor: la primera respuesta después del turno de usuario nuevo, encontrada con la misma búsqueda, nunca uno elegido por cuántos turnos hay. Un envío que no lee ningún turno SHALL decir qué sigue al turno de usuario solo con etiquetas, roles, nombres de atributos y recuentos.
+
+#### Scenario: Una lista que desmonta turnos antiguos al responder
+- **WHEN** la página conserva solo cuatro preguntas y respuestas y quita la más antigua mientras responde, y los seis prompts fijos van en una conversación con `--only 1,2,3,4,5,6`
+- **THEN** los envíos 5 y 6 leen la respuesta del proveedor, tienen su marcador y se asientan, aunque la cuenta de turnos de asistente no pase de la de antes de enviar
+
+#### Scenario: Un envío que no lee ningún turno dice qué sigue a la pregunta
+- **WHEN** la respuesta aparece en un elemento que el localizador de turnos de asistente no reconoce
+- **THEN** el envío termina sin leer turno y su línea dice los turnos de usuario y de asistente y, por cada elemento que sigue al turno de usuario, su etiqueta, los nombres de sus atributos y sus recuentos, sin texto, clases ni valores de la página
+
+### Requirement: Los prompts largos en su propia conversación
+En cada ronda de las reglas de `speed`, los prompts 5 (respuesta larga por fases) y 6 (búsqueda con citas) SHALL ir en una conversación nueva distinta de la de los prompts 1 a 4, sin cambiar el número de envíos anunciado.
+
+#### Scenario: Los prompts largos en su propia conversación
+- **WHEN** el coordinador ejecuta `speed --questions 2` y pulsa Enter
+- **THEN** en cada ronda la página recibe los prompts 1 a 4 en una conversación nueva y los prompts 5 y 6 en otra, y el total de envíos es el anunciado
+
+### Requirement: La respuesta se lee por su elemento
+El proveedor y la sonda SHALL leer la respuesta por su elemento, tomado después de encontrarla por orden del documento, nunca por un índice recordado; una lectura de un elemento que la página quitó SHALL contar como no leída, sin esperar el plazo de un localizador.
+
+#### Scenario: Una conversación larga en una pestaña reutilizada
+- **WHEN** la página conserva solo cuatro preguntas y respuestas y quita la más antigua al terminar cada respuesta, y el coordinador hace seis preguntas en una sesión con la pestaña reutilizada encendida o apagada
+- **THEN** las seis preguntas terminan completas con su respuesta entera, ninguna `uncertain`

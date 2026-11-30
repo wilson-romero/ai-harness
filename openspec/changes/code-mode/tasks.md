@@ -635,6 +635,10 @@ Wilson ejecutó `develop` = `02b2c09` en Windows 11: 21 tests y una demo de este
   - Oráculo: planes válidos a la primera, motivos de rechazo según `REFUSAL_REASONS` y tiempos.
   - Recibo: lo aporta Wilson; las cifras van al design, con fecha.
 - [ ] 5.3 Con las cifras, revisar las decisiones 1 y 4 de «Decisiones que quedan para el dueño».
+- [x] 5.4 (dueño) A4 a mano con Copilot real, en el harness (no la sonda de 5.1 y 5.2, que siguen sin hacer): ¿escribe Copilot planes válidos?, ¿cuánto tarda `/agent`? Oráculo: el validador del plan (válido a la primera o el motivo de `REFUSAL_REASONS`), los ficheros de la carpeta de trabajo tras aprobar o rechazar, y el tiempo que ve el dueño.
+  - Recibo (dueño, 2026-11-28, macOS, página real; solo cifras, sin contenido): `/plan` **3/3 válidos a la primera** (un paso; dos pasos; `workspace.read`); el bucle `/agent` terminó en **2 envíos**, **36 s** sin la pestaña reutilizada.
+  - Recibo (dueño, 2026-11-29, macOS, página real; solo cifras): `/plan` con `workspace.write` creó un fichero y con `workspace.edit` editó uno, cada uno tras su aprobación; rechazar no escribió nada; los planes, válidos a la primera; `/agent` con la pestaña reutilizada (`HARNESS_COPILOT_REUSE_TAB=on`), 2 envíos: **14 s** (36 s el día anterior sin ella).
+  - Punto de control del plan por hitos (paso 1.5): **go**, el mismo formato de plan sirve con Copilot real. 5.2 (diez tareas fijas, con tiempos medidos) queda para una vuelta con presupuesto.
 
 ## 6. Tramo 4 · El resultado vuelve al modelo con una orden explícita
 

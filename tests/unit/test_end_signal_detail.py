@@ -213,6 +213,8 @@ def test_an_early_rule_says_why(probe):
     ("cib-message/x", "cib-message/x"),
     ("div/span Hello", "<unsafe>"),
     ("div/span[Hola]", "<unsafe>"),
+    ("div/span[hola]", "<unsafe>"),  # a role the page made up: not of the ARIA list
+    ("div/section[log]/span[status]", "div/section[log]/span[status]"),
     ("/".join(["div"] * 9), "<unsafe>"),
     (None, None),
     (42, "<unsafe>"),
@@ -234,3 +236,93 @@ def test_the_summary_says_why_each_send_did_not_settle_and_holds_no_text(probe):
     assert "phase (ms" not in text  # an --only run has no variants to tabulate
     for word in ("tick0", "tick21", "a b END"):
         assert word not in text
+
+
+# -- the turn the probe reads is the provider's (bugfix/probe-long-prompts) ---------------------
+
+
+def test_the_probe_finds_the_reply_with_the_providers_own_code(probe):
+    """What the probe judges is what the provider reads: the reply is found by the provider's
+    function (the first answer after the new user turn), not by a copy or by a count."""
+    from harness.providers import copilot_web
+
+    assert probe.reply_turn is copilot_web.reply_turn
+    assert not hasattr(probe, "NEW_USER_JS") and not hasattr(probe, "ANSWER_AFTER_JS")
+    assert not hasattr(probe, "provider_turn")  # the old second search, now the same one
+    # Every read of the reply goes to its element, never to an index (review of b69f6bf).
+    assert probe.reply_element is copilot_web.reply_element
+    assert probe.holds_control is copilot_web.holds_control
+
+
+def test_the_long_prompts_go_in_a_conversation_of_their_own(probe):
+    """Each round: prompts 1 to 4 in one new conversation, 5 and 6 in another (run C,
+    2026-11-29: as the 5th and 6th turns of one conversation they were never read). The
+    sends of the smallest run that still writes stay 10."""
+    assert probe.END_CONVERSATIONS == ((0, 1, 2, 3), (4, 5))
+    flat = [i for group in probe.END_CONVERSATIONS for i in group]
+    assert sorted(flat) == list(range(len(probe.SPEED_PROMPTS)))
+    assert probe.speed_sends(2, rounds=1, headless=False) == 10
+    assert probe.speed_sends(2, rounds=1, headless=False, deep=True) == 12
+
+
+@pytest.mark.parametrize("raw, kept", [
+    ({"level": 0, "name": "div", "attrs": ["aria-busy", "class"], "elements": 2, "chars": 40,
+      "assistant_turns": 0},
+     {"level": 0, "name": "div", "attrs": ["aria-busy", "class"], "elements": 2, "chars": 40,
+      "assistant_turns": 0}),
+    ({"level": 2, "name": "section[region]", "attrs": ["data-testid"], "elements": 9,
+      "chars": 0, "assistant_turns": 3},
+     {"level": 2, "name": "section[region]", "attrs": ["data-testid"], "elements": 9,
+      "chars": 0, "assistant_turns": 3}),
+    ({"level": 0, "name": "div Hello", "attrs": [], "elements": 1, "chars": 1,
+      "assistant_turns": 0},
+     {"level": 0, "name": "<unsafe>", "attrs": [], "elements": 1, "chars": 1,
+      "assistant_turns": 0}),
+    ({"level": 0, "name": "div", "attrs": ["class", "data-x=1", "Title", "a" * 60],
+      "elements": 1, "chars": 1, "assistant_turns": 0},
+     {"level": 0, "name": "div", "attrs": ["class", "<unsafe>"], "elements": 1, "chars": 1,
+      "assistant_turns": 0}),
+    ({"level": "0", "name": "div", "attrs": "class", "elements": -1, "chars": 1.5,
+      "assistant_turns": None},
+     {"level": None, "name": "div", "attrs": ["<unsafe>"], "elements": None, "chars": None,
+      "assistant_turns": None}),
+    ({"level": 0, "name": "div[madeup]", "attrs": [], "elements": 1, "chars": 1,
+      "assistant_turns": 0},
+     {"level": 0, "name": "<unsafe>", "attrs": [], "elements": 1, "chars": 1,
+      "assistant_turns": 0}),
+    ("div", None),
+])
+def test_only_names_and_counts_of_what_follows_the_user_turn_are_kept(probe, raw, kept):
+    assert probe.safe_entry(raw) == kept
+
+
+def test_a_structure_from_the_page_is_cut_and_checked(probe):
+    raw = {"user_turns": 4, "assistant_turns": 4, "new_user_turn": True,
+           "after_user": [{"level": 0, "name": "div", "attrs": [], "elements": 1, "chars": 1,
+                           "assistant_turns": 0}] * 50, "extra": "text of the page"}
+    kept = probe.safe_structure(raw)
+    assert set(kept) == {"user_turns", "assistant_turns", "new_user_turn", "after_user"}
+    assert len(kept["after_user"]) == probe.STRUCTURE_ENTRIES
+    assert probe.safe_structure("text") is None and probe.safe_structure(None) is None
+    assert probe.safe_structure({"user_turns": "x", "new_user_turn": "yes"}) == {
+        "user_turns": None, "assistant_turns": None, "new_user_turn": None, "after_user": []}
+
+
+def test_a_send_that_read_no_turn_prints_what_follows_the_user_turn(probe):
+    samples = [sample(probe, t, text="", turns=4, turn=False) for t in (0, 500, 1000)]
+    samples[-1].ended = "quiet"
+    detail = probe.end_detail(samples, locators(), prompt=5, mode="auto", before=4)
+    detail["structure"] = probe.safe_structure({
+        "user_turns": 4, "assistant_turns": 4, "new_user_turn": True,
+        "after_user": [{"level": 0, "name": "div", "attrs": ["aria-busy", "class"],
+                        "elements": 3, "chars": 812, "assistant_turns": 0},
+                       {"level": 1, "name": "aside[complementary]", "attrs": [],
+                        "elements": 12, "chars": 95, "assistant_turns": 0}]})
+    text = "\n".join(probe.send_detail_lines(5, detail))
+    assert "no new turn was read" in text
+    assert "no new turn: user turns 4 (new one found: yes), assistant turns 4" in text
+    assert ("after the user turn, level 0: div {aria-busy, class}: 3 elements, 812 chars, "
+            "assistant turns in it 0") in text
+    assert "level 1: aside[complementary] {}: 12 elements, 95 chars" in text
+    del detail["structure"]  # a send that read its turn has none, and prints none
+    assert "no new turn:" not in "\n".join(probe.send_detail_lines(5, detail))
