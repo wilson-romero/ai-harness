@@ -35,7 +35,7 @@ from pathlib import Path
 
 from harness.memory.paths import is_within
 from harness.storage.private import FILE_MODE, private_dir
-from harness.workspace.run import find_on_path
+from harness.workspace.lookup import find_on_path  # no MCP SDK (test_mcp_structure.py)
 
 TIMEOUT_S = 3.0
 COPIES_DIR = "copies"
