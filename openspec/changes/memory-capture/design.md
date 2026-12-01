@@ -66,7 +66,7 @@ Fecha y hora locales del final del turno, como `date` en el script del dueño; `
 type: session
 machine: <HARNESS_MEMORY_MACHINE>
 session_id: <id de la sesión del harness>
-project: <P, o "-">
+project: <P>                 (solo con proyecto)
 project_slug: <P>            (solo con proyecto)
 created: AAAA-MM-DD
 updated: AAAA-MM-DD
@@ -142,7 +142,7 @@ Todos los valores del frontmatter los pone el harness: `machine` validado como e
 
 **Qué.** Por nota: mensaje hasta **1 200 bytes**, respuesta hasta **2 000 bytes**, traza hasta **1 200 bytes**, medidos **después** de escapar (un `&` ocupa 5); un texto cortado acaba en `…` en una línea entera o en un carácter entero, nunca dentro de una entidad. La nota entera, como mucho **6 144 bytes** (comprobado: si no, no se escribe, `too_large`). Por sesión, como mucho **100** capturas; por día local, **200** en este directorio de datos (todas las sesiones); al llegar, `cap_session` o `cap_day`, dicho una vez.
 
-**Por qué.** 2 000 bytes de respuesta son más de 3 veces el fragmento del dueño (600 car.) y caben en los 3 000 bytes que el bloque del proyecto da a una nota, así que una captura casi nunca se corta al recordarla. Los topes por día protegen el recorrido del vault (20 000 ficheros): a 200 por día, con uso máximo, se llega en 100 días; el Sueño (E) es quien poda. Medido el 2026-12-01: una captura con el mensaje, la respuesta y la traza al tope ocupa unos 5 KB.
+**Por qué.** 2 000 bytes de respuesta son más de 3 veces el fragmento del dueño (600 car.). Una captura corta cabe entera en los 3 000 bytes que el bloque del proyecto da a una nota; una al tope se corta al recordarla, como cualquier nota larga. Los topes por día protegen el recorrido del vault (20 000 ficheros): a 200 por día, con uso máximo, se llega en 100 días; el Sueño (E) es quien poda. Medido el 2026-12-01 con `render_capture`: el peor caso (todas las partes al tope, solo `&`, que se escribe con 5 bytes, y un proyecto de 128 caracteres) ocupa **5 474 bytes**; un turno de «hola»/«ok», **664 bytes**.
 
 **Alternativas consideradas y rechazadas.** *Sin topes de día*: un bucle de pruebas largo llenaría el vault. *Tope por tamaño total del vault*: obliga a recorrerlo en cada turno.
 
