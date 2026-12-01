@@ -392,6 +392,20 @@ def test_recall_off_from_elsewhere_stops_the_next_read_of_a_running_loop(conn, d
     assert "Reintentos idempotentes" not in "\n".join(provider.prompts[1:])
 
 
+def test_a_session_that_is_not_there_reads_nothing(conn, data_dir, vault):
+    """Second review of #73, N4: the switches fail closed: a session row that is missing
+    counts as `/recall off`."""
+    from harness.mcp.audit import args_key
+    from harness.mcp.policy import parse_arguments
+    from harness.memory_server import MemoryServer
+
+    key = args_key(data_dir)
+    server = MemoryServer(vault, key, "00000000-0000-7000-8000-000000000000")
+    report = server.call(conn, key, "read", parse_arguments(f'{{"path": "{LESSON}"}}'), None)
+    assert "Reintentos" not in report.rendered.text
+    assert [row[2] for row in memory_rows(conn)] == ["recall_off"]
+
+
 def test_the_server_answers_a_name_that_is_not_utf_8(conn, data_dir, vault, monkeypatch):
     """BAJA 4 at the server: the call ends with its audit row and text the provider takes."""
     from harness.mcp.audit import args_key

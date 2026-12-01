@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,7 +55,7 @@ from harness.memory.recall import (
     _withheld,
 )
 from harness.memory.search import QUERY_MAX_TERMS, _snippet
-from harness.text.safe_text import neutralise_delimiters, safe_line, safe_text
+from harness.text.safe_text import neutralise_delimiters, safe_line, safe_text, terminal_safe
 
 OK = "ok"
 # Every code a call can end with; the audit's CHECK (migration 022) lists exactly these
@@ -91,13 +92,15 @@ LINE_CUT_MARK = " [… línea cortada]"
 FIELD_MAX_CHARS = 40
 SHOWN_PATH_MAX_CHARS = 200
 FIELD_CUT_MARK = "…"
-# The names never read in the vault (D17, revised by the independent review of #73, M1): the
-# reader only opens Markdown, so the work folder's list of exact names and of suffixes of key
-# files misses `credentials.md` or `server.key.md`. Compared without case, on each part of
-# the path, without its `.md`.
-DENIED_STEM_PREFIXES = ("credential", "secret", "password", "passwd", "contrase", ".env",
-                        "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
-DENIED_STEM_SUFFIXES = (".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".env")
+# The names never read in the vault (D17, revised by both independent reviews of #73, M1 and
+# N1): the reader only opens Markdown, so the work folder's list of exact names and of
+# suffixes of key files misses `credentials.md` or `server.key.md`. Each part of the path is
+# normalised first (`_name_pieces`); then a word anywhere in it, a key file's prefix at its
+# start or a key file's extension at its end refuses it.
+DENIED_WORDS = ("credential", "secret", "password", "passwd", "contrase", "token", "apikey")
+DENIED_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+DENIED_EXTENSIONS = frozenset({"key", "pem", "p12", "pfx", "jks", "keystore", "kdbx", "env"})
+_SEPARATORS = re.compile(r"[\s._\-]+")
 # What `id` may be: the `memory_id` of a note the harness wrote, or the handle a search
 # printed for any note (the first 12 hexadecimal digits of the SHA-256 of its vault path).
 MEMORY_ID_PATTERN = r"mem-[0-9a-f]{16}"
@@ -138,13 +141,45 @@ def _refusal(refused: _Refused) -> ToolAnswer:
                       skip=refused.skip)
 
 
+def _name_pieces(part: str) -> list[str]:
+    """A part of a vault path as the rule compares it: without the invisible characters
+    (`terminal_safe`), NFKC (full-width letters become plain ones), case folded, split at its
+    dots with the blanks around each piece removed and empty pieces dropped (`a.key .md`,
+    `a.key..md`), and every trailing `md` piece removed (`a.key.md.md`)."""
+    name = unicodedata.normalize("NFKC", terminal_safe(part)).casefold()
+    pieces = [piece.strip() for piece in name.split(".")]
+    pieces = [piece for piece in pieces if piece]
+    while len(pieces) > 1 and pieces[-1] == "md":
+        pieces.pop()
+    return pieces
+
+
+def _mixed_script(pieces: list[str]) -> bool:
+    """Whether a name (without its `.md`) has Latin letters and letters of another script:
+    the harness has no table of look-alikes, so `сredentials` (a Cyrillic с) is refused this
+    way, whole."""
+    scripts = {unicodedata.name(char, "?").split(" ")[0]
+               for char in ".".join(pieces) if char.isalpha()}
+    return "LATIN" in scripts and len(scripts) > 1
+
+
 def denied_name(parts: tuple[str, ...]) -> bool:
-    """Whether a vault path names what is never read: a part whose name without `.md`, in
-    any case, starts like a credential or a secret, or ends like a key file."""
+    """Whether a vault path names what is never read: a part that holds a word of a secret
+    anywhere (blanks, dots, `-` and `_` ignored, so `api-key` is `apikey`), starts like a
+    private key file or `.env`, ends with a key file's extension, or mixes scripts."""
     for part in parts:
-        name = part.casefold()
-        stem = name.removesuffix(NOTE_SUFFIX)
-        if stem.startswith(DENIED_STEM_PREFIXES) or stem.endswith(DENIED_STEM_SUFFIXES):
+        pieces = _name_pieces(part)
+        if not pieces:
+            continue
+        compact = _SEPARATORS.sub("", ".".join(pieces))
+        if any(word in compact for word in DENIED_WORDS):
+            return True
+        if pieces[0].startswith(DENIED_PREFIXES) or terminal_safe(part).lstrip().startswith(
+                ".") and pieces[0].startswith("env"):
+            return True
+        if len(pieces) > 1 and pieces[-1] in DENIED_EXTENSIONS:
+            return True
+        if _mixed_script(pieces):
             return True
     return False
 
@@ -293,12 +328,14 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         except SkippedRead:
             skipped += 1
             continue
-        folded = f"{note.relative}\n{note.text}".casefold()
-        if not all(term in folded for term in words):
-            continue
+        # Before the terms (second review of #73, N2): the count is every checked preference
+        # left out, so it says nothing of what one holds.
         preference = _is_preference(note, raw, provenance)
         if preference and prefs_off:
             omitted += 1
+            continue
+        folded = f"{note.relative}\n{note.text}".casefold()
+        if not all(term in folded for term in words):
             continue
         matches = sum(folded.count(term) for term in words)
         found.append((matches, note.updated or "", note.relative, note, preference))

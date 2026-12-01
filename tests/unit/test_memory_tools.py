@@ -332,6 +332,42 @@ def test_a_vault_name_of_secrets_is_never_searched_or_read(vault, relative):
     assert by_id.code == "denied_name" and "valor-secreto" not in by_id.text
 
 
+LOOK_ALIKES = [
+    "Memoria/Mis contraseñas.md", "Memoria/my-credentials.md", "Memoria/aws-credentials.md",
+    "Memoria/api-keys.md", "Memoria/tokens.md", "Memoria/API_KEY notas.md",
+    "Memoria/сredentials.md",  # Cyrillic с
+    "Memoria/ｃredentials.md",  # full-width c
+    "Memoria/ｔｏｋｅｎｓ.md",  # all full-width: only NFKC folds it
+    "Memoria/cre​dentials.md",  # zero-width space
+    "Memoria/server.key .md", "Memoria/server.key..md", "Memoria/server.key.md.md",
+]
+
+
+@pytest.mark.parametrize("relative", LOOK_ALIKES)
+def test_a_secret_name_in_any_spelling_is_never_searched_or_read(vault, relative):
+    """Second review of #73, N1: the words anywhere in the name, after NFKC, case folding,
+    without invisible characters and around the extensions; a name mixing Latin with
+    another script's letters is refused too."""
+    write_note(vault, relative, "valor-secreto-6631")
+    assert (vault / relative).exists()
+    found = search(vault, "valor-secreto-6631")
+    assert rows(found) == [] and "valor-secreto" not in found.text
+    by_id = read(vault, ident=tools.handle(relative))
+    assert by_id.code == "denied_name" and "valor-secreto" not in by_id.text
+    if len(relative) <= tools.PATH_MAX_CHARS and tools._PATH_RE.fullmatch(relative):
+        by_path = read(vault, path=relative)
+        assert by_path.code in ("denied_name", "unsafe_path")
+        assert "valor-secreto" not in by_path.text
+
+
+@pytest.mark.parametrize("relative", ["Memoria/perfil.md", "Lecciones/2026-11-10-reintentos-idempotentes.md",
+                                      "Memoria/Москва.md", "Memoria/café — notas.md"])
+def test_ordinary_names_are_still_read(vault, relative):
+    if not (vault / relative).exists():
+        write_note(vault, relative, "texto-normal-1180")
+    assert read(vault, ident=tools.handle(relative)).code == tools.OK
+
+
 def _preference(vault):
     path, data = owner_note(vault, "Prefiero una tabla al final")
     ident = re.search(r"memory_id: (mem-[0-9a-f]{16})", data.decode()).group(1)
@@ -356,6 +392,19 @@ def test_with_preferences_off_a_search_omits_the_checked_preferences(vault):
     assert "1 preference(s) omitted (preferences off)" in answer.text
     unchecked = search(vault, "tabla al final", provenance=Applied(), prefs_off=True)
     assert relative in unchecked.text  # not the owner's checked preference: data, as before
+
+
+def test_with_preferences_off_the_omitted_count_does_not_depend_on_the_terms(vault):
+    """Second review of #73, N2: the count is every checked preference left out, so a term
+    that matches one and a term that does not give the same figure."""
+    _, _, applied = _preference(vault)
+    omitted = re.compile(r", \d+ preference\(s\) omitted \(preferences off\)")
+    matching = search(vault, "tabla al final", provenance=applied, prefs_off=True)
+    other = search(vault, "reintentos", provenance=applied, prefs_off=True)
+    nothing = search(vault, "inexistente-xyz-0001", provenance=applied, prefs_off=True)
+    figures = {omitted.search(answer.text.split("\n")[0]).group(0)
+               for answer in (matching, other, nothing)}
+    assert figures == {", 1 preference(s) omitted (preferences off)"}
 
 
 def test_a_link_to_a_folder_inside_the_vault_is_refused(vault):
@@ -422,7 +471,7 @@ def test_a_snippet_withholds_a_credential_line_before_it_is_cut(vault):
     # The cut at SNIPPET_MAX_CHARS falls two characters into the value.
     line = "termino-7712 " + "y" * 132 + " DB_PASSWORD=supersecreto99"
     assert line[:tools.SNIPPET_MAX_CHARS].endswith("DB_PASSWORD=su")
-    write_note(vault, "Memoria/largo-secreto.md", line)
+    write_note(vault, "Memoria/largo-clave.md", line)
     answer = search(vault, "termino-7712")
     assert rows(answer) and "DB_PASSWORD" not in answer.text and "=su" not in answer.text
 
