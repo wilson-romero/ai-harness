@@ -21,6 +21,7 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/detail {}", "/output {}",  # loop-prompt-economy D3, D6
              "/remember {}", "/remember --type {} x",  # memory-remember
              "/recall {}",  # memory-recall
+             "/capture {}",  # memory-capture
              "/copy {}"]  # shell-tui D7, revised 2026-11-30
 
 

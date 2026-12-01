@@ -23,7 +23,11 @@ from tests.shell_support import CODE, CountingProvider, ScriptedTerminal, make_c
 from tests.tui_support import SIZE, Tui
 from tests.unit.test_shell_tui_buttons import _enabled
 
-ENV = {"HARNESS_MEMORY_MACHINE": "equipo-demo"}
+# memory-capture: these tests prove that `/remember` (and nothing that only says remember)
+# writes a note; the capture of each completed turn is another write, tested apart
+# (test_memory_capture_shell.py), so it is off here and the vault's fingerprint still means
+# "no note was written".
+ENV = {"HARNESS_MEMORY_MACHINE": "equipo-demo", "HARNESS_MEMORY_CAPTURE": "off"}
 NO_LIST = LoadedConfig(None)
 TEXT = "Prefiero respuestas breves con un diagrama de contexto"
 NONCE = "0123456789abcdef"
