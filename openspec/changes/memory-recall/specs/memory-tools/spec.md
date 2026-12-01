@@ -68,9 +68,13 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 - **WHEN** el vault tiene `Memoria/credentials.md`, `Memoria/Secretos/nota.md` o `Memoria/server.key.md`
 - **THEN** ni `memory.search` (ni fila ni fragmento), ni `memory.read` por ruta, ni por su id `note-…` devuelven su texto: `denied_name`
 
+#### Scenario: Un nombre de secreto escrito de otra forma
+- **WHEN** el vault tiene `Memoria/Mis contraseñas.md`, `Memoria/aws-credentials.md`, `Memoria/api-keys.md`, `Memoria/tokens.md`, un nombre con una letra cirílica, de ancho completo o un carácter invisible dentro de `credentials`, o `Memoria/server.key .md`, `Memoria/server.key..md`, `Memoria/server.key.md.md`
+- **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
+
 #### Scenario: Preferencias apagadas
 - **WHEN** la persona escribe `/recall prefs off` y el Mock propone `memory.read` de una preferencia suya comprobada, por ruta, `mem-…` o `note-…`
-- **THEN** la lectura responde `prefs_off`, el texto de la preferencia no va al proveedor, y una búsqueda que la encontraría la omite y lo cuenta
+- **THEN** la lectura responde `prefs_off`, el texto de la preferencia no va al proveedor, y una búsqueda la omite; la cifra de omitidas es la misma con cualquier término
 
 #### Scenario: Lo archivado no se busca
 - **WHEN** una nota de `Memoria/Archivo/` contiene el término buscado
