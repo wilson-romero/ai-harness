@@ -95,12 +95,19 @@ FIELD_CUT_MARK = "…"
 # The names never read in the vault (D17, revised by both independent reviews of #73, M1 and
 # N1): the reader only opens Markdown, so the work folder's list of exact names and of
 # suffixes of key files misses `credentials.md` or `server.key.md`. Each part of the path is
-# normalised first (`_name_pieces`); then a word anywhere in it, a key file's prefix at its
-# start or a key file's extension at its end refuses it.
-DENIED_WORDS = ("credential", "secret", "password", "passwd", "contrase", "token", "apikey")
+# normalised first (`_name_pieces`); then a word of the table (`_hides_a_word`), a key
+# file's prefix at its start or a key file's extension at its end refuses it.
+# Revised on the owner's decision of 2026-11-30 (close the gaps and refine): the words are
+# compared after NFKD without combining marks (`sécret` is `secret`), on letters and digits
+# only (`pass+word` is `password`). A long word is refused anywhere in the component squeezed
+# to its letters and digits; a short one only as a whole word or as the whole squeezed
+# component, in one of the forms listed, so `Secretaría.md` or `Tokenización.md` are read.
+DENIED_LONG_WORDS = ("password", "passwd", "credential", "credencial", "contrasena", "apikey")
+DENIED_SHORT_WORDS = frozenset({
+    "secret", "secrets", "secreto", "secretos", "secreta", "secretas",
+    "token", "tokens", "clave", "claves", "llave", "llaves", "pin", "pins", "pines"})
 DENIED_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 DENIED_EXTENSIONS = frozenset({"key", "pem", "p12", "pfx", "jks", "keystore", "kdbx", "env"})
-_SEPARATORS = re.compile(r"[\s._\-]+")
 # What `id` may be: the `memory_id` of a note the harness wrote, or the handle a search
 # printed for any note (the first 12 hexadecimal digits of the SHA-256 of its vault path).
 MEMORY_ID_PATTERN = r"mem-[0-9a-f]{16}"
@@ -154,32 +161,85 @@ def _name_pieces(part: str) -> list[str]:
     return pieces
 
 
-def _mixed_script(pieces: list[str]) -> bool:
-    """Whether a name (without its `.md`) has Latin letters and letters of another script:
-    the harness has no table of look-alikes, so `сredentials` (a Cyrillic с) is refused this
-    way, whole."""
-    scripts = {unicodedata.name(char, "?").split(" ")[0]
-               for char in ".".join(pieces) if char.isalpha()}
-    return "LATIN" in scripts and len(scripts) > 1
+def _is_latin(char: str) -> bool:
+    return unicodedata.name(char, "").startswith("LATIN")
+
+
+def _without_marks(text: str) -> str:
+    """NFKD without its combining marks (category Mn): `sécret` is `secret`, `contraseña` in
+    NFC or NFD is `contrasena`."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if unicodedata.category(c) != "Mn")
+
+
+def _fits(word: str, text: str, start: int, wild: bool) -> bool:
+    """Whether `word` is spelled in `text` from `start`. With `wild`, a letter of another
+    script stands for any letter, but at most half of the word: a run of another script
+    alone (`Москва` after an `a`) spells nothing."""
+    wildcards = 0
+    for offset, letter in enumerate(word):
+        char = text[start + offset]
+        if char == letter:
+            continue
+        if not (wild and char.isalpha() and not _is_latin(char)):
+            return False
+        wildcards += 1
+    return 2 * wildcards <= len(word)
+
+
+def _spells_a_word(text: str, wild: bool) -> bool:
+    """The word table of D17 on one name, linear in its length (words of at most 10 letters):
+    a long word anywhere in its letters and digits squeezed together, or a short word as a
+    whole run of letters or as the whole squeezed name."""
+    squeezed = "".join(c for c in text if c.isalnum())
+    tokens: list[str] = []
+    run: list[str] = []
+    for char in text + " ":
+        if char.isalpha():
+            run.append(char)
+        elif run:
+            tokens.append("".join(run))
+            run = []
+    for word in DENIED_LONG_WORDS:
+        for start in range(len(squeezed) - len(word) + 1):
+            if _fits(word, squeezed, start, wild):
+                return True
+    for whole in (*tokens, squeezed):
+        for word in DENIED_SHORT_WORDS:
+            if len(whole) == len(word) and _fits(word, whole, 0, wild):
+                return True
+    return False
+
+
+def _hides_a_word(pieces: list[str]) -> bool:
+    """Whether a name (without its `.md`) holds a word of the table. A name mixing Latin
+    letters with another script's is refused only when it could hide one: with the other
+    script's letters removed (`pass日word`) or standing for any letter (`сredentials`, a
+    Cyrillic с); `Cálculo de π` and `Notas 日本 trip` are read."""
+    text = _without_marks(".".join(pieces))
+    if _spells_a_word(text, wild=False):
+        return True
+    letters = [c for c in text if c.isalpha()]
+    if not any(_is_latin(c) for c in letters) or all(_is_latin(c) for c in letters):
+        return False
+    latin_only = "".join(c for c in text if not c.isalpha() or _is_latin(c))
+    return _spells_a_word(latin_only, wild=False) or _spells_a_word(text, wild=True)
 
 
 def denied_name(parts: tuple[str, ...]) -> bool:
     """Whether a vault path names what is never read: a part that holds a word of a secret
-    anywhere (blanks, dots, `-` and `_` ignored, so `api-key` is `apikey`), starts like a
-    private key file or `.env`, ends with a key file's extension, or mixes scripts."""
+    (`_hides_a_word`), starts like a private key file or `.env`, or ends with a key file's
+    extension."""
     for part in parts:
         pieces = _name_pieces(part)
         if not pieces:
             continue
-        compact = _SEPARATORS.sub("", ".".join(pieces))
-        if any(word in compact for word in DENIED_WORDS):
+        if _hides_a_word(pieces):
             return True
         if pieces[0].startswith(DENIED_PREFIXES) or terminal_safe(part).lstrip().startswith(
                 ".") and pieces[0].startswith("env"):
             return True
         if len(pieces) > 1 and pieces[-1] in DENIED_EXTENSIONS:
-            return True
-        if _mixed_script(pieces):
             return True
     return False
 

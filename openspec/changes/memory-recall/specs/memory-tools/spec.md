@@ -72,6 +72,18 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 - **WHEN** el vault tiene `Memoria/Mis contraseñas.md`, `Memoria/aws-credentials.md`, `Memoria/api-keys.md`, `Memoria/tokens.md`, un nombre con una letra cirílica, de ancho completo o un carácter invisible dentro de `credentials`, o `Memoria/server.key .md`, `Memoria/server.key..md`, `Memoria/server.key.md.md`
 - **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
 
+#### Scenario: Un nombre de secreto con acento, otro separador o en español
+- **WHEN** el vault tiene, como fichero o como carpeta, `sécret.md`, `crédentials.md`, `pässword.md`, `pass+word.md`, `pass(word).md`, `pass·word.md`, `pass–word.md`, `credenciales.md`, `Mis credenciales.md`, `claves.md`, `llaves-ssh.md`, `pin-banco.md`, `pass日word.md`, `tоken.md` o `sеcret.md` (con una letra cirílica)
+- **THEN** ni `memory.search` (ni fila ni fragmento), ni `memory.read` por ruta, por `mem-…` o por `note-…` devuelven su texto: `denied_name`
+
+#### Scenario: Una palabra que solo empieza como un secreto se lee
+- **WHEN** el vault tiene `Secretaría.md`, `secretario-general.md`, `Tokenización.md`, `Clavel.md`, `llavero.md`, `Cálculo de π.md`, `Notas 日本 trip.md` o `Viaje a Москва.md`
+- **THEN** `memory.search` la encuentra y `memory.read` la lee por ruta, por `mem-…` y por `note-…`; ninguna nota del vault sintético se rechaza por su nombre
+
+#### Scenario: La regla de nombres es de mejor esfuerzo
+- **WHEN** una nota se llama `topsecret.md` o tiene un nombre inocente y una contraseña dentro
+- **THEN** se lee, y cada línea que parece una credencial se retiene aparte
+
 #### Scenario: Preferencias apagadas
 - **WHEN** la persona escribe `/recall prefs off` y el Mock propone `memory.read` de una preferencia suya comprobada, por ruta, `mem-…` o `note-…`
 - **THEN** la lectura responde `prefs_off`, el texto de la preferencia no va al proveedor, y una búsqueda la omite; la cifra de omitidas es la misma con cualquier término
