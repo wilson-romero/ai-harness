@@ -85,7 +85,7 @@ def test_the_rows_of_an_earlier_018_are_kept(tmp_path):
         "program, exit_code, stop_reason, created_at) VALUES ('c0', 's0', 'person', 'ok', "
         "'granted', 'completed', 'python', 0, 'exit', '2026-11-29T00:00:00+00:00')")
     conn.commit()
-    assert migrate(conn) == [20, 21]  # 021 memory-recall
+    assert migrate(conn) == [20, 21, 22]  # 022 memory-search; 021 memory-recall
     assert [tuple(r) for r in conn.execute(
         "SELECT call_id, program, exit_code FROM workspace_runs")] == [("c0", "python", 0)]
     conn.close()

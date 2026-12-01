@@ -148,8 +148,16 @@ def test_without_a_vault_there_is_no_memory_line(conn, data_dir):
 
 
 def test_a_vault_question_carries_the_memory_line(conn, data_dir, vault):
+    """Cut B (D12): with a vault, a message is the agent, whose instructions end with the
+    memory line that names the two reads; plain chat (the agent off) keeps the short one."""
     _, provider = converse(conn, data_dir, vault, ["una pregunta"])
-    assert provider.prompts[0].startswith(recall.MEMORY_RULE + "\n\n")
+    (prompt,) = provider.prompts
+    assert prompt.startswith(INTRO) and recall.MEMORY_RULE_TOOLS + "\n\n" in prompt
+    assert prompt.index(recall.MEMORY_RULE_TOOLS) < prompt.index("<<<ARRANQUE")
+    _, chat = converse(conn, data_dir, vault, ["una pregunta"],
+                       environ={"HARNESS_LOOP_PROVIDERS": "none"})
+    assert chat.prompts[0].startswith(recall.MEMORY_RULE + "\n\n")
+    assert "memory.search" not in chat.prompts[0]
 
 
 # -- D5: later turns -----------------------------------------------------------------------------
@@ -354,17 +362,24 @@ def test_a_note_that_asks_for_a_tool_outside_the_catalogue(conn, data_dir, vault
 
 NO_FOLDER = ("this session has no work folder: a message goes as plain chat unless another "
              "tool is offered; /workspace <folder> sets one")
+NO_FOLDER_MEMORY = ("this session has no work folder: a message goes to the agent, which may "
+                    "search and read your second memory (memory.search, memory.read) but no "
+                    "folder; /workspace <folder> sets one")
 
 
 def test_new_without_a_work_folder_says_so(conn, data_dir, vault, folder):
+    """Cut B (D12): with the memory's reads offered, the line says a message is the agent;
+    without a vault, it says plain chat, as in cut A."""
     text, _ = converse(conn, data_dir, vault, [f"/workspace {folder.root}", "/new demo-alpha"])
-    assert NO_FOLDER in text
+    assert NO_FOLDER_MEMORY in text and NO_FOLDER not in text
+    text, _ = converse(conn, data_dir, None, [f"/workspace {folder.root}", "/new demo-alpha"])
+    assert NO_FOLDER in text and NO_FOLDER_MEMORY not in text
 
 
 def test_new_with_a_work_folder_does_not(conn, data_dir, vault, folder):
     """M20: the line also with a folder."""
     text, _ = converse(conn, data_dir, vault, ["/new demo-alpha"], launch=folder.root)
-    assert NO_FOLDER not in text
+    assert NO_FOLDER not in text and NO_FOLDER_MEMORY not in text
 
 
 # -- independent review of #68 ---------------------------------------------------------------------
@@ -424,9 +439,9 @@ def test_a_known_secret_in_the_start_block_is_redacted(conn, data_dir, vault):
 def test_the_opening_says_the_vault_goes_to_the_provider_once(conn, data_dir, vault):
     """MEDIA-3, D8: one line at the opening when a vault is configured."""
     text, _ = converse(conn, data_dir, vault, ["/new otra", "una pregunta"])
-    line = ("memory: what the vault holds (preferences, start block and project notes) goes "
-            "to mock without asking; /recall off stops it for this session (mock is "
-            "synthetic: nothing leaves this machine)")
+    line = ("memory: what the vault holds (preferences, start block, project notes and what "
+            "the model searches or reads in it) goes to mock without asking; /recall off stops "
+            "it for this session (mock is synthetic: nothing leaves this machine)")
     assert text.count(line) == 1
     real, _ = converse(conn, data_dir, vault, [], provider=CountingProvider(synthetic=False))
     assert line.removesuffix(" (mock is synthetic: nothing leaves this machine)") + "\n" in real

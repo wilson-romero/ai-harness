@@ -226,6 +226,20 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado en el corte A (decisiones del dueño del 2026-11-29, `openspec/changes/memory-recall/design.md`).
 - **Dueño:** Wilson.
 
+## 22. El modelo lee el vault sin caja: exfiltración elegida por el modelo (rama `feature/memory-search`)
+
+- **Qué:**
+  - **Lectura y envío sin caja.** `memory.search` y `memory.read` corren por regla y lo que devuelven va al proveedor en la vuelta siguiente sin caja (design D11). Una nota inyectada puede pedir al modelo que lea `Memoria/personas.md` y la resuma: el modelo **elige qué** nota personal sale. Lo acotan el vault como única raíz, los topes (4 y 8 KiB por llamada), la línea al abrir, `/output whole` y `/recall off`.
+  - **Credenciales de mejor esfuerzo.** Se retienen las líneas que parecen credenciales y se redactan las formas conocidas; una contraseña en prosa sale.
+  - **Más instrucciones por pregunta.** Con vault, un mensaje sin carpeta de trabajo va al agente: unos 4,7 KB de reglas del plan y dos líneas de catálogo más por pregunta.
+  - **Historia.** El plan que el modelo propone (con los términos y la ruta) queda en `messages`, como cualquier respuesta suya; el texto de la nota no se guarda.
+  - **Carrera con el vault (sospechada, revisión independiente de #73).** Entre la comprobación de cada parte de la ruta y la apertura, otro proceso con acceso al vault puede cambiar una carpeta intermedia por un enlace: la apertura lo sigue y no se detecta. Lo que sí se comprueba sobre el fichero abierto: que es el mismo (dispositivo e inodo), regular y sin otro nombre (enlace duro). Cerrarlo pide abrir parte a parte sin seguir enlaces, que no es portable; el riesgo exige ya un proceso que escriba en tu vault.
+  - **Tope del catálogo.** `memory.search` y `memory.read` cuentan en los 64 de un catálogo: con una lista MCP local que ya llegue al tope y un vault, el catálogo se pasa: `/plan` y `/agent` se rechazan sin enviar nada y un mensaje va como chat simple. `/recall off` las quita del catálogo.
+  - **Windows.** NOT RUN: nombres con acentos en NTFS, enlaces y uniones dentro del vault.
+- **Riesgo:** medio: el texto es de tu vault y va al mismo proveedor que ya recibe el bloque del proyecto, pero ahora sin que lo veas antes.
+- **Decisión:** aceptado por el dueño (decisión 4 del 2026-11-29: «todo el vault de memoria, sabiendo que viaja a Copilot»; D11).
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:

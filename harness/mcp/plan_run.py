@@ -50,6 +50,8 @@ from harness.storage import repositories as repo
 from harness.storage.database import open_database, transaction
 from harness.storage.locks import NamedLock
 
+# What a plan's approval says of each server the harness itself is (memory-recall, cut B).
+_OWN = {"workspace": "work folder of this session", "memory": "second memory (the vault)"}
 PLAN_SCOPE = "code-mode.plan"
 PLAN_SKILL_NAME = "code-mode"  # the `skill` fields of a Proposal name the plan's reader
 SHOWN_MAX_BYTES = 256 * 1024
@@ -147,8 +149,8 @@ def approval_header(proposal: Proposal, plan: Plan, approval_hash: str, expires_
         f"  request:  {proposal.step} (the /plan question)",
         f"  plan:     {proposal.run_id}, {len(plan.steps)} step(s), every one a read of the "
         "local MCP list",
-        *(f"  server:   {server} is the harness's own work folder of this session; nothing "
-          "is started, and the folder is bound with the entries below" if server in
+        *(f"  server:   {server} is the harness's own {_OWN.get(server, server)}; nothing is "
+          "started, and it is bound with the entries below" if server in
           RESERVED_SERVER_NAMES else
           f"  server:   {server} is started by the command in your local MCP list; that "
           "command is not part of this approval" for server in servers),

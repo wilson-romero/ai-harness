@@ -42,8 +42,30 @@ async def test_a_bad_argument_prints_an_error_and_the_conversation_goes_on(conn,
     assert await conversation.run(None, "demo-alpha") == 0
     assert sum(line.startswith("last request:") for line in terminal.shown) == len(HOSTILE)
     assert "leaving the conversation" in terminal.shown
-    if not template.startswith("/skill"):
+    # With a vault, `/plan` and `/agent` have the memory reads to plan with (memory-recall cut
+    # B): a hostile text is then a question to the model, not a refusal.
+    if not template.startswith(("/skill", "/plan", "/agent")):
         assert provider.calls == 0
+
+
+@pytest.mark.parametrize("template", ["/plan {}", "/agent {}"])
+@pytest.mark.parametrize("recall_off", [False, True], ids=["no-vault", "recall-off"])
+async def test_with_no_tool_a_plan_or_agent_is_refused_and_nothing_is_sent(
+        conn, data_dir, vault, template, recall_off):
+    """Independent review of #73, BAJA 7: without a tool to offer (no vault, or `/recall off`
+    with one), `/plan` and `/agent` refuse a hostile text and send nothing, as before cut B."""
+    lines = ["/sessions", *(["/recall off"] if recall_off else [])]
+    for value in HOSTILE:
+        quoted = '"' + value.replace('"', "") + '"'
+        lines += [template.format(quoted), "/status"]
+    lines.append("/exit")
+    terminal = ScriptedTerminal(lines)
+    conversation, _, provider = make_conversation(conn, data_dir, terminal,
+                                                  vault=vault if recall_off else None)
+    assert await conversation.run(None, "demo-alpha" if recall_off else None) == 0
+    assert sum(line.startswith("last request:") for line in terminal.shown) == len(HOSTILE)
+    assert "leaving the conversation" in terminal.shown
+    assert provider.calls == 0
 
 
 @pytest.mark.parametrize(("line", "said"), [

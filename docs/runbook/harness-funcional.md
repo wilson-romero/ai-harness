@@ -263,7 +263,21 @@ Las preferencias apagadas tampoco van como dato. En una sesión de proyecto, la 
 6. Seguimiento (D14): `/recall prefs off`. La línea dice `the provider already received them in this conversation: from the next question it is told they no longer apply`. Pregunta otra vez: la línea `context:` dice `preferences off, retracted: Ya no valen …`. **PASS** si la respuesta ya no termina con LISTO.
 7. `/recall prefs on` y pregunta: la línea `context:` vuelve a decir `preferences 1 sent`. **PASS** si la respuesta vuelve a terminar con LISTO.
 
-**Tras `/new` sin carpeta de trabajo.** Una sesión nueva sin carpeta de trabajo dice `this session has no work folder: a message goes as plain chat unless another tool is offered; /workspace <folder> sets one`. Un mensaje va entonces como chat simple, sin herramientas, salvo que haya otra herramienta en el catálogo. Es lo que pasó en la prueba del 2026-11-29: no es un fallo de la memoria. Con `/workspace <carpeta>` (o arrancando en una carpeta de trabajo), la línea no sale. En el corte B, la memoria será una herramienta más y el mensaje irá al agente también sin carpeta.
+**Tras `/new` sin carpeta de trabajo.** Sin vault (o con `/recall off`), una sesión nueva sin carpeta de trabajo dice `this session has no work folder: a message goes as plain chat unless another tool is offered; /workspace <folder> sets one`, y un mensaje va como chat simple salvo que haya otra herramienta en el catálogo. Con vault y la memoria encendida (corte B), la línea dice `… a message goes to the agent, which may search and read your second memory (memory.search, memory.read) but no folder …`, y el mensaje va al agente. Con `/workspace <carpeta>` (o arrancando en una carpeta de trabajo), ninguna de las dos sale.
+
+### Buscar en la segunda memoria (`memory-recall`, corte B)
+
+**Qué significa:** con vault configurado y `/recall` encendido, el agente y `/plan` tienen dos lecturas más en su catálogo: `memory.search` (busca palabras en el nombre, el frontmatter y el texto de **todas** las notas del vault salvo `Memoria/Archivo/`; cada resultado dice su capa, su ruta y un id `note-…`) y `memory.read` (las líneas numeradas de una nota, por ruta de hasta 64 caracteres o por id). Corren **sin caja** y lo que devuelven va a Copilot en la vuelta siguiente, como lo que lee de la carpeta de trabajo. Las instrucciones dicen que «busca en segunda memoria» significa usarlas. Con vault, un mensaje va al agente aunque la sesión no tenga carpeta de trabajo (eso cuesta unos 4,7 KB más de instrucciones por pregunta). `/recall off` las quita del catálogo para la sesión. Lo que nunca sale: nada fuera del vault ni por un enlace, `.env*`, claves, ocultos, lo archivado, y cada línea que parece una credencial va retenida.
+
+**Estado:** con el Mock y el vault sintético, `tests/unit/test_memory_tools.py` y `tests/unit/test_memory_tools_shell.py` en verde. Con Copilot real: **NOT RUN** (receta abajo, tarea B.12). Windows: NOT RUN.
+
+**Receta a mano (Copilot real o el Mock), en 5 pasos:**
+
+1. `uv run python main.py chat` con `HARNESS_VAULT_ROOT` apuntando a tu vault. La línea de arranque dice `memory: what the vault holds (preferences, start block, project notes and what the model searches or reads in it) goes to … without asking; /recall off stops it for this session`.
+2. `/new` (sin carpeta de trabajo). La línea dice que un mensaje va al agente y puede buscar y leer tu segunda memoria.
+3. Escribe `busca en segunda memoria <un tema que sepas que tiene una nota>`. Tienen que salir dos líneas de plan, una `memory.search` y luego una `memory.read`, sin ninguna caja, y la respuesta tiene que citar la nota. `/detail N` enseña lo que se envió en cada vuelta: el resultado va entre `<<<RESULTADOS …` y `RESULTADOS …>>>`.
+4. `/recall off` y repite la pregunta: no hay plan de memoria (sin carpeta, va como chat simple) y nada del vault viaja. `/recall on` lo devuelve.
+5. **PASS** si en el paso 3 hubo búsqueda y lectura sin caja y la respuesta usó la nota, y en el paso 4 no; **FAIL** si no (anota la línea del plan y la respuesta, con tus palabras).
 
 ---
 

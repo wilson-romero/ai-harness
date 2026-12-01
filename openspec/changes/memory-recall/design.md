@@ -15,6 +15,7 @@ El motivo y las cifras resumidas están en `proposal.md`. Medido sobre `origin/d
 | Lector confinado | `harness/memory/paths.py`, `walk_vault`; `notes.load_note` | Salta ocultos, `Memoria/Archivo/`, enlaces simbólicos y duros, no regulares, no Markdown y demasiado grandes; hasta 20 000 ficheros. |
 | Búsqueda | `harness/memory/search.py`, `search_vault` | Términos (hasta 10, 200 caracteres), orden por coincidencias, `updated` y ruta; fragmento de 160 caracteres redactado. Solo la usa la persona (`memory search`, `/memory TERMS`). |
 | Servidor interno | `harness/workspace/server.py`, `WorkspaceServer(InternalServer)`; `PlanSetting.unboxed_servers` | El patrón que copia el corte B: herramientas propias en el catálogo, lecturas por regla sin caja, envío sin caja (B2-12), `/workspace send off`. |
+| Argumento «acotado» (corte B, medido el 2026-11-30 en `develop` = `f3ee9a4`) | `harness/mcp/config.py`, `free_argument`, `BOUNDED_STRING_MAX_LENGTH` | Un `string` cuenta como acotado con patrón y **como mucho 64** caracteres; si no, la lectura pide caja dentro del agente (A3-12). Por eso D9 se revisa: 64, no 200 ni 160. |
 
 ## Diagnóstico: por qué la nota no cambió la respuesta
 
@@ -252,6 +253,13 @@ Sin el corte B (o con `/recall off`), la línea dice solo la primera parte («mi
 
 **Impacto.** Spec `memory-tools`: «Buscar en la segunda memoria», «Leer una nota», «Cada resultado dice su capa». Catálogo: dos líneas, unos 600 caracteres.
 
+**Revisada al implementar el corte B (2026-11-30): todos los argumentos acotados a 64 caracteres, y un `id` para cualquier nota.**
+
+- *Qué cambia.* `terms` pasa de 200 a **64** caracteres (patrón: sin controles; hasta 10 términos, como antes). `path` pasa de 160 a **64** caracteres, con un patrón que admite acentos y espacios pero no `\`, `:` ni controles. `id` acepta dos formas: el `memory_id` de una nota del harness (`mem-` y 16 hexadecimales) o el **id corto que imprime cada resultado de `memory.search`** (`note-` y los 12 primeros hexadecimales del SHA-256 de su ruta en el vault, con dominio propio). Con el id corto el modelo lee cualquier nota que encontró, aunque su ruta pase de 64 caracteres o use otra normalización Unicode.
+- *Por qué.* La regla de lecturas por regla del bucle (code-mode A3-12, decisión del dueño del 2026-11-28) solo deja correr sin caja una lectura cuyos argumentos de texto tengan patrón y **como mucho 64 caracteres** (`config.BOUNDED_STRING_MAX_LENGTH`). Con 200 o 160, `memory.search` y `memory.read` serían «texto libre» y dentro del agente pedirían caja en cada plan, en contra de la decisión del dueño de que leer la memoria no pide caja (D11). Medido el 2026-11-30 en `tests/fixtures/vault-synthetic`: la ruta más larga mide 49 caracteres; la ruta de la nota de `/remember` del diagnóstico (`Memoria-CC/feedback_responde-siempre-…-8555b259.md`) mide 74 (de ahí el id).
+- *Alternativas rechazadas.* Subir el límite de «acotado» solo para `memory`: es una excepción nueva a la regla de aprobación, decisión del dueño, no de este corte. Dejar 200/160 y aceptar la caja: contradice la decisión del dueño. Un `id` con HMAC de la clave local: no protege nada (solo lee lo que el vault ya deja leer) y cambiaría entre máquinas.
+- *Impacto.* Spec `memory-tools`: «Buscar en la segunda memoria» y «Leer una nota» con los límites nuevos; tests `test_every_argument_is_bounded_so_both_run_by_rule` y `test_read_by_the_handle_a_search_printed`.
+
 ### D10. Qué se puede buscar y leer
 
 **Qué.** Todo lo que recorre `walk_vault`: todas las capas de la tabla salvo `Memoria/Archivo/` (archivado), ocultos, enlaces, no Markdown y ficheros por encima del tope. **Incluidas** las notas del curador del dueño y los curados de `Memoria/`: el dueño lo decidió (decisión 4). Todo lo que devuelven las dos herramientas es **datos ajenos**: va dentro del bloque `RESULTADOS` con su aviso, como cualquier resultado; nunca entra en la sección de preferencias, aunque sea una `feedback_` del harness (una preferencia se aplica por D1, no porque el modelo la lea).
@@ -282,6 +290,8 @@ Sin el corte B (o con `/recall off`), la línea dice solo la primera parte («mi
 
 **Impacto.** El chat simple deja de ser lo normal con vault configurado: un mensaje sin herramientas útiles cuesta lo mismo (el modelo responde en la vuelta 1), pero su envío lleva unos 4,7 KB de instrucciones más (medido: 4 693 caracteres). Se dice en el runbook.
 
+**Cómo quedó al implementar (2026-11-30): el cambio más pequeño.** `conversation._plan_config` añade el servidor interno `memory` a la vista de la política (la lista local más la carpeta de trabajo, si la hay) cuando hay vault configurado y `/recall` está encendido en la sesión. `_agent` no cambia: con `memory` en la vista el catálogo ya no está vacío, así que `build_catalogue` no lanza `PlanUnavailable` y el mensaje va al agente. Sin vault, o con `/recall off`, la vista es la de antes y, sin carpeta, el mensaje sigue siendo chat simple. El estado de `/recall` se lee en el hilo de la conversación al preparar la pregunta (la lista se vuelve a leer en otro hilo, y SQLite no se comparte entre hilos). **Revisado tras la revisión independiente de #73 (BAJA 6d):** desde esta terminal no cambia durante un bucle, pero sí desde otra; por eso el servidor guarda el id de la sesión y **cada llamada** vuelve a leer `recall` y `prefs` de la sesión con la conexión de la llamada: con `/recall off` responde `recall_off` sin leer nada (auditado como un servidor no permitido), y con `/recall prefs off` pasa `prefs_off` a las lecturas (D11). `/context` muestra la línea larga cuando el agente puede correr y hay vault (M3). La línea de memoria de D7 lleva la parte de buscar (`MEMORY_RULE_TOOLS`) solo cuando la pregunta va por un plan y el catálogo ofrece `memory.*`; en chat simple, la corta.
+
 ### D13. Auditoría sin texto
 
 **Qué.** Cada llamada `memory.*` deja las mismas filas que una lectura de la carpeta de trabajo: `tool_calls` (servidor, herramienta, HMAC de los argumentos, estado, bytes) y una fila en una tabla `memory_reads` (o `workspace_events` con `server = 'memory'`, a decidir al implementar con el mismo `CHECK` de códigos): código (`ok`, `not_found`, `bad_arguments`, `unsafe_path`, `skipped`, `credential_in_note`, `too_large`), HMAC de la ruta, número de resultados y bytes. Nunca términos, rutas ni texto en claro. Por pregunta, la procedencia de las preferencias y del arranque va en `request_context` como hoy la del bloque del proyecto (ruta saneada, SHA-256, bytes, recortada), más una columna nueva `part` (`preference`, `start`, `project`; la tabla de la 002 no la tiene).
@@ -291,6 +301,8 @@ Sin el corte B (o con `/recall off`), la línea dice solo la primera parte («mi
 **Alternativas consideradas y rechazadas.** *Guardar los términos para depurar*: son tan reveladores como la nota. *Sin fila propia, solo `tool_calls`*: no diría cuántas notas se saltaron por credencial ni por tamaño.
 
 **Impacto.** Spec `memory-tools`: «Auditoría sin texto». Migración del corte B.
+
+**Revisada al implementar el corte B (2026-11-30).** Tabla propia, `memory_reads` (migración `022_memory_reads.sql`): `call_id`, `code` de una lista cerrada (`ok`, `bad_arguments`, `unsafe_path`, `denied_name`, `not_found`, `skipped`, `offset_out_of_range`, `timeout`, `interrupted`; `harness.memory.tools.CODES`, y un test compara las dos listas), `skip` (el motivo del lector confinado cuando no leyó: `link`, `archive`, `hidden`…; solo con `skipped`), `path_hmac` (HMAC con la clave local y el dominio `ai-harness/memory-read-path/v1`), `results` (resultados o líneas devueltas), `redactions` y la fecha. Se descartó `workspace_events` con `server = 'memory'`: su `CHECK` es el de la carpeta de trabajo y mezclar dos listas de códigos en una tabla obliga a reconstruirla cada vez que una cambia. `credential_in_note` y `too_large` no son códigos: una lectura **retiene** las líneas con credencial (no rechaza la nota) y una nota demasiado grande es `skipped` con `skip = too-large`. La historia de la conversación (`messages`) guarda, como siempre, la respuesta del modelo, y el plan que propone lleva sus términos y su ruta; ni el texto de una nota ni lo que devolvió una herramienta se guarda en ninguna tabla (test `test_no_term_path_or_text_reaches_the_database`). Tras la revisión independiente de #73, dos códigos más (la 022 aún no estaba en `develop`, así que se cambia en su sitio): `prefs_off` (una preferencia comprobada del dueño con `/recall prefs off`) y `recall_off` (`/recall off` puesto mientras corre un bucle: nada leído).
 
 ### D14. Una sección que la conversación recibió y ya no va se retira o se sustituye (seguimiento de la prueba del dueño, 2026-11-30; revisión de #70)
 
@@ -350,7 +362,43 @@ Sin el corte B (o con `/recall off`), la línea dice solo la primera parte («mi
 **Límites.**
 - Un modelo puede no obedecer la retirada, igual que puede no obedecer una preferencia; lo mide la prueba del dueño (runbook, pasos 6 y 7).
 - Los pasos LLM de `/skill` (`skills/engine.py`) y `main.py ask` sobre la misma sesión no llevan la retirada (tarea A.14).
-- Un paso de skill con `memory: project` envía el bloque del proyecto aun con `/recall off` (tarea A.15).
+- ~~Un paso de skill con `memory: project` envía el bloque del proyecto aun con `/recall off` (tarea A.15).~~ Cerrado en el corte B: D15.
+
+### D15. Un skill que envía la memoria del proyecto no corre con `/recall off` (tarea A.15, corte B)
+
+**Qué.** Con `/recall off` en la sesión, un skill con algún paso LLM `memory: project` se **rechaza antes de enviar nada**: al arrancar (`skill run`, `/skill`) y otra vez justo antes del paso (por si se reanuda una ejecución o la memoria se apagó desde otra terminal). El mensaje dice `skill 'X' sends the project memory and /recall off holds for session …: nothing was sent; /recall on to run it`. Vale para la conversación y para la CLI (`main.py skill run|resume`), porque se decide en el motor con el estado guardado en la sesión.
+
+**Por qué.** «`/recall off` deja de enviar todo lo del vault» (D8). El hueco lo encontró la revisión de #70 (BAJA 3). De las dos salidas posibles, la conservadora es no enviar nada.
+
+**Alternativas consideradas y rechazadas.** *Enviar el paso sin el bloque del proyecto*: el skill declara que necesita esa memoria; su salida cambiaría en silencio y el dueño no sabría por qué. *Avisar y enviar igual*: rompe la promesa de `/recall off`.
+
+**Impacto.** Spec `memory-recall`, escenario «Un skill con memoria de proyecto y la memoria apagada». `skills/engine.py`: `_check_recall`. Decisión para el dueño en el PR (si prefiere que el paso vaya sin memoria). La tarea A.14 (la retirada de D14 en los pasos de skill y en `main.py ask`) sigue abierta.
+
+### D16. `memory` es un nombre reservado
+
+**Qué.** Como `workspace`, `memory` pasa a `RESERVED_SERVER_NAMES`: una lista MCP local que declare un servidor `memory` se rechaza al leerla (`reserved_server_name`). La caja de un plan de `/plan` dice que `memory` es «the harness's own second memory (the vault)».
+
+**Por qué.** Un plan que nombra `memory` tiene que significar siempre el lector confinado del harness, nunca un programa de la lista que el modelo pudiera confundir con él (y que no pasaría por `unboxed_servers` con las mismas garantías).
+
+**Alternativas consideradas y rechazadas.** *Otro nombre (`vault`, `harness-memory`)*: el diseño y el dueño ya hablan de `memory.search`/`memory.read`. *No reservarlo*: una lista con `memory` taparía el servidor interno o al revés, según el orden de la mezcla.
+
+**Impacto.** Una lista local existente con un servidor llamado `memory` deja de cargar hasta que se renombre; se dice en el PR. Test `test_a_local_list_cannot_declare_a_server_named_memory`.
+
+### D17. Lo que nunca se lee ni se envía del vault
+
+**Qué.** Sobre el lector confinado (D10), las dos herramientas:
+- comprueban la ruta como cadena **antes de abrir nada**: relativa, partes separadas por `/`, sin `\`, `:`, controles, partes vacías, `.`, `..`, nombres ocultos, ni partes que empiecen o acaben en blanco o terminen en punto (`unsafe_path`);
+- exigen que **cada parte sea exactamente un nombre que la carpeta lista** (`os.listdir`), así que `memoria/archivo/…` no abre `Memoria/Archivo/` en un sistema de ficheros que no distingue mayúsculas, y una parte que es un enlace o una unión (fichero o carpeta) se rechaza (`skipped`, `skip = link`);
+- aplican la lista cerrada de nombres que el harness nunca lee de la carpeta de trabajo (`workspace/rules.name_refusal`) **y una regla propia del vault** (`tools.denied_name`, revisión independiente de #73, M1): la lista de la carpeta son nombres exactos y sufijos de ficheros que no son Markdown, así que en el vault no cubría `credentials.md` ni `server.key.md`. **Revisada en la segunda revisión de #73 (N1).** La primera versión miraba solo el principio del nombre y comparaba los caracteres tal cual: `Mis contraseñas.md`, `aws-credentials.md`, `api-keys.md`, `tokens.md`, letras parecidas (`с` cirílica, `ｃ` de ancho completo), un espacio de ancho cero y variantes de extensión (`server.key .md`, `server.key..md`, `server.key.md.md`) pasaban. Ahora cada parte de la ruta se normaliza antes de comparar (`tools._name_pieces`): sin los caracteres invisibles que el harness ya quita (`terminal_safe`: controles y formato, el ancho cero incluido), NFKC, sin mayúsculas, partida en sus puntos con los blancos de alrededor quitados y sin piezas vacías, y sin todas las piezas `md` del final. Se rechaza si **contiene**, ignorando blancos, puntos, `-` y `_`, `credential`, `secret`, `password`, `passwd`, `contrase`, `token` o `apikey`; si empieza por `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` o `.env`; si su última pieza es `key`, `pem`, `p12`, `pfx`, `jks`, `keystore`, `kdbx` o `env`; o si **mezcla letras latinas con letras de otra escritura** (el harness no tiene tabla de letras parecidas: se eligió rechazar la mezcla entera, la opción conservadora; un nombre solo en cirílico o en griego se lee). Es amplia a propósito (también `secretaria.md`, `Tokenización.md`): decisión para el dueño. La misma comprobación en la búsqueda (ni fila ni fragmento), la lectura por ruta y la lectura por id: `denied_name`;
+- con `/recall prefs off`, una preferencia comprobada del dueño no sale por ellas (revisión de #73, M2): `memory.read` responde `prefs_off` (por ruta, `mem-` o `note-`) y `memory.search` la omite; la cifra `N preference(s) omitted (preferences off)` cuenta todas las preferencias comprobadas del vault, casen o no con los términos (segunda revisión, N2: contar solo las que casan revelaba su texto palabra a palabra);
+- muestran el `type` del frontmatter y la ruta limpios como el texto y cortados (40 y 200 caracteres), con la cabecera dentro de los 8 KiB; una fila de búsqueda que no cabe se deja fuera sin cortar las siguientes; un fragmento se retiene sobre la línea entera antes de cortarlo; un nombre que no es UTF-8 se muestra con el carácter de sustitución; el fichero abierto se rechaza si tiene otro nombre (enlace duro), y si el recorrido paró en su tope, la búsqueda lo dice (revisión de #73, BAJA 1-6);
+- pasan todo lo que devuelven por `safe_line`/`safe_text` (controles y credenciales de formato conocido), **retienen cada línea que aún parece una credencial** (`text/credential_lines.py`, la misma regla de las preferencias y el arranque), neutralizan `<<<`/`>>>` y lo marcan con `| `; una clave privada nunca sale (el redactor la sustituye entera).
+
+**Por qué.** Son las reglas de «nunca se envía» del dueño, con las piezas que el repo ya tiene probadas; nada nuevo que mantener.
+
+**Alternativas consideradas y rechazadas.** *Rechazar entera una nota con una credencial*, como `workspace.read` (`credential_in_file`): el vault es prosa, y una línea con un token haría ilegible una lección entera; la retención por línea ya es la regla del vault desde el corte A. **Límite:** la retención es de mejor esfuerzo (la tabla de `tests/credential_table.py`); una contraseña en prosa pasa, como hoy en el bloque del proyecto.
+
+**Impacto.** Spec `memory-tools`: «Confinadas al vault», «Redacción y credenciales». Tests en `tests/unit/test_memory_tools.py`.
 
 ## Modelo de amenazas
 

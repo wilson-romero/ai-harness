@@ -66,6 +66,8 @@ from harness.memory.context import ProjectContext, build_context, new_nonce
 from harness.memory.paths import PROJECTS_DIR, is_safe_name, resolve_project, validate_project_slug
 from harness.memory import recall as memory_recall
 from harness.memory_provenance import checker as provenance_checker
+from harness.memory_server import SERVER as MEMORY_SERVER
+from harness.memory_server import with_memory
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
 from harness.shell import output
@@ -164,6 +166,9 @@ BLANK_PROVIDERS = ("{env} is set but blank, which means no provider; unset it to
 # without a work folder, so that a message going as plain chat is no surprise.
 NO_FOLDER = ("this session has no work folder: a message goes as plain chat unless another "
              "tool is offered; /workspace <folder> sets one")
+NO_FOLDER_MEMORY = ("this session has no work folder: a message goes to the agent, which may "
+                    "search and read your second memory (memory.search, memory.read) but no "
+                    "folder; /workspace <folder> sets one")
 RECALL_OFF_SAID = ("nothing of the vault goes to the provider in this session (preferences, "
                    "start block, project block, memory line)")
 # memory-recall D14: what `/recall prefs off` and `/recall off` add when the provider's
@@ -829,12 +834,14 @@ class Conversation:
 
     def _memory_line(self) -> None:
         """memory-recall D8: once, at the opening, when a vault is configured: what of it
-        goes to the provider without asking, and how to stop it (cut A: no memory tools)."""
+        goes to the provider without asking, and how to stop it; cut B: also what the model
+        searches or reads in it with memory.search and memory.read."""
         if self._vault_settings() is None:
             return
         name = terminal_safe(self._deps.provider.name)
-        said = (f"memory: what the vault holds (preferences, start block and project notes) "
-                f"goes to {name} without asking; /recall off stops it for this session")
+        said = (f"memory: what the vault holds (preferences, start block, project notes and "
+                f"what the model searches or reads in it) goes to {name} without asking; "
+                "/recall off stops it for this session")
         if self._deps.provider.synthetic_content:
             said += f" ({name} is synthetic: nothing leaves this machine)"
         self._say(said)
@@ -1006,11 +1013,13 @@ class Conversation:
         except MemoryNotConfigured:
             return None
 
-    def _build_recall(self, session: Session,
-                      memory: MemorySettings) -> memory_recall.Recall:
+    def _build_recall(self, session: Session, memory: MemorySettings, *,
+                      tools: bool = False) -> memory_recall.Recall:
         """memory-recall D1-D7: the memory line, the checked preferences (sent, or withheld
         with `/recall prefs off`) and the start block, built from the vault for this question;
-        D14: the line that takes back or replaces the section the conversation received."""
+        D14: the line that takes back or replaces the section the conversation received.
+        `tools` (cut B): the question's catalogue offers `memory.search` and `memory.read`,
+        so the memory line names them."""
         root = memory.vault_root
         checker = provenance_checker(self._deps.conn, args_key(self._deps.data_dir))
         section = memory_recall.preference_section(
@@ -1026,7 +1035,8 @@ class Conversation:
         elif received is not None and sent != received:
             replacement = memory_recall.PREFERENCES_REPLACEMENT
         start = memory_recall.start_block(root)
-        return memory_recall.Recall(memory_recall.MEMORY_RULE, section,
+        rule = memory_recall.MEMORY_RULE_TOOLS if tools else memory_recall.MEMORY_RULE
+        return memory_recall.Recall(rule, section,
                                     start if start.text else None, retraction, replacement,
                                     withheld)
 
@@ -1055,13 +1065,15 @@ class Conversation:
         return None if retraction is None else memory_recall.Recall(None, None, None,
                                                                     retraction)
 
-    def _context_for_question(self, text: str) -> ProjectContext | None:
+    def _context_for_question(self, text: str, *, tools: bool = False) -> ProjectContext | None:
         """Same checks, refusals and audit as `ask --project` with the session's project.
         memory-recall: also builds what the question carries besides the project block
-        (`self._recall`), unless `/recall off` holds for the session."""
+        (`self._recall`), unless `/recall off` holds for the session. `tools`: the question
+        is answered by a plan whose catalogue may offer the memory's reads (cut B)."""
         self._notes = ()
         self._recall = None
         session = self._service.require_session(str(self._session_id))
+        tools = tools and self._memory_root() is not None
         if session.recall == "off":
             self._say(f"context: recall off: {RECALL_OFF_SAID} (/recall on)")
             self._recall = self._off_recall(session)
@@ -1071,13 +1083,13 @@ class Conversation:
         if session.project_id is None:
             memory = self._vault_settings()
             if memory is not None:
-                self._recall = self._build_recall(session, memory)
+                self._recall = self._build_recall(session, memory, tools=tools)
                 self._recall_summary(self._recall)
             return None
         self._service.check_project_question(str(session.session_id), text, session.project_id)
         try:
             memory = self._check_memory()
-            self._recall = self._build_recall(session, memory)
+            self._recall = self._build_recall(session, memory, tools=tools)
             context = self._build_context(session.project_id, self._recall)
         except (MemoryNotConfigured, ProjectNotFound):
             self._recall = None
@@ -1252,7 +1264,9 @@ class Conversation:
             f"new session {self._session_id} ({terminal_safe(self._session.name)}), "
             f"project {project or '-'}"))
         if self._workspace is None:
-            self._say(NO_FOLDER)
+            # Cut B (D12): with the memory's reads offered, a message is the agent all the same.
+            self._say(NO_FOLDER_MEMORY if self._memory_root() is not None and
+                      self._loop_enabled() else NO_FOLDER)
 
     def _cmd_sessions(self) -> None:
         sessions = self._service.list_sessions()
@@ -1398,7 +1412,11 @@ class Conversation:
             self._plan_context()
             return
         memory = self._vault_settings() if session.project_id is None else self._check_memory()
-        recall = self._build_recall(session, memory) if memory is not None else None
+        # Independent review of #73, M3: what a message sends; with the agent, the memory
+        # line that names the two reads.
+        tools = self._loop_enabled() and self._memory_root() is not None
+        recall = (self._build_recall(session, memory, tools=tools)
+                  if memory is not None else None)
         if recall is not None and recall.rule:
             notice = recall.rule if notice is None else f"{notice}\n{recall.rule}"
         for line in (recall.retraction, recall.replacement) if recall is not None else ():
@@ -1476,7 +1494,7 @@ class Conversation:
         load = self._plan_config(writes=False)
         auto_read = auto_read_setting(environ) and not box  # a wrong value: stop here
         build_catalogue(load())  # no read tool, or a list that cannot be read: stop here
-        context = self._context_for_question(question)
+        context = self._context_for_question(question, tools=True)
         attachment, self._attachment = self._attachment, None
         if attachment is not None:
             self._say(f"attached: {attachment[0]}")
@@ -1557,7 +1575,7 @@ class Conversation:
         environ = self._environ()
         provider = self._deps.provider
         auto_read = auto_read_setting(environ) and not box
-        context = self._context_for_question(question)
+        context = self._context_for_question(question, tools=True)
         attachment, self._attachment = self._attachment, None
         if attachment is not None:
             self._say(f"attached: {attachment[0]}")
@@ -1567,7 +1585,8 @@ class Conversation:
             ttl_s=self._deps.skills().approval_ttl_s, auto_read=auto_read,
             loop_to=terminal_safe(provider.name),
             withhold=self._withhold(provider.name),
-            unboxed_servers=frozenset({WORKSPACE_SERVER}),  # B2-12: its reads go unasked
+            # B2-12: the work folder's reads go unasked; memory-recall D11: the memory's too.
+            unboxed_servers=frozenset({WORKSPACE_SERVER, MEMORY_SERVER}),
             # Finding 3 of the review of #62: the notices say what this style shows.
             sends_whole=output.shown(self._output_style(), SENT) == output.WHOLE,
             explain=self._output_style() == output.EXPLAIN,
@@ -1600,11 +1619,33 @@ class Conversation:
         D2)."""
         load = self._mcp_config()
         folder = self._workspace
-        if folder is None:
-            return load
         key = args_key(self._deps.data_dir)
+        # memory-recall, cut B (D9, D12): the second memory's two reads, while a vault is
+        # configured and `/recall` is on for the session, with or without a work folder.
+        # Decided here, in the conversation's thread (the list itself may be read again in
+        # another one); and each call of the server reads `/recall` and `/recall prefs` of
+        # the session again, so a switch made elsewhere while a loop runs holds for its next
+        # read (independent review of #73, BAJA 6d).
         # code-run D11: the agent's view also has `run`; plan mode's (`writes=False`) never.
-        return lambda: workspace.with_workspace(load(), folder, key, writes=writes, runs=writes)
+        root = self._memory_root()
+        session_id = str(self._session_id)
+        return lambda: with_memory(
+            workspace.with_workspace(load(), folder, key, writes=writes, runs=writes),
+            root, key, session_id)
+
+    def _memory_root(self) -> Path | None:
+        """memory-recall, cut B (D8, D12): the vault whose reads the model is offered now;
+        None without a vault, with a vault the harness refuses (a data folder inside it), or
+        with `/recall off` for the session: then no `memory.*` in the catalogue, and a plan
+        naming one is refused as a server not allowed."""
+        session = self._service.require_session(str(self._session_id))
+        if session.recall == "off":
+            return None
+        try:
+            memory = self._vault_settings()
+        except HarnessError:
+            return None
+        return memory.vault_root if memory is not None else None
 
     def _run_writes(self):
         """workspace-write D6, agent-by-default D3: the writer of the agent's plans of writes,

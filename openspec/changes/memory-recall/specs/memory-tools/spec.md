@@ -5,11 +5,15 @@ Las lecturas del modelo sobre la segunda memoria de la persona: buscar y leer no
 ## ADDED Requirements
 
 ### Requirement: Buscar en la segunda memoria
-Con vault configurado y la memoria encendida, el catálogo del agente y de `/plan` SHALL ofrecer `memory.search` con `terms` (hasta 200 caracteres, obligatoria) y `limit` (1 a 20, 10 por defecto). SHALL devolver, una por línea y en el orden de `memory search`, las notas que contienen todos los términos, con capa, ruta, `type`, `updated`, coincidencias y un fragmento redactado de hasta 160 caracteres, y cuántas quedaron fuera.
+Con vault configurado y la memoria encendida, el catálogo del agente y de `/plan` SHALL ofrecer `memory.search` con `terms` (hasta 64 caracteres y 10 palabras) y `limit` (1 a 20, 10 por defecto). SHALL devolver, una por línea y en el orden de `memory search`, las notas con todos los términos en su ruta, frontmatter o texto: capa, ruta, id corto, `type`, `updated`, coincidencias y un fragmento redactado de 160 caracteres, cuántas quedaron fuera, y en 4 KiB como mucho.
 
 #### Scenario: Una búsqueda encuentra una lección
 - **WHEN** el Mock propone `memory.search` con `terms` `reintentos` sobre el vault sintético
 - **THEN** el resultado contiene `Lecciones/2026-11-10-reintentos-idempotentes.md` con la capa `lección`
+
+#### Scenario: Buscar por nombre y por frontmatter
+- **WHEN** el Mock busca una palabra que solo está en el nombre de un fichero, o solo en las etiquetas de una nota
+- **THEN** el resultado contiene esa nota
 
 #### Scenario: Términos de más
 - **WHEN** el Mock propone `memory.search` con 11 términos
@@ -23,7 +27,7 @@ Cada resultado de `memory.search` SHALL nombrar la capa de la estructura del vau
 - **THEN** sus capas son `decisión`, `sesión` y `contexto`
 
 ### Requirement: Leer una nota
-El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo al vault, con `/`, hasta 160 caracteres) o `id` (`mem-` y 16 hexadecimales), y `offset` y `limit` opcionales (1 a 100 000 y 1 a 200). SHALL devolver las líneas numeradas de esa nota, 100 por defecto, redactadas, con hasta 8 KiB de salida. Un `id` SHALL buscarse en `Memoria-CC/` por `memory_id`.
+El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo al vault, con `/`, hasta 64 caracteres) o `id` (`mem-` y 16 hexadecimales, o el id `note-` que imprimió una búsqueda), y `offset` y `limit` opcionales (1 a 100 000 y 1 a 200). SHALL devolver las líneas numeradas de esa nota, 100 por defecto, redactadas, con hasta 8 KiB de salida. Un `id` `mem-` SHALL buscarse en `Memoria-CC/` por `memory_id`.
 
 #### Scenario: Leer el índice
 - **WHEN** el Mock propone `memory.read` con `path` `Memoria-CC/MEMORY.md`
@@ -31,6 +35,10 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 
 #### Scenario: Leer por identificador
 - **WHEN** la persona aprobó un `/remember` y el Mock propone `memory.read` con su `memory_id`
+- **THEN** el resultado contiene las líneas de esa nota
+
+#### Scenario: Leer lo que encontró una búsqueda
+- **WHEN** una búsqueda devuelve una nota cuya ruta pasa de 64 caracteres y el Mock propone `memory.read` con el id `note-` de ese resultado
 - **THEN** el resultado contiene las líneas de esa nota
 
 #### Scenario: Los dos o ninguno
@@ -48,6 +56,26 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 - **WHEN** el vault tiene `Memoria-CC/atajo.md` como enlace simbólico a un fichero fuera del vault con un texto canario
 - **THEN** `memory.read` de `Memoria-CC/atajo.md` se rechaza y ninguna búsqueda devuelve el canario
 
+#### Scenario: Otra forma de escribir un nombre no es ese nombre
+- **WHEN** el Mock propone `memory.read` de `memoria/archivo/<nota>.md` en un vault cuya carpeta se llama `Memoria/Archivo`
+- **THEN** la llamada responde `not_found` y no devuelve nada de la nota archivada
+
+#### Scenario: Un nombre que nunca se lee
+- **WHEN** el vault tiene `Memoria-CC/id_rsa_notas.md`
+- **THEN** `memory.read` responde `denied_name` y `memory.search` no la devuelve
+
+#### Scenario: Una nota con nombre de secreto
+- **WHEN** el vault tiene `Memoria/credentials.md`, `Memoria/Secretos/nota.md` o `Memoria/server.key.md`
+- **THEN** ni `memory.search` (ni fila ni fragmento), ni `memory.read` por ruta, ni por su id `note-…` devuelven su texto: `denied_name`
+
+#### Scenario: Un nombre de secreto escrito de otra forma
+- **WHEN** el vault tiene `Memoria/Mis contraseñas.md`, `Memoria/aws-credentials.md`, `Memoria/api-keys.md`, `Memoria/tokens.md`, un nombre con una letra cirílica, de ancho completo o un carácter invisible dentro de `credentials`, o `Memoria/server.key .md`, `Memoria/server.key..md`, `Memoria/server.key.md.md`
+- **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
+
+#### Scenario: Preferencias apagadas
+- **WHEN** la persona escribe `/recall prefs off` y el Mock propone `memory.read` de una preferencia suya comprobada, por ruta, `mem-…` o `note-…`
+- **THEN** la lectura responde `prefs_off`, el texto de la preferencia no va al proveedor, y una búsqueda la omite; la cifra de omitidas es la misma con cualquier término
+
 #### Scenario: Lo archivado no se busca
 - **WHEN** una nota de `Memoria/Archivo/` contiene el término buscado
 - **THEN** `memory.search` no la devuelve
@@ -64,11 +92,15 @@ Las dos herramientas SHALL cubrir todas las capas que lee el lector confinado, i
 - **THEN** su texto va en el bloque de resultados y la sección de preferencias de las vueltas siguientes no cambia
 
 ### Requirement: Redacción y credenciales
-Todo lo que devuelven las dos herramientas SHALL pasar por la misma redacción que el resto del texto del vault, y la salida SHALL contar las sustituciones.
+Todo lo que devuelven las dos herramientas SHALL pasar por la misma redacción que el resto del texto del vault, SHALL retener cada línea que aún parezca una credencial, como en la sección de preferencias y el arranque, y la salida SHALL contar las sustituciones.
 
 #### Scenario: Una nota con un token
 - **WHEN** una nota sintética contiene un token de formato conocido y el Mock la lee con `memory.read`
 - **THEN** el resultado no contiene el token y dice cuántas credenciales se redactaron
+
+#### Scenario: Una línea con una contraseña
+- **WHEN** una nota sintética contiene la línea `DB_PASSWORD=<valor>` y el Mock la lee
+- **THEN** esa línea va retenida, las demás líneas de la nota van, y el resultado cuenta la retención
 
 ### Requirement: Por regla y sin caja
 Las dos herramientas SHALL ser lecturas con todos sus argumentos acotados: SHALL correr por la regla de lecturas sin abrir caja y sus resultados SHALL enviarse al proveedor sin la caja de envío, como los de la carpeta de trabajo. Un plan que además llama a otro servidor de la lista local SHALL pedir la caja de envío como hoy.
@@ -88,9 +120,28 @@ Al arrancar la conversación con vault configurado, una línea SHALL decir que l
 - **WHEN** la conversación arranca con vault configurado y un proveedor no sintético
 - **THEN** la salida contiene la línea que dice que el contenido del vault va al proveedor y cómo pararlo
 
+#### Scenario: Sin vault no hay herramientas
+- **WHEN** `HARNESS_VAULT_ROOT` no está configurado
+- **THEN** el catálogo no contiene `memory.*` y ningún envío las nombra
+
+#### Scenario: Sin carpeta de trabajo, un mensaje es el agente
+- **WHEN** hay vault configurado, la memoria está encendida, la sesión no tiene carpeta de trabajo y la persona escribe un mensaje
+- **THEN** el mensaje va al agente y su catálogo contiene `memory.search` y `memory.read`
+
 #### Scenario: Memoria apagada en medio
 - **WHEN** la persona escribe `/recall off` y el Mock propone `memory.search` en la pregunta siguiente
 - **THEN** el plan se rechaza por herramienta fuera del catálogo y no se recorre el vault
+
+#### Scenario: Memoria apagada desde otra terminal durante un bucle
+- **WHEN** el bucle ya corre y la sesión pasa a `/recall off` antes de la lectura que el plan pide
+- **THEN** la lectura responde `recall_off`, no se lee nada del vault y su texto no va al proveedor
+
+### Requirement: Un nombre reservado
+Una lista MCP local SHALL NOT poder declarar un servidor llamado `memory`: SHALL rechazarse al leerla, como `workspace`.
+
+#### Scenario: Una lista con un servidor memory
+- **WHEN** la lista local declara un servidor `memory`
+- **THEN** la lista se rechaza con `reserved_server_name`
 
 ### Requirement: En /plan
 `/plan` SHALL ofrecer `memory.search` y `memory.read` como lecturas y SHALL NOT ofrecer ninguna escritura del vault.

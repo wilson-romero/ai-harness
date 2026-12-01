@@ -544,6 +544,10 @@ class SkillEngine:
             assert state.session.project_id is not None  # checked before the run
             if self._context_builder is None:
                 raise InvalidInput("this step needs the project memory, which is not configured")
+            # memory-recall A.15 (D15): `/recall off` may have been set since the run started
+            # (a resumed run, another terminal): read the session again, send nothing.
+            self._check_recall(self._sessions.require_session(str(state.session.session_id)),
+                               state.skill.name)
             context = self._context_builder(state.session.project_id)
         timeout_s = float(step.timeout_s or self._default_timeout_s)
         remaining = self._run_time_limit_s - (self._monotonic() - state.started)
@@ -1178,14 +1182,26 @@ class SkillEngine:
             raise InvalidInput(f"the inputs are larger than {MAX_INPUTS_TOTAL_BYTES} bytes")
         return inputs_manifest(inputs)
 
-    @staticmethod
-    def _check_memory(skill: Skill, session: Session) -> None:
+    @classmethod
+    def _check_memory(cls, skill: Skill, session: Session) -> None:
         needs = any(isinstance(s, LlmStep) and s.memory == "project" for s in skill.workflow.steps)
         if needs and session.project_id is None:
             raise InvalidInput(
                 f"skill {skill.name!r} uses the project memory and session {session.session_id} "
                 "has no project; create a session with --project"
             )
+        if needs:
+            cls._check_recall(session, skill.name)
+
+    @staticmethod
+    def _check_recall(session: Session, name: str) -> None:
+        """memory-recall A.15 (design D15): with `/recall off` nothing of the vault goes to the
+        provider for the session, so a step that sends the project memory is refused before
+        anything is sent, rather than sent without the memory it declares."""
+        if session.recall == "off":
+            raise InvalidInput(
+                f"skill {name!r} sends the project memory and /recall off holds for session "
+                f"{session.session_id}: nothing was sent; /recall on to run it")
 
     def _load_same_skill(self, row: sqlite3.Row) -> Skill:
         try:
