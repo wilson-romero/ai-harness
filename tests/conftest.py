@@ -42,6 +42,9 @@ HARNESS_VARS = [
     "HARNESS_COPILOT_TIMINGS",
     "HARNESS_COPILOT_HEADLESS",
     "HARNESS_VAULT_ROOT",
+    # memory-capture: a test never inherits the machine's name or the capture switch.
+    "HARNESS_MEMORY_MACHINE",
+    "HARNESS_MEMORY_CAPTURE",
     "HARNESS_MEMORY_CONTEXT_MAX_BYTES",
     "HARNESS_MOCK_RESPONSES",
     "HARNESS_CONCISE_ANSWERS",

@@ -28,6 +28,8 @@ def insert_session(conn: sqlite3.Connection, session: Session) -> None:
     # A new session starts in `auto`, the column's default (migration 008).
     if session.response_mode is not ResponseMode.AUTO:
         set_session_mode(conn, session.session_id, session.response_mode)
+    if session.capture != "on":  # memory-capture D10: `on` is the column's default
+        set_capture(conn, session.session_id, session.capture)
 
 
 def get_session(conn: sqlite3.Connection, session_id: UUID) -> Session | None:
@@ -214,6 +216,13 @@ def set_recall(conn: sqlite3.Connection, session_id: UUID, column: str, value: s
                      params)
     else:
         raise ValueError(f"unknown recall column: {column}")
+
+
+def set_capture(conn: sqlite3.Connection, session_id: UUID, value: str) -> None:
+    """memory-capture D10: `/capture on|off` for the session (the column's CHECK refuses any
+    other word)."""
+    conn.execute("UPDATE sessions SET capture = ?, updated_at = ? WHERE session_id = ?",
+                 (value, utc_now(), str(session_id)))
 
 
 class RemoteRefTaken(Exception):

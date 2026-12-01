@@ -150,8 +150,9 @@ def _schema(conn) -> list[tuple]:
 
 
 @pytest.mark.parametrize(("absent", "later"), [
-    ((11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22), [11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]),
-    ((11, 14, 15, 16, 17, 18, 19, 20, 21, 22), [11, 14, 15, 16, 17, 18, 19, 20, 21, 22]),  # 022 memory-search; 021 memory-recall  # 017 output style, 018 code-run, 019 memory-remember, 020 its codes
+    ((11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23),
+     [11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]),
+    ((11, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23), [11, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]),  # 023 memory-capture; 022 memory-search; 021 memory-recall  # 017 output style, 018 code-run, 019 memory-remember, 020 its codes
 ])
 def test_011_applies_on_a_database_at_010_and_at_013(tmp_path: Path, absent, later):
     """The gap is harmless in both orders: a database at 010 (before 011 and 013) and one
@@ -202,7 +203,7 @@ def test_016_applies_after_015_and_rebuilds_only_workspace_events(tmp_path: Path
     assert any(row[1] == "workspace_undos" for row in after)
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert [r[0] for r in conn.execute("SELECT version FROM schema_migrations "
-                                       "ORDER BY version")][-8:] == [15, 16, 17, 18, 19, 20, 21, 22]
+                                       "ORDER BY version")][-9:] == [15, 16, 17, 18, 19, 20, 21, 22, 23]
     fresh_dir = tmp_path / "fresh"
     fresh_dir.mkdir()
     fresh = connect(fresh_dir)
@@ -222,7 +223,7 @@ def test_018_applies_on_a_database_that_already_has_019(tmp_path: Path):
     data.mkdir()
     conn = connect(data)
     earlier = migrate(conn, _migrations_without(tmp_path, "develop-at-019", 18, 20))
-    assert earlier[-4:] == [17, 19, 21, 22] and 18 not in earlier  # 021, 022 memory-recall
+    assert earlier[-5:] == [17, 19, 21, 22, 23] and 18 not in earlier  # 021, 022 memory-recall; 023 memory-capture
     before = set(_schema(conn))
     assert migrate(conn) == [18, 20]  # 020 rebuilds 018's table (third review of #63)
     after = set(_schema(conn))
