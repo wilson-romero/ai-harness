@@ -215,7 +215,7 @@ Y lo que la persona o el modelo escriban dentro **no puede imitar** una nota del
 - `HARNESS_MEMORY_CAPTURE`: `on` (por defecto) u `off`. Otro valor: la captura se apaga y la línea al abrir lo dice (falla cerrado: nada se escribe).
 - `/capture` muestra el estado; `/capture off|on` lo cambia para la sesión (columna `sessions.capture`, migración 023, como `/recall`). Se llama `/capture` y no `/recall capture` porque `/recall` es lo que **sale** al proveedor y esto es lo que se **escribe** en el vault.
 - La línea `memory:` al abrir (con vault) añade una frase verdadera: «each completed turn is written to the vault without asking, as a new note in projects/<project>/sessions/ (daily/ without a project); /capture off stops it for this session», o por qué no se escribe (`HARNESS_MEMORY_CAPTURE=off`, valor no válido, `HARNESS_MEMORY_MACHINE` sin poner o no válida, `/capture off` en la sesión).
-- `/status` y el panel: `capture: on, N turn(s) written in this run, last <ruta>`, o `off for this session (/capture on)`, o `off (HARNESS_MEMORY_CAPTURE=off)`, o el último fallo. `/context` dice dónde iría la captura de este turno.
+- `/status` y el panel: `capture: on, N turn(s) written this session, last <ruta>` (N cuenta las filas `applied` de la sesión; la ruta, la última de esta ejecución), o `capture: off (/capture off in this session), …`, o `off (HARNESS_MEMORY_CAPTURE=off)`, o `off (HARNESS_MEMORY_MACHINE is not set)`. `/context` repite la línea `memory:` de la captura, que dice dónde va.
 - Sin vault configurado, nada se escribe y no se dice nada de captura (como hoy de la memoria).
 
 **Por qué.** Es lo que el dueño pidió (sesión, entorno, línea verdadera) y el patrón de `/recall`. El fichero `~/.claude/memoria-capture.off` del dueño es de su sistema: el harness no lo lee (no lee fuera del vault y el directorio de datos).
@@ -226,7 +226,11 @@ Y lo que la persona o el modelo escriban dentro **no puede imitar** una nota del
 
 ### D11. Si falla, el turno sigue igual y se dice una vez
 
-**Qué.** La captura corre **después** de mostrar la respuesta y nunca lanza: todo error (vault ausente, de solo lectura, una carpeta que es un enlace, nombre ocupado, base de datos) se convierte en un código de la lista cerrada y en una fila de `memory_captures` cuando la base responde. La primera vez que un código ocurre en esta conversación se dice una línea («warning: memory capture: <código>: <detalle>; this turn is not written to the vault (said once per code; /status shows the last one)»); las siguientes, solo `/status` y el panel.
+**Qué.** La captura corre **después** de mostrar la respuesta y nunca lanza. Dos clases de «no escrito»:
+- **Saltada, sin fila y sin aviso**: sin vault (`no_vault`), carpeta de datos dentro del vault (`data_dir_in_vault`), `HARNESS_MEMORY_CAPTURE` apagada (`capture_off_env`), `HARNESS_MEMORY_MACHINE` sin poner o no válida (`machine_not_set`, `machine_invalid`), `/capture off` (`capture_off_session`). La línea al abrir y `/status` ya lo dicen. Excepción: la sesión tiene un proyecto sin carpeta en el vault (`project_not_found`): sin fila, pero con aviso, porque nada más lo diría.
+- **Intentada, con fila**: tope (`cap_session`, `cap_day`), nota demasiado grande (`too_large`), carpeta o nombre no seguros (`unsafe_target`), nombre ocupado (`conflict`), fallo al escribir (`write_failed`, p. ej. solo lectura) y `uncertain` (publicada a medias, o un error no previsto).
+
+La primera vez que un código ocurre en esta conversación se dice una línea («warning: memory: this turn was not captured (<código>): <detalle>; the turn itself is complete (said once)»); las siguientes, nada (el contador de `/status` no sube).
 
 **Por qué.** El `Stop` del dueño «nunca bloquea: todo fallo sale con 0». Avisar una vez evita una línea por turno con un vault de solo lectura.
 
@@ -272,3 +276,6 @@ Y lo que la persona o el modelo escriban dentro **no puede imitar** una nota del
 4. **La búsqueda deja fuera las capturas de la sesión en curso** (D9); `memory.read` sí las lee por nombre.
 5. **Un valor no válido de `HARNESS_MEMORY_CAPTURE` apaga la captura** (falla cerrado), en vez de rechazar la conversación.
 6. **Topes**: 1 200 / 2 000 / 1 200 bytes, 6 KiB por nota, 100 por sesión, 200 por día.
+7. **Un proyecto sin carpeta en el vault no se captura** (aviso una vez, `project_not_found`), en vez de caer a `daily/`: el turno es de un proyecto y mezclarlo con lo diario lo perdería.
+8. **Lo que dice cada turno capturado**: nada en la conversación (solo `/status` y el panel), para no añadir una línea a cada respuesta.
+9. **`/plan` también se captura** (es un turno completado; solo lee): su traza dice qué leyó, nunca lo leído.

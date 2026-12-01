@@ -112,14 +112,14 @@ Si la captura falla (vault ausente o de solo lectura, carpeta rechazada, sistema
 
 #### Scenario: Vault de solo lectura
 - **WHEN** la carpeta de sesiones no admite escritura y la persona hace dos preguntas
-- **THEN** las dos respuestas se muestran, hay exactamente una línea `warning: memory capture:` y el vault no cambia
+- **THEN** las dos respuestas se muestran, hay exactamente una línea `this turn was not captured (write_failed)` y el vault no cambia
 
 ### Requirement: Un interruptor por sesión y otro por entorno
 `/capture` SHALL decir el estado; `/capture off|on` SHALL guardarlo en la sesión; `HARNESS_MEMORY_CAPTURE=off` o un valor no válido SHALL apagarla para todas. Sin vault configurado SHALL NOT escribirse nada.
 
 #### Scenario: Apagada en la sesión
 - **WHEN** la persona escribe `/capture off` y hace una pregunta
-- **THEN** el vault no cambia y `/status` dice `capture: off for this session`
+- **THEN** el vault no cambia y `/status` dice `capture: off (/capture off in this session)`
 
 #### Scenario: Apagada por entorno
 - **WHEN** `HARNESS_MEMORY_CAPTURE=off` y la persona hace una pregunta
@@ -134,14 +134,14 @@ Con un vault configurado, la línea `memory:` al abrir SHALL decir que cada turn
 
 #### Scenario: Al abrir
 - **WHEN** se abre una conversación con vault y máquina configurados
-- **THEN** una línea dice `each completed turn is written to the vault without asking` y `/capture off`
+- **THEN** una línea dice `each completed turn of this session is written to the vault without asking` y `/capture off`
 
 #### Scenario: Sin máquina
 - **WHEN** falta `HARNESS_MEMORY_MACHINE`
 - **THEN** la línea dice que los turnos no se escriben y por qué, y el vault no cambia tras una pregunta
 
 ### Requirement: Auditoría sin texto
-Cada intento SHALL dejar una fila en `memory_captures` con sesión, turno, día, estado, código, HMAC de la ruta y de los bytes y tamaño; ninguna columna SHALL guardar texto ni rutas en claro.
+Cada intento de escribir (con vault, máquina e interruptores encendidos, y la carpeta del proyecto presente) SHALL dejar una fila en `memory_captures` con sesión, turno, día, estado, código, HMAC de la ruta y de los bytes y tamaño; ninguna columna SHALL guardar texto ni rutas en claro.
 
 #### Scenario: La fila de una captura
 - **WHEN** se captura un turno con un canario en el mensaje
