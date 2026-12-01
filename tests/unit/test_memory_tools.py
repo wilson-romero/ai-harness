@@ -372,33 +372,57 @@ def test_ordinary_names_are_still_read(vault, relative):
 
 MEM_ID = "mem-00112233aabbccdd"
 
-# Read before this change; each must be refused as a file name and as a folder name.
+# Each must be refused as a file name and as a folder name, on every route. The lists say what
+# `develop` at e358503 did with them (before the rule was refined).
+# Read at e358503, refused now.
 GAPS = [
     "sécret.md", "crédentials.md", "pässword.md",  # an accent inside the word
-    "Mis sécrets.md",  # ... inside a whole word of a longer name: only dropping the mark
-    "Mis contraseñas.md", "Mis contraseñas.md",  # NFC and NFD
+    "Mis sécrets.md", "Mis sêcrets.md",  # ... inside a word of a longer name, any accent
+    "Mis se⃝crets.md",  # an enclosing mark (category Me) inside the word
     "pass+word.md", "pass(word).md", "pass,word.md", "pass~word.md", "pass'word.md",
     "pass·word.md", "pass–word.md",  # separators other than blank, dot, - and _
     "credenciales.md", "Mis credenciales.md", "claves.md", "llaves-ssh.md", "pin-banco.md",
-    "pass日word.md",  # another script's letters inside the word: the Latin letters alone
+    "pin1234.md",  # digits next to a short word still refuse it
+    "Clave wifi.md", "clave-banco.md", "clave.md", "llave ssh.md", "llave.md", "pines.md",
 ]
 
-# Refused before and still refused, now by the word rule's table (whole words, the squeezed
-# component, the long words anywhere, a look-alike letter of another script).
+# Refused at e358503 and still refused, now by the word rule's table.
 STILL_REFUSED = [
+    "Mis contraseñas.md", "Mis contrasen\u0303as.md",  # NFC and NFD
+    "contrasenya.md", "Mi contrasenya.md",  # the Catalan-style spelling
     "p.a.s.s.w.o.r.d.md", "s-e-c-r-e-t.md", "pass word.md", "api-key.md", "api_key.md",
-    "dbpassword.md", "Secretos.md", "secret-notas.md", "API-Token.md", "Clave wifi.md",
+    "dbpassword.md", "Secretos.md", "secreto.md", "secretas.md", "secret-notas.md",
+    "secret2.md", "API-Token.md",
+    # camelCase and a word glued in front (the independent review of #74, A1)
+    "clientSecret.md", "SecretKey.md", "secretkey.md", "AccessToken.md", "accessToken.md",
+    "apiToken.md", "authToken.md", "jwtsecret.md", "appsecret.md", "sharedsecret.md",
+    "supersecret.md", "mySecretNotes.md", "MySecrets.md", "myTokens.md", "topsecret.md",
+    "mistokens.md",
+    "pass日word.md",  # another script's letters inside the word are removed
     "сredentials.md",  # Cyrillic с
-    "tоken.md",  # Cyrillic о
+    "tоken.md", "tокеn.md",  # Cyrillic о; о, к and е
     "sеcret.md",  # Cyrillic е
+    "ѕесrеt.md",  # four Cyrillic look-alikes: only the table of look-alikes maps them
+    "рiп.md",  # Cyrillic р and п
 ]
 
-# Refused before this change (substring or any mixed script), read again now.
+# Ordinary names refused on purpose (accepted over-blocking, D17).
+OVER_BLOCKED = ["Clave de sol.md", "Llave inglesa.md", "El secreto de sus ojos.md",
+                "Pin de solapa.md"]
+
+# Refused at e358503 (substring or any mixed script), read now.
 READ_AGAIN = [
-    "Secretaría.md", "secretario-general.md", "Tokenización.md", "Clavel.md", "llavero.md",
-    "Cálculo de π.md", "Notas 日本 trip.md",
-    "Notas 日本語 trip.md",  # three letters of another script cannot spell `pin`
-    "Viaje a Москва.md",  # nor can six of them, after an `a`, spell `apikey`
+    "Secretaría.md", "Secretariado.md", "secretario-general.md", "secretamente.md",
+    "secretion.md", "Tokenización.md", "tokenizer.md", "tokenomics.md", "Cálculo de π.md",
+    "Notas 日本 trip.md", "Notas 日本語 trip.md", "Viaje a Москва.md", "api Αθήνα.md",
+    "api Москва pi.md", "a pass مرحبا.md", "api Київ.md",
+    "contrasentido.md",  # `contrase` was a substring; `contrasena` is not in it
+]
+
+# Read at e358503 and still read.
+STILL_READ = [
+    "Clavel.md", "llavero.md", "McDonald.md", "iPhone notas.md", "JavaScript.md",
+    "Puntos clave.md", "Palabras clave.md", "Ideas clave de Python.md", "Fechas clave 2026.md",
 ]
 
 
@@ -431,40 +455,47 @@ REFUSED = {"search": "none", "handle": "denied_name", "path": "denied_name"}
 READ = {"search": "row", "handle": tools.OK, "path": tools.OK}
 
 
-@pytest.mark.parametrize("name", GAPS + STILL_REFUSED)
+@pytest.mark.parametrize("name", GAPS + STILL_REFUSED + OVER_BLOCKED)
 @pytest.mark.parametrize("where", ["file", "folder"])
 def test_a_secret_name_is_refused_on_every_route(vault, name, where):
-    """The gaps of the independent review are closed: an accent inside the word, any
-    separator, the Spanish words, another script's letters; as a file or a folder."""
+    """The gaps of both independent reviews are closed: an accent inside the word, any
+    separator, the Spanish words, camelCase and a word glued in front of `secret` or
+    `token`, look-alike letters of another script; as a file or a folder."""
     relative = f"Memoria/{name}" if where == "file" else f"Memoria/{name[:-3]}/nota.md"
     answers = _routes(vault, relative)
     assert answers == {k: v for k, v in REFUSED.items() if k in answers}, answers
 
 
-@pytest.mark.parametrize("name", GAPS + STILL_REFUSED)
+@pytest.mark.parametrize("name", GAPS + STILL_REFUSED + OVER_BLOCKED)
 def test_a_secret_name_is_refused_by_its_memory_id(vault, name):
     assert _by_memory_id(vault, name) == "denied_name"
 
 
-@pytest.mark.parametrize("name", READ_AGAIN)
+@pytest.mark.parametrize("name", READ_AGAIN + STILL_READ)
 @pytest.mark.parametrize("where", ["file", "folder"])
 def test_an_ordinary_word_that_starts_like_a_secret_is_read(vault, name, where):
-    """The over-blocking is refined: the short words are whole words, and a name mixing
-    scripts is refused only when it could hide a listed word."""
+    """The over-blocking is refined: a word that only starts like a secret, `clave` or
+    `llave` after the first word, camelCase that is no secret, and another script's letters
+    that are no look-alike of a listed word."""
     relative = f"Memoria/{name}" if where == "file" else f"Memoria/{name[:-3]}/nota.md"
     answers = _routes(vault, relative)
     assert answers == {k: v for k, v in READ.items() if k in answers}, answers
 
 
-@pytest.mark.parametrize("name", READ_AGAIN)
+@pytest.mark.parametrize("name", READ_AGAIN + STILL_READ)
 def test_an_ordinary_word_is_read_by_its_memory_id(vault, name):
     assert _by_memory_id(vault, name) == tools.OK
 
 
-@pytest.mark.parametrize("name", ["topsecret.md", "mistokens.md", "passwort.md", "notas.md"])
+@pytest.mark.parametrize("name", [
+    "Mi clave wifi.md",  # `clave` after the first word
+    "pɑssword.md", "apıkey.md",  # Latin look-alikes (alpha, dotless i): not in the table
+    "Mis se-cre-tos.md",  # a short word cut by separators inside a longer name
+    "passwort.md", "notas.md",  # another language; an innocent name
+])
 def test_the_name_rule_is_best_effort(name):
-    """What D17 and SECURITY.md say is still read: a short word glued to another, another
-    language, an innocent name (its credential lines are withheld apart)."""
+    """What D17 and SECURITY.md say is still read (accepted gaps); an innocent name's
+    credential lines are withheld apart."""
     assert not tools.denied_name(("Memoria", name))
 
 

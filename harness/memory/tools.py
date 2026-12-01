@@ -97,15 +97,29 @@ FIELD_CUT_MARK = "…"
 # suffixes of key files misses `credentials.md` or `server.key.md`. Each part of the path is
 # normalised first (`_name_pieces`); then a word of the table (`_hides_a_word`), a key
 # file's prefix at its start or a key file's extension at its end refuses it.
-# Revised on the owner's decision of 2026-11-30 (close the gaps and refine): the words are
-# compared after NFKD without combining marks (`sécret` is `secret`), on letters and digits
-# only (`pass+word` is `password`). A long word is refused anywhere in the component squeezed
-# to its letters and digits; a short one only as a whole word or as the whole squeezed
-# component, in one of the forms listed, so `Secretaría.md` or `Tokenización.md` are read.
-DENIED_LONG_WORDS = ("password", "passwd", "credential", "credencial", "contrasena", "apikey")
-DENIED_SHORT_WORDS = frozenset({
-    "secret", "secrets", "secreto", "secretos", "secreta", "secretas",
-    "token", "tokens", "clave", "claves", "llave", "llaves", "pin", "pins", "pines"})
+# Revised on the owner's decision of 2026-11-30 (close the gaps and refine) and by the
+# independent review of #74: the table of D17, applied by `_hides_a_word`.
+# Anywhere in the name squeezed to its letters and digits (`pass+word`, `dbpassword`).
+DENIED_LONG_WORDS = ("password", "passwd", "credential", "credencial", "contrasena",
+                     "contrasenya", "apikey", "secretkey")
+# A word that ends so (`clientSecret`, `topsecret`, `accessToken`); `Secretaría` is read.
+DENIED_ENDINGS = ("secret", "secrets", "token", "tokens")
+# A whole word, anywhere in the name.
+DENIED_WORDS = frozenset({"secreto", "secretos", "secreta", "secretas", "claves", "llaves",
+                          "pin", "pins", "pines"})
+# Only as the first word: `Clave wifi.md` is refused, `Puntos clave.md` is read.
+DENIED_FIRST_WORDS = frozenset({"clave", "llave"})
+# Any of them as the whole squeezed name (`s-e-c-r-e-t`).
+DENIED_SQUEEZED = DENIED_WORDS | DENIED_FIRST_WORDS | frozenset(DENIED_ENDINGS)
+# Cyrillic and Greek letters that look like a Latin one, after case folding. Any other letter
+# that is not Latin is removed before the words are compared.
+CONFUSABLES = {
+    "а": "a", "в": "b", "г": "r", "е": "e", "і": "i", "ј": "j", "к": "k", "м": "m", "н": "h",
+    "о": "o", "п": "n", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "ѕ": "s", "ь": "b",
+    "ԁ": "d", "һ": "h", "ԛ": "q", "ԝ": "w", "ӏ": "l",
+    "α": "a", "β": "b", "γ": "y", "ε": "e", "η": "n", "ι": "i", "κ": "k", "μ": "u", "ν": "v",
+    "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w", "ϲ": "c",
+}
 DENIED_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 DENIED_EXTENSIONS = frozenset({"key", "pem", "p12", "pfx", "jks", "keystore", "kdbx", "env"})
 # What `id` may be: the `memory_id` of a note the harness wrote, or the handle a search
@@ -148,15 +162,18 @@ def _refusal(refused: _Refused) -> ToolAnswer:
                       skip=refused.skip)
 
 
-def _name_pieces(part: str) -> list[str]:
+def _name_pieces(part: str, fold: bool = True) -> list[str]:
     """A part of a vault path as the rule compares it: without the invisible characters
     (`terminal_safe`), NFKC (full-width letters become plain ones), case folded, split at its
     dots with the blanks around each piece removed and empty pieces dropped (`a.key .md`,
-    `a.key..md`), and every trailing `md` piece removed (`a.key.md.md`)."""
-    name = unicodedata.normalize("NFKC", terminal_safe(part)).casefold()
+    `a.key..md`), and every trailing `md` piece removed (`a.key.md.md`). With `fold` false,
+    the case is kept, for the word rule to see camelCase."""
+    name = unicodedata.normalize("NFKC", terminal_safe(part))
+    if fold:
+        name = name.casefold()
     pieces = [piece.strip() for piece in name.split(".")]
     pieces = [piece for piece in pieces if piece]
-    while len(pieces) > 1 and pieces[-1] == "md":
+    while len(pieces) > 1 and pieces[-1].casefold() == "md":
         pieces.pop()
     return pieces
 
@@ -165,65 +182,40 @@ def _is_latin(char: str) -> bool:
     return unicodedata.name(char, "").startswith("LATIN")
 
 
-def _without_marks(text: str) -> str:
-    """NFKD without its combining marks (category Mn): `sécret` is `secret`, `contraseña` in
-    NFC or NFD is `contrasena`."""
-    return "".join(c for c in unicodedata.normalize("NFKD", text)
-                   if unicodedata.category(c) != "Mn")
+def _word_text(pieces: list[str]) -> str:
+    """A name (without its `.md`, case kept) as the word table reads it: a blank where a
+    lower-case letter meets an upper-case one (`clientSecret` is `client secret`), case
+    folded, NFKD without its marks (Mn, Mc, Me: `sécret`, `sêcret` are `secret`), the
+    look-alikes of `CONFUSABLES` made Latin (`ѕесrеt` is `secret`), and any other letter that
+    is not Latin removed (`pass日word` is `password`, `Notas 日本 trip` is `notas  trip`)."""
+    name = ".".join(pieces)
+    split = "".join(f" {char}" if index and name[index - 1].islower() and char.isupper()
+                    else char for index, char in enumerate(name))
+    plain = (char for char in unicodedata.normalize("NFKD", split.casefold())
+             if not unicodedata.category(char).startswith("M"))
+    mapped = (CONFUSABLES.get(char, char) for char in plain)
+    return "".join(char for char in mapped if not char.isalpha() or _is_latin(char))
 
 
-def _fits(word: str, text: str, start: int, wild: bool) -> bool:
-    """Whether `word` is spelled in `text` from `start`. With `wild`, a letter of another
-    script stands for any letter, but at most half of the word: a run of another script
-    alone (`Москва` after an `a`) spells nothing."""
-    wildcards = 0
-    for offset, letter in enumerate(word):
-        char = text[start + offset]
-        if char == letter:
-            continue
-        if not (wild and char.isalpha() and not _is_latin(char)):
-            return False
-        wildcards += 1
-    return 2 * wildcards <= len(word)
-
-
-def _spells_a_word(text: str, wild: bool) -> bool:
-    """The word table of D17 on one name, linear in its length (words of at most 10 letters):
-    a long word anywhere in its letters and digits squeezed together, or a short word as a
-    whole run of letters or as the whole squeezed name."""
-    squeezed = "".join(c for c in text if c.isalnum())
-    tokens: list[str] = []
+def _hides_a_word(pieces: list[str]) -> bool:
+    """Whether a name holds a word of the table of D17 (`DENIED_*`), in time linear in its
+    length: the words are the runs of letters, the squeezed name its letters and digits
+    joined (`pass+word`, `p.a.s.s.w.o.r.d`, `api_key`)."""
+    text = _word_text(pieces)
+    squeezed = "".join(char for char in text if char.isalnum())
+    words: list[str] = []
     run: list[str] = []
     for char in text + " ":
         if char.isalpha():
             run.append(char)
         elif run:
-            tokens.append("".join(run))
+            words.append("".join(run))
             run = []
-    for word in DENIED_LONG_WORDS:
-        for start in range(len(squeezed) - len(word) + 1):
-            if _fits(word, squeezed, start, wild):
-                return True
-    for whole in (*tokens, squeezed):
-        for word in DENIED_SHORT_WORDS:
-            if len(whole) == len(word) and _fits(word, whole, 0, wild):
-                return True
-    return False
-
-
-def _hides_a_word(pieces: list[str]) -> bool:
-    """Whether a name (without its `.md`) holds a word of the table. A name mixing Latin
-    letters with another script's is refused only when it could hide one: with the other
-    script's letters removed (`pass日word`) or standing for any letter (`сredentials`, a
-    Cyrillic с); `Cálculo de π` and `Notas 日本 trip` are read."""
-    text = _without_marks(".".join(pieces))
-    if _spells_a_word(text, wild=False):
+    if any(word in squeezed for word in DENIED_LONG_WORDS) or squeezed in DENIED_SQUEEZED:
         return True
-    letters = [c for c in text if c.isalpha()]
-    if not any(_is_latin(c) for c in letters) or all(_is_latin(c) for c in letters):
-        return False
-    latin_only = "".join(c for c in text if not c.isalpha() or _is_latin(c))
-    return _spells_a_word(latin_only, wild=False) or _spells_a_word(text, wild=True)
+    if words and words[0] in DENIED_FIRST_WORDS:
+        return True
+    return any(word.endswith(DENIED_ENDINGS) or word in DENIED_WORDS for word in words)
 
 
 def denied_name(parts: tuple[str, ...]) -> bool:
@@ -234,7 +226,7 @@ def denied_name(parts: tuple[str, ...]) -> bool:
         pieces = _name_pieces(part)
         if not pieces:
             continue
-        if _hides_a_word(pieces):
+        if _hides_a_word(_name_pieces(part, fold=False)):
             return True
         if pieces[0].startswith(DENIED_PREFIXES) or terminal_safe(part).lstrip().startswith(
                 ".") and pieces[0].startswith("env"):
