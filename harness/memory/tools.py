@@ -95,12 +95,41 @@ FIELD_CUT_MARK = "…"
 # The names never read in the vault (D17, revised by both independent reviews of #73, M1 and
 # N1): the reader only opens Markdown, so the work folder's list of exact names and of
 # suffixes of key files misses `credentials.md` or `server.key.md`. Each part of the path is
-# normalised first (`_name_pieces`); then a word anywhere in it, a key file's prefix at its
-# start or a key file's extension at its end refuses it.
-DENIED_WORDS = ("credential", "secret", "password", "passwd", "contrase", "token", "apikey")
+# normalised first (`_name_pieces`); then a word of the table (`_hides_a_word`), a key
+# file's prefix at its start or a key file's extension at its end refuses it.
+# Revised on the owner's decision of 2026-11-30 (close the gaps and refine) and by the
+# independent review of #74: the table of D17, applied by `_hides_a_word`.
+# Anywhere in the name squeezed to its letters and digits (`pass+word`, `dbpassword`).
+DENIED_LONG_WORDS = ("password", "passwd", "credential", "credencial", "contrasena",
+                     "contrasenya", "apikey", "secretkey")
+# A word that ends so (`clientSecret`, `topsecret`, `accessToken`); `Secretaría` is read.
+DENIED_ENDINGS = ("secret", "secrets", "token", "tokens")
+# A whole word, anywhere in the name.
+DENIED_WORDS = frozenset({"secreto", "secretos", "secreta", "secretas", "claves", "llaves",
+                          "pin", "pins", "pines"})
+# Only as the first word: `Clave wifi.md` is refused, `Puntos clave.md` is read.
+DENIED_FIRST_WORDS = frozenset({"clave", "llave"})
+# Any of them as the whole squeezed name (`s-e-c-r-e-t`).
+DENIED_SQUEEZED = DENIED_WORDS | DENIED_FIRST_WORDS | frozenset(DENIED_ENDINGS)
+# Greek and Cyrillic capitals that look like a Latin capital, mapped before the case is folded
+# (re-review of #74): folded first, `Ν` would be `ν` and read as `v`, `Η` as `n`.
+CONFUSABLE_CAPITALS = {
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N",
+    "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C",
+    "Т": "T", "Х": "X", "У": "Y", "Ѕ": "S", "І": "I", "Ј": "J",
+}
+# Cyrillic and Greek letters that look like a Latin one, after case folding. Any other letter
+# that is not Latin is removed before the words are compared.
+CONFUSABLES = {
+    "а": "a", "в": "b", "г": "r", "е": "e", "і": "i", "ј": "j", "к": "k", "м": "m", "н": "h",
+    "о": "o", "п": "n", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "ѕ": "s", "ь": "b",
+    "ԁ": "d", "һ": "h", "ԛ": "q", "ԝ": "w", "ӏ": "l",
+    "α": "a", "β": "b", "γ": "y", "ε": "e", "η": "n", "ι": "i", "κ": "k", "μ": "u", "ν": "v",
+    "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w", "ϲ": "c",
+}
 DENIED_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 DENIED_EXTENSIONS = frozenset({"key", "pem", "p12", "pfx", "jks", "keystore", "kdbx", "env"})
-_SEPARATORS = re.compile(r"[\s._\-]+")
 # What `id` may be: the `memory_id` of a note the harness wrote, or the handle a search
 # printed for any note (the first 12 hexadecimal digits of the SHA-256 of its vault path).
 MEMORY_ID_PATTERN = r"mem-[0-9a-f]{16}"
@@ -141,45 +170,78 @@ def _refusal(refused: _Refused) -> ToolAnswer:
                       skip=refused.skip)
 
 
-def _name_pieces(part: str) -> list[str]:
+def _name_pieces(part: str, fold: bool = True) -> list[str]:
     """A part of a vault path as the rule compares it: without the invisible characters
     (`terminal_safe`), NFKC (full-width letters become plain ones), case folded, split at its
     dots with the blanks around each piece removed and empty pieces dropped (`a.key .md`,
-    `a.key..md`), and every trailing `md` piece removed (`a.key.md.md`)."""
-    name = unicodedata.normalize("NFKC", terminal_safe(part)).casefold()
+    `a.key..md`), and every trailing `md` piece removed (`a.key.md.md`). With `fold` false,
+    the case is kept, for the word rule to see camelCase."""
+    name = unicodedata.normalize("NFKC", terminal_safe(part))
+    if fold:
+        name = name.casefold()
     pieces = [piece.strip() for piece in name.split(".")]
     pieces = [piece for piece in pieces if piece]
-    while len(pieces) > 1 and pieces[-1] == "md":
+    while len(pieces) > 1 and pieces[-1].casefold() == "md":
         pieces.pop()
     return pieces
 
 
-def _mixed_script(pieces: list[str]) -> bool:
-    """Whether a name (without its `.md`) has Latin letters and letters of another script:
-    the harness has no table of look-alikes, so `сredentials` (a Cyrillic с) is refused this
-    way, whole."""
-    scripts = {unicodedata.name(char, "?").split(" ")[0]
-               for char in ".".join(pieces) if char.isalpha()}
-    return "LATIN" in scripts and len(scripts) > 1
+def _is_latin(char: str) -> bool:
+    return unicodedata.name(char, "").startswith("LATIN")
+
+
+def _word_text(pieces: list[str]) -> str:
+    """A name (without its `.md`, case kept) as the word table reads it: the capitals of
+    `CONFUSABLE_CAPITALS` made Latin capitals (`ΤΟΚΕΝ` is `TOKEN`; still capitals, so the
+    camelCase cut that follows sees them: `TokenΝotes` is `Token Notes`), a blank where a
+    lower-case letter meets an upper-case one (`clientSecret` is `client secret`), case
+    folded, NFKD without its marks (Mn, Mc, Me: `sécret`, `sêcret` are `secret`), the
+    look-alikes of `CONFUSABLES` made Latin (`ѕесrеt` is `secret`), and any other letter that
+    is not Latin removed (`pass日word` is `password`, `Notas 日本 trip` is `notas  trip`)."""
+    name = "".join(CONFUSABLE_CAPITALS.get(char, char) for char in ".".join(pieces))
+    split ="".join(f" {char}" if index and name[index - 1].islower() and char.isupper()
+                    else char for index, char in enumerate(name))
+    plain = (char for char in unicodedata.normalize("NFKD", split.casefold())
+             if not unicodedata.category(char).startswith("M"))
+    mapped = (CONFUSABLES.get(char, char) for char in plain)
+    return "".join(char for char in mapped if not char.isalpha() or _is_latin(char))
+
+
+def _hides_a_word(pieces: list[str]) -> bool:
+    """Whether a name holds a word of the table of D17 (`DENIED_*`), in time linear in its
+    length: the words are the runs of letters, the squeezed name its letters and digits
+    joined (`pass+word`, `p.a.s.s.w.o.r.d`, `api_key`)."""
+    text = _word_text(pieces)
+    squeezed = "".join(char for char in text if char.isalnum())
+    words: list[str] = []
+    run: list[str] = []
+    for char in text + " ":
+        if char.isalpha():
+            run.append(char)
+        elif run:
+            words.append("".join(run))
+            run = []
+    if any(word in squeezed for word in DENIED_LONG_WORDS) or squeezed in DENIED_SQUEEZED:
+        return True
+    if words and words[0] in DENIED_FIRST_WORDS:
+        return True
+    return any(word.endswith(DENIED_ENDINGS) or word in DENIED_WORDS for word in words)
 
 
 def denied_name(parts: tuple[str, ...]) -> bool:
     """Whether a vault path names what is never read: a part that holds a word of a secret
-    anywhere (blanks, dots, `-` and `_` ignored, so `api-key` is `apikey`), starts like a
-    private key file or `.env`, ends with a key file's extension, or mixes scripts."""
+    (`_hides_a_word`), starts like a private key file or `.env`, or ends with a key file's
+    extension."""
     for part in parts:
         pieces = _name_pieces(part)
         if not pieces:
             continue
-        compact = _SEPARATORS.sub("", ".".join(pieces))
-        if any(word in compact for word in DENIED_WORDS):
+        if _hides_a_word(_name_pieces(part, fold=False)):
             return True
         if pieces[0].startswith(DENIED_PREFIXES) or terminal_safe(part).lstrip().startswith(
                 ".") and pieces[0].startswith("env"):
             return True
         if len(pieces) > 1 and pieces[-1] in DENIED_EXTENSIONS:
-            return True
-        if _mixed_script(pieces):
             return True
     return False
 

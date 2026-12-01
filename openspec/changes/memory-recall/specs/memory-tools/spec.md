@@ -72,6 +72,30 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 - **WHEN** el vault tiene `Memoria/Mis contraseñas.md`, `Memoria/aws-credentials.md`, `Memoria/api-keys.md`, `Memoria/tokens.md`, un nombre con una letra cirílica, de ancho completo o un carácter invisible dentro de `credentials`, o `Memoria/server.key .md`, `Memoria/server.key..md`, `Memoria/server.key.md.md`
 - **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
 
+#### Scenario: Un nombre de secreto con acento, otro separador o en español
+- **WHEN** el vault tiene, como fichero o como carpeta, `sécret.md`, `Mis sêcrets.md`, `crédentials.md`, `pässword.md`, `pass+word.md`, `pass(word).md`, `pass·word.md`, `pass–word.md`, `credenciales.md`, `Mis credenciales.md`, `contrasenya.md`, `claves.md`, `llaves-ssh.md`, `Clave wifi.md`, `llave ssh.md`, `pin-banco.md`, `pin1234.md`, `secret2.md` o `pass日word.md`
+- **THEN** ni `memory.search` (ni fila ni fragmento), ni `memory.read` por ruta, por `mem-…` o por `note-…` devuelven su texto: `denied_name`
+
+#### Scenario: Un nombre de credencial en camelCase o pegado a otra palabra
+- **WHEN** el vault tiene `clientSecret.md`, `SecretKey.md`, `secretkey.md`, `AccessToken.md`, `apiToken.md`, `jwtsecret.md`, `supersecret.md`, `mySecretNotes.md`, `MySecrets.md`, `myTokens.md`, `topsecret.md` o `mistokens.md`
+- **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
+
+#### Scenario: Letras parecidas de otra escritura
+- **WHEN** el vault tiene `сredentials.md`, `tоken.md`, `tокеn.md`, `sеcret.md`, `ѕесrеt.md` o `рiп.md`, con letras cirílicas de la tabla de parecidas, o `TOKEΝ.md`, `PIΝ.md`, `CREDEΝTIALS.md`, `TokenΝotes.md`, `ΤΟΚΕΝ.md`, `ΡΙΝ.md` o `ΑΡΙΚΕΥ.md`, con mayúsculas griegas parecidas a las latinas
+- **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
+
+#### Scenario: Una palabra que solo se parece a un secreto se lee
+- **WHEN** el vault tiene `Secretaría.md`, `Secretariado.md`, `secretamente.md`, `secretion.md`, `Tokenización.md`, `tokenizer.md`, `tokenomics.md`, `Clavel.md`, `llavero.md`, `Puntos clave.md`, `Palabras clave.md`, `Ideas clave de Python.md`, `Fechas clave 2026.md`, `contrasentido.md`, `McDonald.md`, `iPhone notas.md`, `JavaScript.md`, `Cálculo de π.md`, `Notas 日本 trip.md`, `Notas 日本語 trip.md`, `Viaje a Москва.md`, `api Αθήνα.md`, `api Москва pi.md`, `a pass مرحبا.md`, `api Київ.md`, `ΑΘΗΝΑ.md`, `МОСКВА.md` o `ΝΕΑ.md`
+- **THEN** `memory.search` la encuentra y `memory.read` la lee por ruta, por `mem-…` y por `note-…`; ninguna nota del vault sintético se rechaza por su nombre
+
+#### Scenario: Lo que se rechaza de más, aceptado
+- **WHEN** el vault tiene `Clave de sol.md`, `Llave inglesa.md`, `El secreto de sus ojos.md` o `Pin de solapa.md`
+- **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
+
+#### Scenario: La regla de nombres es de mejor esfuerzo
+- **WHEN** una nota se llama `Mi clave wifi.md`, `pɑssword.md`, `apıkey.md`, `Mis se-cre-tos.md` o `passwort.md`, o tiene un nombre inocente y una contraseña dentro
+- **THEN** se lee, y cada línea que parece una credencial se retiene aparte
+
 #### Scenario: Preferencias apagadas
 - **WHEN** la persona escribe `/recall prefs off` y el Mock propone `memory.read` de una preferencia suya comprobada, por ruta, `mem-…` o `note-…`
 - **THEN** la lectura responde `prefs_off`, el texto de la preferencia no va al proveedor, y una búsqueda la omite; la cifra de omitidas es la misma con cualquier término
