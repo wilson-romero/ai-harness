@@ -34,7 +34,6 @@ from harness.core.errors import HarnessError
 from harness.memory.note_text import block, inline, make_note_inert
 from harness.memory.notes import Note
 from harness.memory.paths import PROJECTS_DIR, is_safe_file_name, validate_project_slug
-from harness.memory.remember import MACHINE_ENV, RememberRefused, check_machine
 from harness.text.credential_lines import WITHHELD_LINE, credential_line
 from harness.text.safe_text import safe_line, safe_text
 
@@ -271,6 +270,9 @@ def render_capture(turn: Turn, *, session_id: str, project: str | None, machine:
                    ident: str, number: int, moment: datetime) -> CaptureNote:
     """The whole capture of a turn. Same inputs, same bytes. Raises ValueError when a value
     of the harness is not valid (machine, project, identifier, number, session)."""
+    # Here, not at the top: `remember` imports `context`, which reads `is_capture` from here.
+    from harness.memory.remember import MACHINE_ENV, RememberRefused, check_machine
+
     folder = capture_folder(project)
     try:
         machine = check_machine(machine)

@@ -95,12 +95,14 @@ def denied(parts: tuple[str, ...]) -> bool:
 
 
 def run_tool(root: Path, tool: str, arguments: Mapping[str, Any],
-             provenance=None, *, prefs_off: bool = False) -> tools.ToolAnswer:
+             provenance=None, *, prefs_off: bool = False,
+             session_id: str | None = None) -> tools.ToolAnswer:
     """One call of the table, as text for a plan's result block."""
     if tool == "search":
         return tools.search_notes(root, arguments["terms"],
                                   arguments.get("limit", tools.SEARCH_DEFAULT_LIMIT),
-                                  provenance=provenance, denied=denied, prefs_off=prefs_off)
+                                  provenance=provenance, denied=denied, prefs_off=prefs_off,
+                                  session_id=session_id)
     if tool == "read":
         return tools.read_note(root, path=arguments.get("path"), ident=arguments.get("id"),
                                offset=arguments.get("offset", 1),
@@ -202,7 +204,8 @@ class MemoryServer(InternalServer):
         provenance = checker(conn, key)
         arguments = dict(parsed.value)
         finished, answer = bounded(
-            lambda: run_tool(self.root, tool, arguments, provenance, prefs_off=prefs_off),
+            lambda: run_tool(self.root, tool, arguments, provenance, prefs_off=prefs_off,
+                             session_id=self.session_id),
             self.call_timeout_s, stop)
         duration = int((time.monotonic() - started) * 1000)
         if not finished:
