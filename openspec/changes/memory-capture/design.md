@@ -163,6 +163,8 @@ Solo `harness/capture_flow.py` la llama, una vez; y a `capture_flow` solo lo lla
 
 **Alternativas consideradas y rechazadas.** *Añadir `projects/*/sessions` a `NOTE_FOLDERS`*: `write_note` busca duplicados por identificador en toda la carpeta y no sabe de anidadas; mezclarlo complica el escritor de las notas con caja. *Un módulo escritor nuevo fuera de `harness/memory/`*: dos escritores que revisar; la lista blanca de `harness/memory/` dejaría de ser el sitio de todas las escrituras del vault.
 
+**Límite.** Entre comprobar `projects/P/` y crear `sessions/` dentro, quien ya puede escribir en el vault podría cambiar `projects/P` por un enlace: el `os.mkdir` crearía una carpeta vacía donde apunte el enlace (el harness no usa `dir_fd`, que Windows no tiene). La comprobación siguiente lo ve y no escribe la nota; la carpeta vacía queda. Lo mismo vale hoy para `Decisiones/` y `Memoria-CC/` bajo la raíz.
+
 **Impacto.** Spec: «Un único camino de escritura, confinado». `_publish` pasa a recibir la carpeta esperada (antes la deducía del primer nivel); `write_note` le pasa la misma de siempre.
 
 ### D7. Dos terminales, el mismo vault, Windows
