@@ -111,6 +111,14 @@ DENIED_WORDS = frozenset({"secreto", "secretos", "secreta", "secretas", "claves"
 DENIED_FIRST_WORDS = frozenset({"clave", "llave"})
 # Any of them as the whole squeezed name (`s-e-c-r-e-t`).
 DENIED_SQUEEZED = DENIED_WORDS | DENIED_FIRST_WORDS | frozenset(DENIED_ENDINGS)
+# Greek and Cyrillic capitals that look like a Latin capital, mapped before the case is folded
+# (re-review of #74): folded first, `Ν` would be `ν` and read as `v`, `Η` as `n`.
+CONFUSABLE_CAPITALS = {
+    "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N",
+    "Ο": "O", "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C",
+    "Т": "T", "Х": "X", "У": "Y", "Ѕ": "S", "І": "I", "Ј": "J",
+}
 # Cyrillic and Greek letters that look like a Latin one, after case folding. Any other letter
 # that is not Latin is removed before the words are compared.
 CONFUSABLES = {
@@ -183,13 +191,15 @@ def _is_latin(char: str) -> bool:
 
 
 def _word_text(pieces: list[str]) -> str:
-    """A name (without its `.md`, case kept) as the word table reads it: a blank where a
+    """A name (without its `.md`, case kept) as the word table reads it: the capitals of
+    `CONFUSABLE_CAPITALS` made Latin capitals (`ΤΟΚΕΝ` is `TOKEN`; still capitals, so the
+    camelCase cut that follows sees them: `TokenΝotes` is `Token Notes`), a blank where a
     lower-case letter meets an upper-case one (`clientSecret` is `client secret`), case
     folded, NFKD without its marks (Mn, Mc, Me: `sécret`, `sêcret` are `secret`), the
     look-alikes of `CONFUSABLES` made Latin (`ѕесrеt` is `secret`), and any other letter that
     is not Latin removed (`pass日word` is `password`, `Notas 日本 trip` is `notas  trip`)."""
-    name = ".".join(pieces)
-    split = "".join(f" {char}" if index and name[index - 1].islower() and char.isupper()
+    name = "".join(CONFUSABLE_CAPITALS.get(char, char) for char in ".".join(pieces))
+    split ="".join(f" {char}" if index and name[index - 1].islower() and char.isupper()
                     else char for index, char in enumerate(name))
     plain = (char for char in unicodedata.normalize("NFKD", split.casefold())
              if not unicodedata.category(char).startswith("M"))

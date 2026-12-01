@@ -81,11 +81,11 @@ El catálogo SHALL ofrecer `memory.read` con exactamente uno de `path` (relativo
 - **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
 
 #### Scenario: Letras parecidas de otra escritura
-- **WHEN** el vault tiene `сredentials.md`, `tоken.md`, `tокеn.md`, `sеcret.md`, `ѕесrеt.md` o `рiп.md`, con letras cirílicas de la tabla de parecidas
+- **WHEN** el vault tiene `сredentials.md`, `tоken.md`, `tокеn.md`, `sеcret.md`, `ѕесrеt.md` o `рiп.md`, con letras cirílicas de la tabla de parecidas, o `TOKEΝ.md`, `PIΝ.md`, `CREDEΝTIALS.md`, `TokenΝotes.md`, `ΤΟΚΕΝ.md`, `ΡΙΝ.md` o `ΑΡΙΚΕΥ.md`, con mayúsculas griegas parecidas a las latinas
 - **THEN** ninguna de las dos herramientas devuelve su texto: `denied_name`
 
 #### Scenario: Una palabra que solo se parece a un secreto se lee
-- **WHEN** el vault tiene `Secretaría.md`, `Secretariado.md`, `secretamente.md`, `secretion.md`, `Tokenización.md`, `tokenizer.md`, `tokenomics.md`, `Clavel.md`, `llavero.md`, `Puntos clave.md`, `Palabras clave.md`, `Ideas clave de Python.md`, `Fechas clave 2026.md`, `contrasentido.md`, `McDonald.md`, `iPhone notas.md`, `JavaScript.md`, `Cálculo de π.md`, `Notas 日本 trip.md`, `Notas 日本語 trip.md`, `Viaje a Москва.md`, `api Αθήνα.md`, `api Москва pi.md`, `a pass مرحبا.md` o `api Київ.md`
+- **WHEN** el vault tiene `Secretaría.md`, `Secretariado.md`, `secretamente.md`, `secretion.md`, `Tokenización.md`, `tokenizer.md`, `tokenomics.md`, `Clavel.md`, `llavero.md`, `Puntos clave.md`, `Palabras clave.md`, `Ideas clave de Python.md`, `Fechas clave 2026.md`, `contrasentido.md`, `McDonald.md`, `iPhone notas.md`, `JavaScript.md`, `Cálculo de π.md`, `Notas 日本 trip.md`, `Notas 日本語 trip.md`, `Viaje a Москва.md`, `api Αθήνα.md`, `api Москва pi.md`, `a pass مرحبا.md`, `api Київ.md`, `ΑΘΗΝΑ.md`, `МОСКВА.md` o `ΝΕΑ.md`
 - **THEN** `memory.search` la encuentra y `memory.read` la lee por ruta, por `mem-…` y por `note-…`; ninguna nota del vault sintético se rechaza por su nombre
 
 #### Scenario: Lo que se rechaza de más, aceptado

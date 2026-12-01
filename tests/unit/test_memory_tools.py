@@ -384,6 +384,10 @@ GAPS = [
     "credenciales.md", "Mis credenciales.md", "claves.md", "llaves-ssh.md", "pin-banco.md",
     "pin1234.md",  # digits next to a short word still refuse it
     "Clave wifi.md", "clave-banco.md", "clave.md", "llave ssh.md", "llave.md", "pines.md",
+    # all in Greek capitals that look like Latin ones (re-review of #74)
+    "\u03a4\u039f\u039a\u0395\u039d.md",  # ΤΟΚΕΝ, all Greek
+    "\u03a1\u0399\u039d.md",  # ΡΙΝ
+    "\u0391\u03a1\u0399\u039a\u0395\u03a5.md",  # ΑΡΙΚΕΥ
 ]
 
 # Refused at e358503 and still refused, now by the word rule's table.
@@ -404,6 +408,9 @@ STILL_REFUSED = [
     "sеcret.md",  # Cyrillic е
     "ѕесrеt.md",  # four Cyrillic look-alikes: only the table of look-alikes maps them
     "рiп.md",  # Cyrillic р and п
+    # Greek capitals that look like Latin capitals (re-review of #74): mapped before the case
+    # is folded, or `Ν` would become `v` and `Η` `n`
+    "TOKE\u039d.md", "PI\u039d.md", "CREDE\u039dTIALS.md", "Token\u039dotes.md",
 ]
 
 # Ordinary names refused on purpose (accepted over-blocking, D17).
@@ -423,6 +430,7 @@ READ_AGAIN = [
 STILL_READ = [
     "Clavel.md", "llavero.md", "McDonald.md", "iPhone notas.md", "JavaScript.md",
     "Puntos clave.md", "Palabras clave.md", "Ideas clave de Python.md", "Fechas clave 2026.md",
+    "ΑΘΗΝΑ.md", "МОСКВА.md", "ΝΕΑ.md",  # Greek and Russian words in capitals
 ]
 
 
