@@ -497,9 +497,11 @@ def test_a_changed_note_of_another_project_says_nothing(conn, data_dir, vault):
     (note,) = (vault / MEMORY_DIR).glob("feedback_responde-siempre*.md")
     note.write_bytes(note.read_bytes().replace(b"LISTO", b"HECHO"))
     other, _ = converse(conn, data_dir, vault, ["/new demo-beta", "una pregunta", "/status"])
-    assert "changed outside the harness" not in other
+    # The preference's own warning (memory-curator's `/status` line also counts captures
+    # "changed outside the harness": a different line, not this warning).
+    assert "preference changed outside the harness" not in other
     same, _ = converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta", "/status"])
-    assert "changed outside the harness" in same
+    assert "preference changed outside the harness" in same
 
 
 def test_the_start_block_is_cleaned_of_terminal_sequences(conn, data_dir, vault):

@@ -390,6 +390,9 @@ class Conversation:
         # one once per run), and the vault path of the last capture written.
         self._capture_said: set[str] = set()
         self._last_capture: str | None = None
+        # memory-curator D3, D12 (slice D2): the codes of a curation that stopped already said
+        # (each one once per run).
+        self._curate_said: set[str] = set()
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -534,6 +537,8 @@ class Conversation:
                 # first Ctrl+C is enough; the conversation then closes what was opened and ends.
                 if await self._interruptible(open_resources(self._deps.provider)):
                     self._header()
+                    # memory-curator D3: after the `memory:` lines, before the first prompt.
+                    self._curate()
                     self._launch_workspace()
                     await self._lines()
                 else:
@@ -811,6 +816,7 @@ class Conversation:
                 self._launch_workspace()
             elif before is not None:
                 self._say("workspace: - (another session: it starts without a work folder)")
+            self._curate()  # memory-curator D3: a session switch, between two turns
 
     def _release(self) -> None:
         if self._lock is not None:
@@ -858,6 +864,7 @@ class Conversation:
             said += f" ({name} is synthetic: nothing leaves this machine)"
         self._say(said)
         self._say(f"memory: {self._capture_shown()}")
+        self._say(f"memory: {self._curation_shown()}")
 
     def _capture_shown(self) -> str:
         """memory-capture D10: whether each completed turn is written to the vault, and how
@@ -878,6 +885,68 @@ class Conversation:
                     "HARNESS_MEMORY_CAPTURE=off for every session")
         return f"turns are not written to the vault ({why})" + (
             " (/capture on)" if why == capture_flow.SESSION_OFF else "")
+
+    def _curation_shown(self) -> str:
+        """memory-curator D12 (slice D2): whether closed sessions are summarised into the
+        vault, where, and how to stop it, or why not; harness words only. It says only what
+        slice D2 does: one new digest note per closed session, next to its captures."""
+        from harness import curation_flow
+
+        on, why = curation_flow.curate_state(self._environ())
+        if not on:
+            return f"closed sessions are not summarised into the vault ({why})"
+        return ("closed sessions are summarised into the vault without asking: one new digest "
+                "note per session, next to its captures (in projects/<project>/sessions/"
+                f"harness/ or daily/harness/); {curation_flow.CURATE_ENV}=off stops it")
+
+    def _curate(self, *, asked: bool = False) -> None:
+        """memory-curator D3, D12: one pass of the curator, at the opening, after a session
+        switch or with `/curate now`; never inside a turn. Never raises. Says what it wrote,
+        and what stopped it once per code (every time when `asked`); nothing when there is no
+        vault, the switches are off (the opening line and `/curate` say so) or another curator
+        is running."""
+        from harness import curation_flow
+
+        outcome = curation_flow.curate_pass(
+            self._deps.conn, data_dir=self._deps.data_dir, environ=self._environ(),
+            vault=lambda: self._check_memory().vault_root,
+            open_session=str(self._session_id) if self._session is not None else None,
+            **({"now": self._deps.clock} if self._deps.clock is not None else {}))
+        if outcome.written:
+            names = ", ".join(f"{terminal_safe(w.relative)} ({w.curation_id[:12]})"
+                              for w in outcome.written)
+            self._say(f"memory: curated {len(outcome.written)} session(s): {names}")
+        problems = list(outcome.problems)
+        if outcome.state == "failed":
+            problems.append((outcome.code, outcome.detail))
+        for code, detail in problems:
+            if code in self._curate_said and not asked:
+                continue
+            self._curate_said.add(code)
+            self._say(f"warning: memory: curation stopped ({code}): {safe_line(detail).text}; "
+                      "nothing of the conversation changed" + ("" if asked else " (said once)"))
+        if asked and not outcome.written:
+            if outcome.state == "busy":
+                self._say("curate: another curator of this data folder is running; nothing "
+                          "was written")
+            elif outcome.state == "done" and not problems:
+                self._say(f"curate: nothing to summarise now; {outcome.waiting} session(s) "
+                          "waiting (a session is summarised once it is closed: not open here "
+                          "and no capture for 60 min)")
+
+    def _curation_said(self) -> str:
+        """`/curate`, `/status` and the panel: the switch, the last pass and what waits;
+        counts from the database, harness words only."""
+        from harness import curation_flow
+
+        on, why = curation_flow.curate_state(self._environ())
+        status = curation_flow.status(self._deps.conn)
+        state = "on" if on else f"off ({why})"
+        last = ("no pass yet" if status.last_run is None else
+                f"last run {status.last_run.astimezone():%H:%M} ({status.last_digests} "
+                "digest(s))")
+        return (f"curate: {state}, {last}, {status.waiting} session(s) waiting, "
+                f"{status.changed_outside} capture(s) changed outside the harness")
 
     def _project_missing(self, project: str) -> str | None:
         """Why a capture of `project` would be skipped (its folder is not in the vault), or
@@ -1006,6 +1075,7 @@ class Conversation:
                              "the harness: now data (dictate it again with /remember)")
         if self._vault_settings() is not None:  # memory-capture D10: no vault, no capture
             lines.append(self._captures_said(session))
+            lines.append(self._curation_said())  # memory-curator D12
         return tuple(lines)
 
     def _mode_shown(self, session: Session) -> str:
@@ -1496,6 +1566,26 @@ class Conversation:
             repo.set_capture(self._deps.conn, self._session_id, words[0])
         self._say(f"capture: {words[0]} for this session: {self._capture_shown()}; nothing was "
                   "sent")
+
+    def _cmd_curate(self, *words: str) -> None:
+        """memory-curator D12 (slice D2): `/curate` shows the curator's state; `/curate now`
+        runs one pass now (it writes digests of closed sessions without asking, as at the
+        opening). Nothing is sent."""
+        if words and words != ("now",):
+            raise UsageError("/curate takes nothing or now")
+        if self._vault_settings() is None:
+            self._say("curate: no vault is configured; nothing is summarised")
+            return
+        if not words:
+            self._say(self._curation_said())
+            return
+        from harness import curation_flow
+
+        on, why = curation_flow.curate_state(self._environ())
+        if not on:
+            self._say(f"curate: off ({why}); nothing was written")
+            return
+        self._curate(asked=True)
 
     def _cmd_context(self) -> None:
         session = self._service.require_session(str(self._session_id))
