@@ -80,6 +80,18 @@ _PLACEHOLDERS = frozenset({"", "none", "null", "nil", "true", "false", "undefine
                            "required", "optional", "changeme", "example", "xxx", "redacted",
                            "secret", "password", "token", "value", "string", "str", "bytes"})
 _CODE = re.compile(r"^[A-Za-z_][\w.]*\s*[\[(]|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+# Review of #75, M1: Spanish names, only as `name: value` or `name=value` with the name FIRST on
+# its line (after blanks, a list mark `-`, `*`, `+` or `export`), so that prose ("la clave del
+# éxito es…", "Punto clave: usar…") is not withheld. The name is one word of letters, digits,
+# `_` and `-` (any case) where one of its parts (split at `_`, `-` and `.`) is one of these.
+# `contraseña` is a password's name (a bare word of 6 letters or more is one); `clave` needs a
+# value with a digit or a symbol, or of 16 characters or more. Free prose ("usa la clave
+# Hunter2024") is not detected: a documented best-effort gap.
+_ES_PASSWORD_WORDS = frozenset({"contraseña", "contraseñas", "contrasena", "contrasenas"})
+_ES_SECRET_WORDS = frozenset({"clave", "claves"})
+_ES_ASSIGNMENT = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:export\s+)?([^\W\d][\w-]*)\s*(=|:)(?![=:])\s*"
+    r"(\"[^\"]*\"|'[^']*'|<[^>]*>|[^\s,;]+)")
 WITHHOLD_ALL_LINES = 5  # more matching lines than this: the whole output is withheld
 WITHHELD_LINE = "[withheld: looked like a credential]"
 
@@ -205,6 +217,15 @@ def credential_line(line: str) -> bool:
     lone = _LONE_B64.match(line)
     if lone and _long_token(lone.group(1)):
         return True
+    spanish = _ES_ASSIGNMENT.match(line)
+    if spanish:
+        name, separator, value = spanish.groups()
+        words = {part.casefold() for part in re.split(r"[_.-]+", name) if part}
+        password = bool(words & _ES_PASSWORD_WORDS)
+        if (password or words & _ES_SECRET_WORDS) and _secret_value(
+                value, literal=separator == "=" and " " not in spanish.group(0).strip(),
+                password=password):
+            return True
     literal = bool(_ENV_LINE.match(line) or _ENV_LINE.match(_GREP_PLACE.sub("", line)))
     assigned = False
     for match in _ASSIGNMENT.finditer(line):
