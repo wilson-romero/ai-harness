@@ -282,6 +282,7 @@ def _scan_seconds(root: Path) -> float:
     return best
 
 
+@pytest.mark.serial
 def test_the_scan_of_project_folders_is_linear(tmp_path):
     """Doubling the projects about doubles the time. A scan that lists `projects/` again for
     each project (the review measured 500 → 0.28 s, 2 000 → 2.82 s) quadruples it; the bound
