@@ -508,15 +508,24 @@ def test_a_planted_capture_is_never_read_cited_or_moved(conn, data_dir, vault):
     assert planted.read_bytes() == note.data and written.captures == 1
 
 
-def test_a_capture_whose_file_is_gone_is_counted_and_not_chosen_again(conn, data_dir, vault):
+def test_a_capture_whose_file_is_gone_is_counted_and_its_session_summarised_after_a_day(
+        conn, data_dir, vault):
+    """Review of #86, item 2: `missing` is not a verdict from one look. The session waits
+    while the file may come back (MISSING_WAIT after its last capture), then is summarised
+    without it; the capture stays `missing`, counted, and looked for again at each pass."""
     held = new_session(conn)
     paths = [make_capture(conn, data_dir, vault, held) for _ in range(2)]
     age(conn, held)
     (vault / paths[0]).unlink()
-    (written,) = run(conn, data_dir, vault).written
-    assert written.captures == 1
+    first = run(conn, data_dir, vault)
+    assert first.written == () and dict(first.held_back) == {"missing": 1}
     assert conn.execute("SELECT archived FROM memory_captures ORDER BY turn").fetchall()[0][0] \
         == "missing"
+    assert curation_flow.status(conn).missing == 1
+    later = datetime.now(UTC) + curation_flow.MISSING_WAIT
+    (written,) = run(conn, data_dir, vault, now=later).written
+    assert written.captures == 1
+    assert curation_flow.status(conn, now=later).missing == 1
 
 
 # -- what /curate says ---------------------------------------------------------------------------

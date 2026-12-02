@@ -27,7 +27,7 @@ import hmac
 import os
 import stat
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -61,6 +61,10 @@ SKIPS = ("unsafe_folder", "denied_name", "skipped", "too_large", "unknown", "two
          "not_applied", "bad_time", "changed_outside", "not_utf8", "unparseable",
          "inconsistent")
 UNREADABLE_TIME = "the time of one of its captures cannot be read"
+# `memory_captures.archived` of a capture still to be summarised (slice D2, review of #86,
+# item 2): `no`, or `missing` (not found at its path by the last pass that could look: looked
+# for again at every pass, and summarised when it is back intact).
+NOT_DONE = ("no", "missing")
 # A stand-in identifier: a digest's size does not depend on its identifier's value.
 _SIZING_ID = "cur-0000000000000000"
 _CAPTURE_FOLDERS = ((capture.DAILY_DIR, capture.HARNESS_DIR),)
@@ -88,6 +92,7 @@ class Scan:
     # slice D2: why the file of a row was not read, when exactly one row has its path.
     unread: Mapping[str, str] = field(default_factory=dict)
     unsafe_folders: int = 0
+    stopped: bool = False  # slice D2: its `stop` said so before every file was read
 
 
 def keyed(key: bytes, domain: bytes, data: bytes) -> str:
@@ -243,49 +248,92 @@ def capture_folders(root: Path) -> tuple[list[tuple[str, ...]], int]:
     return safe, unsafe
 
 
-def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow], *,
-                 only: frozenset[str] | None = None) -> Scan:
-    """Every capture of the vault that is the harness's own and intact, read back; the others
-    counted by reason (see the module docstring). `root` is the real vault root. `only`
-    (a pass, slice D2): read only the files whose name carries the eight hex of one of these
-    capture ids; no other file is read, hashed or counted, so a pass reads what its bounds
-    chose and nothing more."""
-    wanted = None if only is None else {
-        ident[len(capture.ID_PREFIX):][:curator.NAME_HEX_CHARS] for ident in only}
-    by_path: dict[str, list[CaptureRow]] = {}
-    for row in rows:
-        if row.path_hmac:
-            by_path.setdefault(row.path_hmac, []).append(row)
-    counts: Counter[str] = Counter()
-    found: list[CapturedTurn] = []
-    placed: set[str] = set()
-    unread: dict[str, str] = {}
+@dataclass(frozen=True)
+class Listing:
+    """The capture names of every capture folder that could be listed safely, and how many
+    capture folders are there but could not be (a link, a junction, another case, or a
+    listing that failed: review of #86, item 2). Names only: nothing is read."""
+
+    folders: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
+    unsafe: int
+
+
+def list_captures(root: Path) -> Listing:
+    """One listing of the capture folders, shared by a whole pass (slice D2)."""
     folders, unsafe = capture_folders(root)
-    counts["unsafe_folder"] += unsafe
+    listed = []
     for folder in folders:
         try:
             names = sorted(os.listdir(root.joinpath(*folder)))
         except OSError:
-            counts["unsafe_folder"] += 1
+            unsafe += 1  # unreadable now: it says nothing of the files in it
             continue
+        # A digest, the archive, a note of another program: not a capture.
+        listed.append((folder, tuple(name for name in names if capture.is_capture_name(name))))
+    return Listing(tuple(listed), unsafe)
+
+
+def _by_path(rows: Iterable[CaptureRow]) -> dict[str, list[CaptureRow]]:
+    by_path: dict[str, list[CaptureRow]] = {}
+    for row in rows:
+        if row.path_hmac:
+            by_path.setdefault(row.path_hmac, []).append(row)
+    return by_path
+
+
+def _named(listing: Listing, key: bytes, by_path: Mapping[str, list[CaptureRow]],
+           only: frozenset[str] | None) -> Iterable[tuple[tuple[str, ...], list[CaptureRow]]]:
+    """Each listed capture name (of one of `only`, by the eight hex of its name, when given)
+    with the rows whose keyed path hash is its path's."""
+    wanted = None if only is None else {
+        ident[len(capture.ID_PREFIX):][:curator.NAME_HEX_CHARS] for ident in only}
+    for folder, names in listing.folders:
         for name in names:
-            if not capture.is_capture_name(name):
-                continue  # a digest, the archive, a note of another program: not a capture
             if wanted is not None and name[-11:-3] not in wanted:
                 continue
             parts = (*folder, name)
-            matches = by_path.get(keyed(key, CAPTURE_PATH_DOMAIN,
-                                        "/".join(parts).encode("utf-8")), [])
-            placed.update(row.capture_id for row in matches)
-            outcome = _read_capture(root, key, parts, matches)
-            if isinstance(outcome, str):
-                counts[outcome] += 1
-                if len(matches) == 1:
-                    unread[matches[0].capture_id] = outcome
-            else:
-                found.append(outcome)
+            yield parts, by_path.get(keyed(key, CAPTURE_PATH_DOMAIN,
+                                           "/".join(parts).encode("utf-8")), [])
+
+
+def placed_captures(listing: Listing, key: bytes, rows: Iterable[CaptureRow],
+                    only: frozenset[str]) -> frozenset[str]:
+    """Which of `only` have a file at the path their row recorded, by name: nothing is read."""
+    return frozenset(row.capture_id for _, matches in _named(listing, key, _by_path(rows), only)
+                     for row in matches if row.capture_id in only)
+
+
+def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow], *,
+                 only: frozenset[str] | None = None, listing: Listing | None = None,
+                 stop: Callable[[], bool] | None = None) -> Scan:
+    """Every capture of the vault that is the harness's own and intact, read back; the others
+    counted by reason (see the module docstring). `root` is the real vault root. `only`
+    (a pass, slice D2): read only the files whose name carries the eight hex of one of these
+    capture ids; no other file is read, hashed or counted, so a pass reads what its bounds
+    chose and nothing more. `listing`: the pass's own, listed once. `stop` (review of #86,
+    item 1): asked before each file is read; once it says so, nothing more is read and the
+    scan says it `stopped`."""
+    listing = list_captures(root) if listing is None else listing
+    counts: Counter[str] = Counter()
+    counts["unsafe_folder"] += listing.unsafe
+    found: list[CapturedTurn] = []
+    placed: set[str] = set()
+    unread: dict[str, str] = {}
+    stopped = False
+    for parts, matches in _named(listing, key, _by_path(rows), only):
+        if stop is not None and stop():
+            stopped = True
+            break
+        placed.update(row.capture_id for row in matches)
+        outcome = _read_capture(root, key, parts, matches)
+        if isinstance(outcome, str):
+            counts[outcome] += 1
+            if len(matches) == 1:
+                unread[matches[0].capture_id] = outcome
+        else:
+            found.append(outcome)
     return Scan(tuple(found), {code: counts[code] for code in SKIPS if counts[code]},
-                frozenset(placed), unread, unsafe)
+                frozenset(placed), unread, listing.unsafe, stopped)
 
 
 def digest_files(root: Path) -> tuple[list[tuple[str, ...]], int]:
@@ -404,8 +452,8 @@ def plan_pass(conn: Any, root: Path, key: bytes, *, machine: str | None,
     done = digested_captures(conn)
     by_id = {row.capture_id: row for row in rows}
     todo = [turn for turn in found.captures
-            if turn.capture_id not in done and by_id[turn.capture_id].archived == "no"]
-    missing = sum(1 for row in rows if row.state == "applied" and row.archived == "no"
+            if turn.capture_id not in done and by_id[turn.capture_id].archived in NOT_DONE]
+    missing = sum(1 for row in rows if row.state == "applied" and row.archived in NOT_DONE
                   and row.capture_id not in done and row.capture_id not in found.placed)
     activity, unclear = activities(rows)
     planned: list[PlannedSession] = []

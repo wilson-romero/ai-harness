@@ -393,6 +393,7 @@ class Conversation:
         # memory-curator D3, D12 (slice D2): the codes of a curation that stopped already said
         # (each one once per run).
         self._curate_said: set[str] = set()
+        self._curate_stopped = ""  # why the last pass of this process left sessions waiting
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -925,6 +926,14 @@ class Conversation:
             self._curate_said.add(code)
             self._say(f"warning: memory: curation stopped ({code}): {safe_line(detail).text}; "
                       "nothing of the conversation changed" + ("" if asked else " (said once)"))
+        self._curate_stopped = outcome.stopped
+        if outcome.stopped in ("time", "sessions", "captures") and (
+                asked or "stopped" not in self._curate_said):
+            # Review of #86, item 1: a pass that left ready sessions says so (once, unless
+            # asked); `/curate` says it again.
+            self._curate_said.add("stopped")
+            self._say(f"memory: the curator stopped at {curation_flow.STOPS[outcome.stopped]};"
+                      f" {outcome.waiting} session(s) wait for the next pass (/curate now)")
         if asked and not outcome.written:
             if outcome.state == "busy":
                 self._say("curate: another curator of this data folder is running; nothing "
@@ -940,13 +949,29 @@ class Conversation:
         from harness import curation_flow
 
         on, why = curation_flow.curate_state(self._environ())
-        status = curation_flow.status(self._deps.conn)
+        status = curation_flow.status(
+            self._deps.conn,
+            open_session=str(self._session_id) if self._session is not None else None,
+            **({"now": self._deps.clock()} if self._deps.clock is not None else {}))
         state = "on" if on else f"off ({why})"
         last = ("no pass yet" if status.last_run is None else
                 f"last run {status.last_run.astimezone():%H:%M} ({status.last_digests} "
                 "digest(s))")
-        return (f"curate: {state}, {last}, {status.waiting} session(s) waiting, "
+        why_waiting = [f"{count} {words}" for count, words in (
+            (status.not_closed, "not closed yet"),
+            (status.retried, "tried again after a refused write")) if count]
+        if status.waiting and self._curate_stopped in curation_flow.STOPS:
+            why_waiting.append(
+                f"the last pass stopped at {curation_flow.STOPS[self._curate_stopped]}")
+        waiting = f"{status.waiting} session(s) waiting" + (
+            f" ({'; '.join(why_waiting)})" if why_waiting else "")
+        line = (f"curate: {state}, {last}, {waiting}, {status.missing} capture(s) not found "
+                "where they were written (looked for at each pass), "
                 f"{status.changed_outside} capture(s) changed outside the harness")
+        if status.not_summarisable:
+            line += (f", {status.not_summarisable} session(s) that cannot be summarised "
+                     "(too large or unreadable; not tried again)")
+        return line
 
     def _project_missing(self, project: str) -> str | None:
         """Why a capture of `project` would be skipped (its folder is not in the vault), or
