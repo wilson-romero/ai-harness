@@ -73,8 +73,8 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 
 ### D6 · Entorno por lista blanca
 
-- **Qué:** se copian del entorno de arranque solo `BASE_ENV_NAMES` de la lista MCP (en macOS `HOME LOGNAME PATH SHELL USER TMPDIR`, en Windows sus equivalentes: `APPDATA`, `SYSTEMROOT`, `PATHEXT`…) más `LANG LC_ALL LC_CTYPE`. El harness fija `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0` y `PYTHONDONTWRITEBYTECODE=1`. La caja muestra los nombres, nunca los valores.
-- **Por qué:** tokens (`GITHUB_TOKEN`, `AWS_*`), proxies con credenciales y `HARNESS_*` no deben llegar a código que el modelo pudo escribir. `PYTHONDONTWRITEBYTECODE=1` se añadió por la demo: la caché de bytecode de Python se indexa por el `mtime` en segundos y el tamaño del fuente, así que una edición del mismo tamaño en el mismo segundo que una ejecución (`a - b` → `a + b`) quedaba oculta por un `.pyc` viejo (`tests/unit/test_workspace_run.py::test_an_edit_of_the_same_size_in_the_same_second_is_seen_by_the_next_run`, visto fallar primero).
+- **Qué:** se copian del entorno de arranque solo `BASE_ENV_NAMES` de la lista MCP (en macOS `HOME LOGNAME PATH SHELL USER TMPDIR`, en Windows sus equivalentes: `APPDATA`, `SYSTEMROOT`, `PATHEXT`…) más `LANG LC_ALL LC_CTYPE`. El harness fija `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `PYTHONDONTWRITEBYTECODE=1` y `PYTHONUTF8=1`. La caja muestra los nombres, nunca los valores.
+- **Por qué:** tokens (`GITHUB_TOKEN`, `AWS_*`), proxies con credenciales y `HARNESS_*` no deben llegar a código que el modelo pudo escribir. `PYTHONDONTWRITEBYTECODE=1` se añadió por la demo: la caché de bytecode de Python se indexa por el `mtime` en segundos y el tamaño del fuente, así que una edición del mismo tamaño en el mismo segundo que una ejecución (`a - b` → `a + b`) quedaba oculta por un `.pyc` viejo (`tests/unit/test_workspace_run.py::test_an_edit_of_the_same_size_in_the_same_second_is_seen_by_the_next_run`, visto fallar primero). `PYTHONUTF8=1` se añadió por Windows run 14: allí las tuberías de un hijo Python toman la página de códigos ANSI (cp1252) y un programa que imprime un carácter fuera de ella moría con `UnicodeEncodeError` bajo `/run` aunque en una consola funcionaba; el harness ya lee la salida como UTF-8. Solo cambia la codificación por defecto de un programa Python (modo UTF-8); a cualquier otro programa no le afecta (`tests/unit/test_workspace_run.py::test_a_python_child_writes_its_pipes_in_utf8_whatever_the_code_page`, que lo simula en macOS con un locale ISO-8859-1).
 - **Lo que necesitan las herramientas habituales:** `uv` necesita `HOME` (caché en `~/.cache/uv`) y `PATH`; `pytest`, solo `PATH` y un `HOME` para su caché (`.pytest_cache` va en la carpeta); `npm` necesita `HOME` (`~/.npmrc`, caché) y `PATH`. Las tres corren sin red si las dependencias ya están instaladas. **Se rompe:** `uv sync`/`npm install` detrás de un proxy (se descartan `HTTP(S)_PROXY`), un registro privado con token en el entorno, y un `.venv` activado por `VIRTUAL_ENV` (usar `uv run pytest` o `.venv/bin/python -m pytest`).
 - **Alternativas rechazadas:** copiar todo menos una lista negra (siempre falta un nombre); configurar la lista por la persona en este corte (otra superficie; queda para el siguiente).
 - **Impacto:** spec «Entorno por lista blanca»; mutante M7.
@@ -101,7 +101,7 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
   ```
   Run approval requested
     program:  python3.14, found on the PATH of the start; its full path and the folder's are the first rows below (work folder keyed hash 662e0fb811a10ded)
-    env:      HOME LOGNAME PATH SHELL USER TMPDIR LANG LC_CTYPE, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1; nothing else
+    env:      HOME LOGNAME PATH SHELL USER TMPDIR LANG LC_CTYPE, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1; nothing else
     limits:   timeout 120 s, then its process group is ended (a program that leaves the group is not tracked); stdin closed; output kept to 120 lines a stream
     source:   /run, typed by you; output shown here only, sent nowhere
     warning:  your account, NO sandbox: it can read, change and delete your files, read your credential files under HOME (~/.ssh, ~/.aws, ~/.npmrc, ~/.netrc) and use the network; pytest, npm test or make run this folder's code, which the model may have written: approving the command approves that code too; the refused names (shells, sudo) are a convenience, not a control
@@ -178,7 +178,7 @@ Premisas medidas aquí (macOS arm64, 2026-11-29, `scratchpad/measure/m.py` fuera
 3. Shells, elevaciones y `.bat`/`.cmd` rechazados por nombre, como comodidad declarada, no como control; el `;` de `find -exec` se acepta.
 4. Un programa de la carpeta, o escrito por el harness en la sesión, se permite con una línea de aviso, no se rechaza.
 5. Carpeta de la orden: raíz o subcarpeta confinada, nunca un enlace.
-6. Entorno: `BASE_ENV_NAMES` + locale y `TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1`; sin proxies ni tokens (un `uv`/`npm install` detrás de proxy falla).
+6. Entorno: `BASE_ENV_NAMES` + locale y `TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1`; sin proxies ni tokens (un `uv`/`npm install` detrás de proxy falla).
 7. Plazo 120 s por defecto, 600 s máximo; grupo de procesos terminado al vencer, con Ctrl+C y tras salir; lo que sale del grupo no se sigue y se dice.
 8. Salida: 2 KiB + 6 KiB y 120 líneas (30 de cabeza) por flujo, 400 caracteres por línea, con marca.
 9. Aprobación por ejecución, con un valor aleatorio por caja; sin «permitir siempre» (diseño en D10).

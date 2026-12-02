@@ -145,9 +145,12 @@ ENV_NAMES = tuple(dict.fromkeys((*BASE_ENV_NAMES, "LANG", "LC_ALL", "LC_CTYPE"))
 # Set by the harness: no terminal (TERM, NO_COLOR), no credential prompt (GIT_TERMINAL_PROMPT),
 # and no Python bytecode cache written: its key is the source's mtime in whole seconds and its
 # size, so an edit of the same size within the same second as a run (`a - b` -> `a + b`) would
-# be hidden by the stale `.pyc` (found by the demo, 2026-11-29); pytest honours it too.
+# be hidden by the stale `.pyc` (found by the demo, 2026-11-29); pytest honours it too. And
+# Python's UTF-8 mode: on Windows a child's pipes otherwise take the ANSI code page (cp1252),
+# so a Python program that prints a character outside it dies under `/run` while it works in
+# a console (Windows run 14); the harness reads the output as UTF-8 anyway.
 FIXED_ENV = {"TERM": "dumb", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0",
-             "PYTHONDONTWRITEBYTECODE": "1"}
+             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
 
 HASH_DOMAIN = b"ai-harness/workspace-run/v1\n"
 

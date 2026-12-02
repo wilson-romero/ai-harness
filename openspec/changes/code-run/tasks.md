@@ -21,6 +21,9 @@ Estado: **implementado** en `feature/code-run` (2026-11-29): `/run` completo en 
 - [x] 2.2 `PYTHONDONTWRITEBYTECODE=1` en el entorno fijado (encontrado por la demo).
   - Oráculo: `tests/unit/test_workspace_run.py::test_an_edit_of_the_same_size_in_the_same_second_is_seen_by_the_next_run`.
   - Control negativo: visto fallar antes del cambio (`('-1', '-1') == ('-1', '5')`).
+- [x] 2.3 `PYTHONUTF8=1` en el entorno fijado (Windows run 14: un hijo Python escribía sus tuberías en cp1252 y moría con un carácter fuera de ella). La caja lo muestra en su línea `env:` como los demás.
+  - Oráculo: `tests/unit/test_workspace_run.py::test_a_python_child_writes_its_pipes_in_utf8_whatever_the_code_page` (locale ISO-8859-1 en macOS como sustituto de cp1252) y la línea `env:` de `tests/unit/test_workspace_run_flow.py::test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox`.
+  - Control negativo: visto fallar sin la variable (`UnicodeEncodeError: 'latin-1' codec…` en el hijo); mutante en una copia, muerto. En Windows: NOT RUN.
 
 ## 3. Ejecución acotada (D7, D8, D13)
 

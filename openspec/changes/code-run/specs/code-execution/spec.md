@@ -82,11 +82,15 @@ La carpeta de la orden SHALL ser la raíz de la carpeta de trabajo o una subcarp
 
 ### Requirement: Entorno por lista blanca
 
-El proceso SHALL recibir solo las variables básicas de la lista MCP y del locale que tenía la conversación al empezar, con el PATH reducido a sus entradas absolutas, más `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0` y `PYTHONDONTWRITEBYTECODE=1`. Ninguna otra variable (tokens, proxies, `HARNESS_*`, `VIRTUAL_ENV`, `PYTHONPATH`) MUST llegar al proceso.
+El proceso SHALL recibir solo las variables básicas de la lista MCP y del locale que tenía la conversación al empezar, con el PATH reducido a sus entradas absolutas, más `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `PYTHONDONTWRITEBYTECODE=1` y `PYTHONUTF8=1`. Ninguna otra variable (tokens, proxies, `HARNESS_*`, `VIRTUAL_ENV`, `PYTHONPATH`) MUST llegar al proceso.
 
 #### Scenario: Un token del entorno no llega
 - **WHEN** el entorno de la conversación tiene `GITHUB_TOKEN` y `HTTPS_PROXY` y se aprueba una orden que imprime su entorno
 - **THEN** la salida tiene exactamente las variables de la lista y ninguna de esas dos
+
+#### Scenario: Un programa Python escribe UTF-8 aunque la página de códigos no lo sea
+- **WHEN** se aprueba una orden que ejecuta un programa Python que imprime U+202E y el locale de la conversación es de un solo byte (cp1252 en Windows)
+- **THEN** el programa termina con código 0 y la salida muestra `<U+202E>`
 
 ### Requirement: Una caja por ejecución ligada a lo mostrado
 
