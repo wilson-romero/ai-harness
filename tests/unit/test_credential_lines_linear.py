@@ -20,7 +20,7 @@ from datetime import datetime
 
 import pytest
 
-from harness.text.credential_lines import credential_line
+from harness.text.credential_lines import _drop_escapes, _userinfo, credential_line
 
 SIZE = 1 << 20
 BOUND_S = 5.0  # 2 s was tight on a loaded machine (0.73 s seen); a quadratic shape takes minutes
@@ -42,6 +42,8 @@ HOSTILE = {
     "mysql-far-password": "mysql" + " " * SIZE + "-pHunter2024",
     "mysql-far-names": "mysql " * (SIZE // 12) + "x " * (SIZE // 4) + "-pHunter2024",
     "mysql-mixed": " ".join(MYSQL_CLIENTS * (SIZE // 50)) + " -p",
+    # A `-p` before every name: each name is looked at, none has a `-p` after it on its line.
+    "mysql-names-after-dash-p": "-pabc " + "mysql " * (SIZE // 6),
     # The user of a URL: a run of scheme characters with a word boundary at each step.
     "url-scheme-dots": "a." * (SIZE // 2),
     "url-scheme-dashes": "a-" * (SIZE // 2) + "://x",
@@ -68,6 +70,8 @@ HOSTILE = {
 # Through the detector only: a capture or a note splits it into its many short lines.
 MULTILINE = {
     "mysql-lines": "mysql\n" * (SIZE // 6) + "mysql -pHunter2024",
+    # Many `-p` lines, then many name lines: the `-p` are walked past once, not once a line.
+    "mysql-dash-p-lines-then-names": "-pabc\n" * (SIZE // 12) + "mysql\n" * (SIZE // 12),
 }
 
 
@@ -164,9 +168,46 @@ def test_a_dash_p_without_a_client_before_it_is_not_a_mysql_password(line):
     ("PGPASSWORD<U+001B>]8;;x y<U+001B>\\=hunter2", True),
     ("PGPASSWORD<U+001B>]8;;x y<U+0007>=hunter2", True),
     ("token=<your token>", False),  # a placeholder in `<…>`, blanks and all
+    ("machine password x", False),  # the keyword is looked for after the machine's name
+    ("machine a.password hunter2", True),  # the name ends at its first word boundary
+    ("mysql -u root -pHunter2024 -pxy", True),  # `-pxy` is too short to be a `-p` value
+    ("PGPASSWORD\x1b]8;;x\x1b\\=hunter2", True),  # the raw `ESC \\` ends a link too
+    ("PGPASSWORD\x1b]8;;x<U+0007>y<U+001B>\\=hunter2", False),  # the first end is taken
 ])
 def test_the_verdicts_of_the_rewritten_rules(line, verdict):
     assert credential_line(line) is verdict
+
+
+@pytest.mark.parametrize(("line", "kept"), [
+    ("<U+0007>[31m", "[31m"),  # a text-form BEL is a BEL alone, never a CSI's start
+    ("<U+001B>[31mx", "x"),
+    ("a\x1b]8;;b<U+0007>c", "ac"),
+])
+def test_what_is_left_once_the_escapes_are_dropped(line, kept):
+    assert _drop_escapes(line) == kept
+
+
+@pytest.mark.parametrize(("line", "found"), [
+    ('a://b"://A@', []),  # the scheme starts at `a`, whose `://` has no user: nothing after it
+    ("x a://b" + ":c@h y://" + "u" * 16 + "@h", [("b", ":c"), ("u" * 16, None)]),
+])
+def test_the_users_found_in_urls(line, found):
+    assert list(_userinfo(line)) == found
+
+
+def test_the_mysql_rule_grows_linearly_with_the_line():
+    """Quadratic but under 5 s at 1 MiB: a name search restarted from each name (0.26 s at
+    256 KiB, 3.0 s at 1 MiB) is only caught by how the time grows. Best of five, the two sizes
+    interleaved so a change of load hits both: 4.0 when linear (3.6 to 4.8 with 16 copies
+    running at once on 10 cores), 12 to 14 for the quadratic search."""
+    small, large = (HOSTILE["mysql-names-after-dash-p"][:size] for size in (SIZE // 4, SIZE))
+    times: dict[str, list[float]] = {"small": [], "large": []}
+    for _ in range(5):
+        for name, line in (("small", small), ("large", large)):
+            started = time.perf_counter()
+            credential_line(line)
+            times[name].append(time.perf_counter() - started)
+    assert min(times["large"]) / min(times["small"]) < 8
 
 
 def test_the_verdicts_on_short_forms_of_those_shapes():
