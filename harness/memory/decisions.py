@@ -404,43 +404,7 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
         folder = again
     if not isinstance(folder, Path):
         raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ cannot be created")
-    target = folder / name
-    if _exists(target):
-        raise DecisionRefused("conflict", f"{'/'.join(parts)}/{name} already exists")
-    temp = folder / temp_name
-
-    changed = DecisionRefused(
-        "unsafe_target", f"{'/'.join(parts)}/ changed while the note was being written: nothing "
-        "was written; an empty temporary file may remain where the folder pointed")
-
-    def still_inside(fd: int) -> None:
-        """Second review of #75, N2: the folder is again the checked one, and the file just
-        opened is the name inside it (same device and file number), before any byte."""
-        try:
-            again = _capture_dir(root, parts)
-        except DecisionRefused:
-            again = None
-        if again != folder:
-            raise changed
-        try:
-            opened, named = os.fstat(fd), temp.lstat()
-        except OSError:
-            raise changed from None
-        if not opened.st_ino or not stat.S_ISREG(named.st_mode) or (
-                (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)):
-            raise changed  # a file system without file numbers cannot tell: refused too
-
-    identity = _write_temp(temp, data, before_writing=still_inside)
-    try:
-        _publish(folder, temp, target, identity)
-    except (DecisionRefused, DecisionUncertain):
-        _drop_temp(temp)  # never raises
-        raise
-    if not _drop_temp(temp):
-        raise DecisionUncertain(
-            f"the capture is published but its temporary file {'/'.join(parts)}/{temp_name} "
-            "cannot be removed (another program may hold it open)")
-    return "/".join((*parts, name))
+    return _write_new(root, parts, folder, name, data, temp_name, what="note")
 
 
 # -- the session digest (memory-curator D4, D7) ---------------------------------------------------
@@ -474,45 +438,72 @@ def write_digest(root: Path, project: str | None, name: str, data: bytes,
         raise DecisionRefused("unsafe_target", "the temporary name is not a safe hidden name")
     if len(data) > DIGEST_MAX_BYTES:
         raise DecisionRefused("too_large", f"the digest has more than {DIGEST_MAX_BYTES} bytes")
-    where = "/".join(parts)
     folder = _capture_dir(root, parts)  # DecisionRefused for a link, a case variant, a file
     if not isinstance(folder, Path):
-        raise DecisionRefused("missing", f"{where}/ does not exist: nothing to summarise there")
+        raise DecisionRefused("missing",
+                              f"{'/'.join(parts)}/ does not exist: nothing to summarise there")
+    return _write_new(root, parts, folder, name, data, temp_name, what="digest")
+
+
+def _write_new(root: Path, parts: tuple[str, ...], folder: Path, name: str, data: bytes,
+               temp_name: str, *, what: str) -> str:
+    """The publication `write_capture` and `write_digest` share (review of #86, item 6: one
+    place, so a fix reaches both): `folder` is `root/<parts>`, checked by the caller. An
+    exclusive hidden temporary file; before its first byte, the folder checked again and the
+    opened file proved to be the name inside it (reviews of #75, B5 and N2); a hard link that
+    fails if the name exists; the published name checked to be the file written, taken back if
+    the folder moved; the temporary name removed; and, last, the folder and the published name
+    checked once more (review of #86, item 7), so that a folder swapped after the publication
+    leaves the outcome undecided, never `applied` at a path where the file is not. Refuses
+    (DecisionRefused) rather than replace, follow a link or leave its temporary file behind;
+    DecisionUncertain once the name may be published."""
+    where = "/".join(parts)
     target = folder / name
     if _exists(target):
-        raise DecisionRefused("conflict", f"{where}/{name} is already taken")
+        raise DecisionRefused("conflict", f"{where}/{name} already exists")
     temp = folder / temp_name
-    moved = DecisionRefused(
-        "unsafe_target", f"{where}/ changed while the digest was being written: nothing was "
+    changed = DecisionRefused(
+        "unsafe_target", f"{where}/ changed while the {what} was being written: nothing was "
         "written; an empty temporary file may remain where the folder pointed")
 
-    def still_the_checked_folder(fd: int) -> None:
-        """Before the first byte: the folder is the one checked, and the opened file is the
-        temporary name inside it (same device and file number)."""
+    def still_inside(fd: int) -> None:
+        """Second review of #75, N2: the folder is again the checked one, and the file just
+        opened is the name inside it (same device and file number), before any byte."""
         try:
             again = _capture_dir(root, parts)
         except DecisionRefused:
             again = None
         if again != folder:
-            raise moved
+            raise changed
         try:
             opened, named = os.fstat(fd), temp.lstat()
         except OSError:
-            raise moved from None
+            raise changed from None
         if not opened.st_ino or not stat.S_ISREG(named.st_mode) or (
                 (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)):
-            raise moved
+            raise changed  # a file system without file numbers cannot tell: refused too
 
-    identity = _write_temp(temp, data, before_writing=still_the_checked_folder)
+    identity = _write_temp(temp, data, before_writing=still_inside)
     try:
         _publish(folder, temp, target, identity)
     except (DecisionRefused, DecisionUncertain):
-        _drop_temp(temp)  # never raises; the digest was not published
+        _drop_temp(temp)  # never raises; the note was not published
         raise
     if not _drop_temp(temp):
         raise DecisionUncertain(
-            f"the digest is published but its temporary file {where}/{temp_name} cannot be "
+            f"the {what} is published but its temporary file {where}/{temp_name} cannot be "
             "removed (another program may hold it open)")
+    try:
+        again = _capture_dir(root, parts)
+    except DecisionRefused:
+        again = None
+    try:
+        info = target.lstat()
+    except OSError:
+        info = None
+    if again != folder or info is None or (info.st_dev, info.st_ino) != identity:
+        raise DecisionUncertain(f"{where}/ changed after the {what} was published: it may not "
+                                "be where it was recorded")
     return f"{where}/{name}"
 
 

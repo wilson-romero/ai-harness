@@ -370,6 +370,35 @@ def test_a_folder_swapped_for_a_link_during_the_publication_is_taken_back(
     assert not [p for p in (tmp_path / "movida").iterdir() if p.name.endswith(".md")]
 
 
+@pytest.mark.parametrize("swap", ["link", "away"])
+def test_a_folder_swapped_after_the_publication_is_never_recorded_as_written(
+        vault, tmp_path, monkeypatch, swap):
+    """Review of #86, item 7: the folder is swapped (for a link elsewhere, or just moved away)
+    after the digest is published and its temporary file removed. The writer checks the
+    folder and the published name once more before it says where the digest is: it cannot
+    say, so the outcome is undecided (DecisionUncertain), never a path where the file is not.
+    The same check serves the capture's writer."""
+    folder = harness_folder(vault)
+    moved = tmp_path / "movida"
+    real_drop = decisions._drop_temp
+
+    def drop_then_swap(temp):
+        gone = real_drop(temp)
+        if gone and not moved.exists():
+            os.rename(folder, moved)
+            if swap == "link":
+                elsewhere = tmp_path / "otra"
+                elsewhere.mkdir()
+                make_symlink(folder, elsewhere)
+        return gone
+
+    monkeypatch.setattr(decisions, "_drop_temp", drop_then_swap)
+    with pytest.raises(decisions.DecisionUncertain, match="changed after the digest was "
+                                                          "published"):
+        write(vault)
+    assert [p.name for p in moved.iterdir() if p.name.endswith(".md")]  # it is there, moved
+
+
 def test_a_read_only_folder_refuses_with_write_failed(vault):
     folder = harness_folder(vault)
     before = fingerprint(vault)
