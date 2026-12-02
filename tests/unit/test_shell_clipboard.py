@@ -15,7 +15,7 @@ import os
 import stat
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 import pytest
 
@@ -104,14 +104,30 @@ def test_no_tool_that_works_says_why():
     assert none is not None and "no clipboard tool" in none
 
 
+def _usr_bin(root: PurePath) -> PurePath:
+    """`usr/bin` under the root `root` names, with its drive where the platform has one."""
+    return root / "usr" / "bin"
+
+
+@pytest.mark.parametrize("flavour, root", [(PurePosixPath, "/"), (PureWindowsPath, "C:\\")])
+def test_the_entry_of_the_whitelist_test_is_absolute_on_each_platform(flavour, root):
+    """Windows run 15: `\\usr\\bin` has no drive, so it is not absolute on Windows and the
+    search dropped it (`'' == '\\usr\\bin'`). The test's entry is built from the root of the
+    current folder of the running platform (its drive included), absolute on both."""
+    assert not PureWindowsPath("\\usr\\bin").is_absolute()  # what the test used to write
+    assert _usr_bin(flavour(root)).is_absolute()
+
+
 def test_the_environment_passed_is_the_whitelist_frozen_at_start():
-    environ = {"PATH": f"{os.sep}usr{os.sep}bin{os.pathsep}.{os.pathsep}{os.pathsep}rel",
+    absolute = str(_usr_bin(Path(Path.cwd().anchor)))
+    assert Path(absolute).is_absolute()
+    environ = {"PATH": f"{absolute}{os.pathsep}.{os.pathsep}{os.pathsep}rel",
                "LANG": "es_ES.UTF-8", "HOME": "/home/x", "DISPLAY": ":0", PROBE: "abc",
                "HARNESS_DATA_DIR": "/d", "PYTHONPATH": "/p"}
     search = search_at_start(environ, cwd=Path.cwd())
     assert PROBE not in search.env and "HARNESS_DATA_DIR" not in search.env
     assert "PYTHONPATH" not in search.env
-    assert search.env["PATH"] == f"{os.sep}usr{os.sep}bin"  # only the absolute entries
+    assert search.env["PATH"] == absolute  # only the absolute entries
     assert search.env["LANG"] == "es_ES.UTF-8" and search.env["DISPLAY"] == ":0"
     env = tool_env(BY_NAME["pbcopy"], search)
     assert PROBE not in env and env["LC_CTYPE"] == "UTF-8"
@@ -291,11 +307,12 @@ INNER = """
 import os, subprocess, sys
 
 def test_inner():
-    assert os.environ.get("SYSTEMROOT") == "C:\\\\Windows-synthetic"
+    expected = os.environ["AIH_EXPECTED_SYSTEMROOT"]
+    assert expected and os.environ.get("SYSTEMROOT") == expected
     done = subprocess.run([sys.executable, "-c",
                            "import os; print(os.environ.get('SYSTEMROOT', 'MISSING'))"],
                           capture_output=True, text=True, check=True)
-    assert done.stdout.strip() == "C:\\\\Windows-synthetic"
+    assert done.stdout.strip() == expected
 """
 
 
@@ -303,12 +320,17 @@ def test_the_guard_leaves_systemroot_for_the_children(tmp_path):
     """Windows run 15: the guard deleted SYSTEMROOT, and on Windows every child started from
     `os.environ` died (WinError 10106; Node's `entropy source strength too weak`). A pytest of
     its own, with SYSTEMROOT set from its start as on Windows and this suite's conftest (so
-    the autouse guard runs), checks that a test and a child it starts still see it."""
+    the autouse guard runs), checks that a test and a child it starts still see it.
+
+    Where the system has SYSTEMROOT (Windows), its real value is kept: a made-up one makes
+    the inner pytest's own children fail to start (WinError 10106, run 15 again). Elsewhere
+    a synthetic value stands in for it."""
     from tests.conftest import REPO_ROOT
 
     test = tmp_path / "test_inner_systemroot.py"
     test.write_text(INNER, encoding="utf-8", newline="\n")
-    env = {**os.environ, "SYSTEMROOT": "C:\\Windows-synthetic"}
+    env = {"SYSTEMROOT": "C:\\Windows-synthetic", **os.environ}
+    env["AIH_EXPECTED_SYSTEMROOT"] = env["SYSTEMROOT"]
     done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                            "-p", "tests.conftest", "--rootdir", str(tmp_path), str(test)],
                           cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
