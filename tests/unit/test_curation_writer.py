@@ -18,6 +18,10 @@ import pytest
 from harness.memory import capture, curator, decisions
 from harness.memory.decisions import DecisionRefused, temp_name_for, write_digest
 from tests.conftest import fingerprint, make_symlink
+from tests.unit.test_capture_writer import (
+    _refuse_renaming,
+    _renames_a_folder_with_an_open_file,
+)
 
 MOMENT = datetime(2026, 12, 1, 17, 5, 12)
 SESSIONS = "projects/demo-alpha/sessions"
@@ -255,37 +259,68 @@ def test_a_file_where_the_folder_goes_is_refused(vault):
     assert refused.value.code == "unsafe_target" and fingerprint(vault) == before
 
 
+@pytest.mark.parametrize("refused_by_system", [False, True], ids=["as-the-system-does",
+                                                                   "rename-refused"])
 def test_a_folder_swapped_for_a_link_before_the_content_is_written_gets_no_content(
-        vault, tmp_path, monkeypatch):
+        vault, tmp_path, monkeypatch, refused_by_system):
     """TOCTOU: the folder is checked again after the temporary file is created and before
-    any byte is written into it; nothing of the digest lands outside."""
+    any byte is written into it; nothing of the digest lands outside.
+
+    The swap renames the folder while the writer holds its temporary file open: POSIX allows
+    it, Windows refuses it (first CI run of #86 on windows-latest: `shutil.move` fell back to
+    copying and failed inside the writer's own `os.open`, so the writer said `write_failed`).
+    As in `test_capture_writer.py` (PR #84): a plain rename, and what is required follows what
+    the rename did. Swapped: `unsafe_target` and no byte outside, looked at before the
+    publication could take anything back. Refused by the system (Windows, or `rename-refused`
+    anywhere): nothing moved, and the digest is written whole in its own folder only."""
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    renames = _renames_a_folder_with_an_open_file(probe)
     folder = harness_folder(vault)
     moved = tmp_path / "movida"
     real_open = os.open
+    swapped: list[bool] = []
+    if refused_by_system:
+        _refuse_renaming(monkeypatch, folder)
 
     def open_then_swap(path, flags, *args, **kwargs):
         fd = real_open(path, flags, *args, **kwargs)
         if os.fspath(path).endswith(".tmp"):
-            shutil.move(str(folder), moved)
-            make_symlink(folder, moved)
+            try:
+                os.rename(folder, moved)
+            except OSError:
+                swapped.append(False)
+            else:
+                swapped.append(True)
+                make_symlink(folder, moved)
         return fd
 
     real_publish = decisions._publish
 
     def publish_seeing_outside(*args, **kwargs):
         """The publication would take back what landed outside: look before it does."""
-        assert all(entry.stat().st_size == 0 for entry in moved.iterdir()), \
-            "a byte of the digest was written outside before any check"
+        if moved.exists():
+            assert all(entry.stat().st_size == 0 for entry in moved.iterdir()), \
+                "a byte of the digest was written outside before any check"
         return real_publish(*args, **kwargs)
 
     monkeypatch.setattr(decisions.os, "open", open_then_swap)
     monkeypatch.setattr(decisions, "_publish", publish_seeing_outside)
-    with pytest.raises(DecisionRefused) as refused:
-        write(vault)
-    assert refused.value.code == "unsafe_target"
-    for entry in moved.iterdir():
-        assert entry.stat().st_size == 0, entry.name  # never a byte of the digest outside
-    assert not [p for p in moved.iterdir() if p.name.endswith(".md")]
+    before = fingerprint(tmp_path)
+    try:
+        relative, _ = write(vault)
+    except DecisionRefused as refused:
+        assert swapped == [True], refused.code  # a refusal only where the folder was swapped
+        assert refused.code == "unsafe_target"
+        for entry in moved.iterdir():
+            assert entry.stat().st_size == 0, entry.name  # never a byte of the digest outside
+        assert not [p for p in moved.iterdir() if p.name.endswith(".md")]
+    else:
+        assert swapped == [False] and not moved.exists()  # written only where nothing moved
+        written = (vault / relative).relative_to(tmp_path).as_posix()
+        assert set(fingerprint(tmp_path)) - set(before) == {written}
+        assert (vault / relative).read_bytes() == DATA
+    assert swapped == [not refused_by_system and renames]
 
 
 @pytest.mark.parametrize("planted", [False, True])
