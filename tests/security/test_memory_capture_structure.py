@@ -67,3 +67,19 @@ def test_no_tool_of_the_model_can_reach_the_capture():
                    "workspace/server.py"):
         source = (HARNESS / module).read_text(encoding="utf-8")
         assert "capture_flow" not in source and "write_capture" not in source, module
+
+
+def test_a_capture_never_lands_in_the_owner_s_own_sessions_or_daily():
+    """Review of #75, M2-M4: the owner's scripts list `sessions/*.md` and `daily/*.md` with
+    `ls` and `find -maxdepth 1`; a capture is always one folder deeper, in `harness/`."""
+    from harness.memory.capture import capture_folder
+    from harness.memory.decisions import _CREATABLE
+    from harness.memory.paths import CAPTURE_DIR, is_capture_dir
+
+    assert CAPTURE_DIR == "harness"
+    for project in ("demo-alpha", None):
+        parts = capture_folder(project)
+        assert parts[-1] == CAPTURE_DIR and parts[-2] in ("sessions", "daily")
+        assert is_capture_dir("/".join(parts))
+        assert not is_capture_dir("/".join(parts[:-1]))
+    assert _CREATABLE == 2  # sessions/ or daily/, and harness/: never a project's folder

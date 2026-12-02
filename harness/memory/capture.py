@@ -33,7 +33,13 @@ from datetime import datetime
 from harness.core.errors import HarnessError
 from harness.memory.note_text import block, inline, make_note_inert
 from harness.memory.notes import Note
-from harness.memory.paths import PROJECTS_DIR, is_safe_file_name, validate_project_slug
+from harness.memory.paths import (
+    CAPTURE_DIR,
+    PROJECTS_DIR,
+    is_capture_dir,
+    is_safe_file_name,
+    validate_project_slug,
+)
 from harness.text.credential_lines import WITHHELD_LINE, credential_line
 from harness.text.safe_text import safe_line, safe_text
 
@@ -43,6 +49,9 @@ SOURCE = "ai-harness"
 NOTE_TYPE = "session"
 SESSIONS_DIR = "sessions"
 DAILY_DIR = "daily"
+# Review of #75, M2-M4: the harness's own subfolder of `sessions/` and `daily/`, which the
+# owner's scripts never list (`ls sessions/*.md`, `ls daily/*.md`, `find -maxdepth 1`).
+HARNESS_DIR = CAPTURE_DIR
 ID_PREFIX = "cap-"
 ID_HEX_CHARS = 16
 NAME_HEX_CHARS = 8
@@ -69,10 +78,11 @@ _HEX = frozenset("0123456789abcdef")
 
 @dataclass(frozen=True)
 class Command:
-    """A command the agent ran in the work folder: its words, and its exit code (None: it
+    """A command the agent ran in the work folder: its PROGRAM only (review of #75, M1: an
+    argument can hold a password in clear), and its exit code (None: it
     was stopped before it exited)."""
 
-    words: str
+    program: str
     exit_code: int | None
 
 
@@ -113,12 +123,12 @@ def capture_folder(project: str | None) -> tuple[str, ...]:
     """The only two folders a capture may go to: the sessions of the session's project, or
     `daily/` without one. Raises ValueError for a project that is not a slug."""
     if project is None:
-        return (DAILY_DIR,)
+        return (DAILY_DIR, HARNESS_DIR)
     try:
         validate_project_slug(project)
     except HarnessError:
         raise ValueError("not a project slug") from None
-    return (PROJECTS_DIR, project, SESSIONS_DIR)
+    return (PROJECTS_DIR, project, SESSIONS_DIR, HARNESS_DIR)
 
 
 def new_capture_id() -> str:
@@ -250,7 +260,7 @@ def _trace(turn: Turn) -> tuple[str, int, int]:
     if turn.commands:
         shown_commands = []
         for command in turn.commands[:COMMANDS_MAX]:
-            shown, w, r = _clean_line(command.words)
+            shown, w, r = _clean_line(program_name(command.program))
             withheld, redacted = withheld + w, redacted + r
             code = (f"exit {command.exit_code}" if command.exit_code is not None
                     else "sin código de salida (parada)")
@@ -321,10 +331,17 @@ def render_capture(turn: Turn, *, session_id: str, project: str | None, machine:
 # -- what a capture is, read back (D8, D9) ------------------------------------------------------
 
 
-def _in_capture_folder(relative: str) -> bool:
-    parts = relative.split("/")
-    return (len(parts) == 4 and parts[0] == PROJECTS_DIR and parts[2] == SESSIONS_DIR) or (
-        len(parts) == 2 and parts[0] == DAILY_DIR)
+def in_capture_folder(relative: str) -> bool:
+    """A note directly inside `projects/<p>/sessions/harness/` or `daily/harness/`, by its
+    path alone (what the project block leaves out, whatever its frontmatter says)."""
+    return is_capture_dir(relative.rpartition("/")[0]) and "/" in relative
+
+
+def program_name(words: str) -> str:
+    """The program of a command, without its folder or any argument: `/usr/bin/docker login
+    -p x` is `docker`, `C:\\Tools\\curl.exe -u a:b` is `curl.exe`."""
+    first = words.split()[0] if words.split() else ""
+    return first.replace("\\", "/").rpartition("/")[2][:64]
 
 
 def is_capture(note: Note) -> bool:
@@ -332,7 +349,7 @@ def is_capture(note: Note) -> bool:
     fields can be copied: this only labels a note (`captura`) or leaves it out as an echo;
     it never makes it anything but data."""
     fields = note.frontmatter.fields
-    return (note.frontmatter.syntax_ok and _in_capture_folder(note.relative)
+    return (note.frontmatter.syntax_ok and in_capture_folder(note.relative)
             and fields.get("source") == SOURCE and fields.get("origin") == ORIGIN
             and fields.get("type") == NOTE_TYPE)
 

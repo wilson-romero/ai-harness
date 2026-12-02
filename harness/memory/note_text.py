@@ -111,9 +111,11 @@ def escape_line(line: str, inert: Callable[[str], str] = make_inert) -> str:
     (every line that starts with `---` is escaped, whatever the header looks like)."""
     line = inert(neutralise_delimiters(line))
     stripped = line.strip()
+    packed = "".join(stripped.split())  # review of #75, B6: `- - -`, `* * *`, `_ _ _`
     if (
         stripped.startswith(("#", "---"))
         or (len(stripped) >= 3 and set(stripped) <= set("-=*_"))
+        or (len(packed) >= 3 and len(set(packed)) == 1 and packed[0] in "-*_")
     ):
         return "\\" + line
     return line

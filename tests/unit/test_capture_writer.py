@@ -1,5 +1,6 @@
 """memory-capture D6, D7: the one write path of a capture, `decisions.write_capture`, on a copy
-of the synthetic vault. It writes a NEW file in `projects/<project>/sessions/` or `daily/`, and
+of the synthetic vault. It writes a NEW file in `projects/<project>/sessions/harness/` or
+`daily/harness/` (review of #75, M2-M4: never in the owner's `sessions/` or `daily/`), and
 nothing else, ever: no link followed, no other case, no project created, no name replaced."""
 
 from __future__ import annotations
@@ -47,27 +48,33 @@ def unchanged_but_dirs(before, after, *dirs):
             assert after[key] == value, key
 
 
-def test_a_capture_of_a_project_adds_exactly_one_file_in_its_sessions(vault):
+SESSIONS = "projects/demo-alpha/sessions"
+HARNESS = f"{SESSIONS}/harness"
+
+
+def test_a_capture_of_a_project_adds_its_harness_folder_and_one_file(vault):
     before = fingerprint(vault)
     relative, rendered = write(vault)
     after = fingerprint(vault)
-    assert relative == f"projects/demo-alpha/sessions/{rendered.name}"
-    assert added(before, after) == {relative}
-    unchanged_but_dirs(before, after, "projects/demo-alpha/sessions")
+    assert relative == f"{HARNESS}/{rendered.name}"
+    assert added(before, after) == {HARNESS, relative}
+    unchanged_but_dirs(before, after, SESSIONS)
     assert (vault / relative).read_bytes() == rendered.data
     assert os.lstat(vault / relative).st_nlink == 1
-    assert not [p for p in (vault / "projects/demo-alpha/sessions").iterdir()
+    assert not [p for p in (vault / HARNESS).iterdir()
                 if p.name.startswith(".")]  # its temporary file is gone
+    second, _ = write(vault)
+    assert added(after, fingerprint(vault)) == {second}  # the folder is made once
 
 
 def test_without_a_project_it_goes_to_daily(vault):
     before = fingerprint(vault)
     relative, rendered = write(vault, project=None)
-    assert relative == f"daily/{rendered.name}"
-    assert added(before, fingerprint(vault)) == {relative}
+    assert relative == f"daily/harness/{rendered.name}"
+    assert added(before, fingerprint(vault)) == {"daily/harness", relative}
 
 
-def test_missing_sessions_and_daily_are_created_and_nothing_else(vault):
+def test_missing_sessions_and_daily_are_created_with_their_harness_folder(vault):
     import shutil
 
     shutil.rmtree(vault / "projects" / "demo-beta" / "sessions")
@@ -76,7 +83,8 @@ def test_missing_sessions_and_daily_are_created_and_nothing_else(vault):
     first, _ = write(vault, project="demo-beta")
     second, _ = write(vault, project=None)
     assert added(before, fingerprint(vault)) == {
-        "projects/demo-beta/sessions", first, "daily", second}
+        "projects/demo-beta/sessions", "projects/demo-beta/sessions/harness", first,
+        "daily", "daily/harness", second}
 
 
 def test_a_project_folder_is_never_created(vault):
@@ -92,16 +100,21 @@ def test_a_project_folder_is_never_created(vault):
 
 
 @pytest.mark.parametrize("where", ["projects", "projects/demo-alpha",
-                                   "projects/demo-alpha/sessions", "daily"])
+                                   "projects/demo-alpha/sessions",
+                                   "projects/demo-alpha/sessions/harness", "daily",
+                                   "daily/harness"])
 def test_a_link_anywhere_on_the_way_is_refused_and_nothing_is_written(vault, tmp_path, where):
     import shutil
 
     outside = tmp_path / "fuera"
-    shutil.copytree(vault / where, outside)
-    shutil.rmtree(vault / where)
+    if (vault / where).exists():
+        shutil.copytree(vault / where, outside)
+        shutil.rmtree(vault / where)
+    else:
+        outside.mkdir()
     make_symlink(vault / where, outside)
     before_vault, before_outside = fingerprint(vault), fingerprint(outside)
-    project = None if where == "daily" else "demo-alpha"
+    project = None if where.startswith("daily") else "demo-alpha"
     with pytest.raises(DecisionRefused) as refused:
         write(vault, project=project)
     assert refused.value.code == "unsafe_target"
@@ -129,6 +142,45 @@ def test_a_folder_named_in_other_case_is_refused(vault):
         write(vault, project=None)
     assert refused.value.code == "unsafe_target"
     assert fingerprint(vault) == before
+
+
+@pytest.mark.parametrize("project", ["demo-alpha", None])
+def test_a_harness_folder_named_in_other_case_is_refused(vault, project):
+    folder = vault / ("daily" if project is None else SESSIONS) / "Harness"
+    folder.mkdir()
+    before = fingerprint(vault)
+    with pytest.raises(DecisionRefused) as refused:
+        write(vault, project=project)
+    assert refused.value.code == "unsafe_target"
+    assert fingerprint(vault) == before
+
+
+def test_a_harness_that_is_a_file_is_refused(vault):
+    (vault / SESSIONS / "harness").write_text("no soy carpeta\n")
+    before = fingerprint(vault)
+    with pytest.raises(DecisionRefused):
+        write(vault)
+    assert fingerprint(vault) == before
+
+
+def test_a_harness_folder_made_as_a_link_between_the_check_and_the_mkdir_is_refused(
+        vault, tmp_path, monkeypatch):
+    """The folder made by the writer is checked again after `mkdir`, like `sessions/`."""
+    outside = tmp_path / "fuera"
+    outside.mkdir()
+    real_mkdir = os.mkdir
+
+    def mkdir_then_swap(path, *args, **kwargs):
+        if os.fspath(path).endswith("harness"):
+            make_symlink(path, outside)
+            raise FileExistsError(path)
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(decisions.os, "mkdir", mkdir_then_swap)
+    with pytest.raises(DecisionRefused) as refused:
+        write(vault)
+    assert refused.value.code == "unsafe_target"
+    assert list(outside.iterdir()) == []
 
 
 def test_sessions_that_is_a_file_is_refused(vault):
@@ -166,7 +218,8 @@ def test_only_a_project_slug_chooses_a_folder(vault, project):
 
 def test_an_occupied_name_is_never_replaced(vault):
     ident, rendered = note()
-    target = vault / "projects" / "demo-alpha" / "sessions" / rendered.name
+    (vault / HARNESS).mkdir()
+    target = vault / HARNESS / rendered.name
     target.write_bytes(b"nota de otra persona\n")
     with pytest.raises(DecisionRefused) as refused:
         write_capture(vault.resolve(), "demo-alpha", rendered.name, rendered.data,
@@ -182,7 +235,8 @@ def test_a_folder_swapped_for_a_link_during_the_write_is_taken_back(vault, tmp_p
 
     outside = tmp_path / "fuera"
     outside.mkdir()
-    sessions = vault / "projects" / "demo-alpha" / "sessions"
+    sessions = vault / HARNESS
+    sessions.mkdir()
     original = decisions._publish
 
     def swap(parent, temp, final, identity):
@@ -197,8 +251,37 @@ def test_a_folder_swapped_for_a_link_during_the_write_is_taken_back(vault, tmp_p
     assert not [p for p in (tmp_path / "movida").iterdir() if "harness" in p.name]
 
 
+def test_a_folder_swapped_for_a_link_before_the_content_is_written_gets_no_content(
+        vault, tmp_path, monkeypatch):
+    """Review of #75, B5: the folder is checked again after the temporary file is created
+    and before any byte of the note is written into it."""
+    import shutil
+
+    folder = vault / HARNESS
+    folder.mkdir()
+    moved = tmp_path / "movida"
+    real_open = os.open
+
+    def open_then_swap(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if os.fspath(path).endswith(".tmp"):
+            shutil.move(str(folder), moved)
+            make_symlink(folder, moved)
+        return fd
+
+    monkeypatch.setattr(decisions.os, "open", open_then_swap)
+    monkeypatch.setattr(decisions, "_drop_temp", lambda temp: True)  # keep it, to look at it
+    with pytest.raises(DecisionRefused) as refused:
+        write(vault)
+    assert refused.value.code == "unsafe_target"
+    assert [entry.name for entry in moved.iterdir() if entry.name.endswith(".tmp")]
+    for entry in moved.iterdir():
+        assert entry.stat().st_size == 0, entry.name  # no byte of the note outside the vault
+
+
 def test_a_read_only_folder_refuses_with_write_failed(vault):
-    sessions = vault / "projects" / "demo-alpha" / "sessions"
+    sessions = vault / HARNESS
+    sessions.mkdir()
     before = fingerprint(vault)
     mode = sessions.stat().st_mode
     sessions.chmod(stat.S_IRUSR | stat.S_IXUSR)

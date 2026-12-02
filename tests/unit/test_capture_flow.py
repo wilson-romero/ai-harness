@@ -52,8 +52,9 @@ def test_a_turn_is_written_and_its_row_holds_no_text(conn, data_dir, vault):
     before = fingerprint(vault)
     outcome = attempt(conn, data_dir, vault, held, message=f"pregunta {CANARY}")
     assert (outcome.state, outcome.code) == ("applied", "ok")
-    assert outcome.relative.startswith("projects/demo-alpha/sessions/")
-    assert set(fingerprint(vault)) - set(before) == {outcome.relative}
+    assert outcome.relative.startswith("projects/demo-alpha/sessions/harness/")
+    assert set(fingerprint(vault)) - set(before) == {"projects/demo-alpha/sessions/harness",
+                                                     outcome.relative}
     text = (vault / outcome.relative).read_text(encoding="utf-8")
     fields = parse_frontmatter(text)[0].fields
     assert fields["session_id"] == str(held.session_id) and fields["turn"] == "1"
@@ -203,15 +204,19 @@ def test_the_loop_s_steps_become_a_trace_with_exit_codes():
         TracedStep("workspace", "write", "completed", path="docs/todo.md"),
         TracedStep("workspace", "edit", "denied", path="docs/otro.md"),
         TracedStep("workspace", "run", "completed", argv=("pytest", "-q"), call_id="c1"),
+        TracedStep("workspace", "run", "completed",
+                   argv=("/usr/bin/docker", "login", "-p", "Hunter2024"), call_id="c2"),
         TracedStep("memory", "search", "completed"),
     )
-    codes = {"c1": 3}
+    codes = {"c1": 3, "c2": 0}
     turn = capture_flow.turn_of_loop("pregunta", "respuesta", steps, "answer",
                                      exit_code=codes.get)
     assert turn.tools == ("workspace.read", "workspace.read", "workspace.write",
-                          "workspace.edit", "workspace.run", "memory.search")
+                          "workspace.edit", "workspace.run", "workspace.run", "memory.search")
     assert turn.files == ("docs/todo.md",)  # the denied edit wrote nothing
-    assert turn.commands == (capture.Command("pytest -q", 3),)
+    # Review of #75, M1: the program only, never an argument (`-p Hunter2024`).
+    assert turn.commands == (capture.Command("pytest", 3), capture.Command("docker", 0))
+    assert "Hunter2024" not in repr(turn)
     assert turn.kind == "agent" and turn.outcome == "answer"
 
 
@@ -239,4 +244,97 @@ def test_a_project_without_a_folder_writes_nothing(conn, data_dir, vault):
 def test_without_a_project_it_goes_to_daily(conn, data_dir, vault):
     held = session(conn, project=None)
     outcome = attempt(conn, data_dir, vault, held)
-    assert outcome.relative.startswith("daily/") and outcome.written
+    assert outcome.relative.startswith("daily/harness/") and outcome.written
+
+
+# -- review of #75, B4: the bounds hold with processes at once ------------------------------------
+
+
+def test_a_pending_capture_counts_against_the_bound(conn, data_dir, vault):
+    """A row is `pending` from before the write until its outcome: it is counted, so a
+    second process at the bound cannot also write; a process that died while writing leaves
+    its row pending and counted (it may have published)."""
+    held = session(conn)
+    _fill(conn, held, capture.SESSION_MAX - 1)
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO memory_captures (capture_id, session_id, turn, day, state, code, "
+            "created_at) VALUES (?, ?, ?, ?, 'pending', 'pending', ?)",
+            (capture.new_capture_id(), str(held.session_id), capture.SESSION_MAX,
+             "2026-12-01", NOW.isoformat()))
+    before = fingerprint(vault)
+    outcome = attempt(conn, data_dir, vault, held)
+    assert (outcome.state, outcome.code) == ("refused", "cap_session")
+    assert fingerprint(vault) == before
+
+
+def test_the_row_is_pending_while_the_note_is_written(conn, data_dir, vault, monkeypatch):
+    held = session(conn)
+    seen = []
+    original = capture_flow.write_capture
+
+    def spy(*args, **kwargs):
+        seen.extend(tuple(r) for r in conn.execute(
+            "SELECT state, code FROM memory_captures WHERE session_id = ?",
+            (str(held.session_id),)).fetchall())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(capture_flow, "write_capture", spy)
+    outcome = attempt(conn, data_dir, vault, held)
+    assert outcome.written and seen == [("pending", "pending")]
+    (only,) = rows(conn)
+    assert (only["state"], only["code"]) == ("applied", "ok") and only["path_hmac"]
+
+
+def test_a_second_process_at_the_bound_while_one_writes_is_refused(conn, data_dir, vault,
+                                                                   monkeypatch):
+    """Two processes, one capture of room: the one that counts second sees the first's
+    pending row and is refused; never both written."""
+    from harness.storage.database import open_database
+
+    held = session(conn)
+    _fill(conn, held, capture.SESSION_MAX - 1)
+    other = open_database(data_dir)
+    original = capture_flow.write_capture
+    inner, started = [], []
+
+    def racing(*args, **kwargs):
+        if not started:
+            started.append(True)  # the other process's own write goes straight through
+            inner.append(attempt(other, data_dir, vault, held))  # the other process, now
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(capture_flow, "write_capture", racing)
+    try:
+        first = attempt(conn, data_dir, vault, held)
+    finally:
+        other.close()
+    assert first.written
+    assert (inner[0].state, inner[0].code) == ("refused", "cap_session")
+    (applied,) = conn.execute(
+        "SELECT COUNT(*) FROM memory_captures WHERE session_id = ? AND state = 'applied'",
+        (str(held.session_id),)).fetchone()
+    assert applied == capture.SESSION_MAX
+
+
+def test_turn_numbers_are_never_given_twice(conn, data_dir, vault, monkeypatch):
+    from harness.storage.database import open_database
+
+    held = session(conn)
+    other = open_database(data_dir)
+    original = capture_flow.write_capture
+    inner, started = [], []
+
+    def racing(*args, **kwargs):
+        if not started:
+            started.append(True)  # the other process's own write goes straight through
+            inner.append(attempt(other, data_dir, vault, held))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(capture_flow, "write_capture", racing)
+    try:
+        attempt(conn, data_dir, vault, held)
+    finally:
+        other.close()
+    turns = [r["turn"] for r in rows(conn)]
+    assert sorted(turns) == [1, 2]

@@ -188,10 +188,11 @@ DETAILS_KEPT = 32
 
 
 def _capture_where(session: Session) -> str:
-    """memory-capture D1: the folder a capture of this session goes to."""
+    """memory-capture D1: the folder a capture of this session goes to (review of #75, M4:
+    the harness's own subfolder)."""
     if session.project_id is None:
-        return "in daily/"
-    return f"in projects/{terminal_safe(session.project_id)}/sessions/"
+        return "in daily/harness/"
+    return f"in projects/{terminal_safe(session.project_id)}/sessions/harness/"
 
 
 def terminal_columns() -> int:
@@ -865,6 +866,11 @@ class Conversation:
 
         session = self._service.require_session(str(self._session_id))
         on, why = capture_flow.capture_state(session, self._environ())
+        if on and session.project_id is not None:
+            # Review of #75, B7: no promise of a folder the capture will never be written to.
+            missing = self._project_missing(session.project_id)
+            if missing:
+                return f"turns are not written to the vault ({missing})"
         if on:
             return ("each completed turn of this session is written to the vault without "
                     "asking (your message, the answer and the tools used; "
@@ -872,6 +878,16 @@ class Conversation:
                     "HARNESS_MEMORY_CAPTURE=off for every session")
         return f"turns are not written to the vault ({why})" + (
             " (/capture on)" if why == capture_flow.SESSION_OFF else "")
+
+    def _project_missing(self, project: str) -> str | None:
+        """Why a capture of `project` would be skipped (its folder is not in the vault), or
+        None; None too when there is no vault (the capture state says that)."""
+        from harness import capture_flow
+
+        settings = self._vault_settings()
+        if settings is None:
+            return None
+        return capture_flow.project_missing(settings.vault_root, project)
 
     def _capture(self, turn) -> None:
         """memory-capture D4, D11: after a completed turn, its capture into the vault; never
@@ -903,6 +919,9 @@ class Conversation:
         from harness import capture_flow
 
         on, why = capture_flow.capture_state(session, self._environ())
+        if on and session.project_id is not None:
+            why = self._project_missing(session.project_id)  # review of #75, B7
+            on = why is None
         state = "on" if on else f"off ({why})"
         last = f", last {terminal_safe(self._last_capture)}" if self._last_capture else ""
         return f"capture: {state}, {written} turn(s) written this session{last}"
@@ -1036,8 +1055,7 @@ class Conversation:
         if section is None and recall is not None:
             section = recall.withheld
         return build_context(memory.vault_root, project, memory.context_max_bytes,
-                             exclude=section.paths if section is not None else frozenset(),
-                             session_id=str(self._session_id))
+                             exclude=section.paths if section is not None else frozenset())
 
     def _recall_summary(self, recall: memory_recall.Recall) -> None:
         """memory-recall D3, D8: the `context:` line of the preferences and the start block,

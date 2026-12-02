@@ -270,7 +270,7 @@ WRITER_CALLS = {
     ("write_note", "_write_temp"): 1,
     ("write_note", "_publish"): 1,
     ("write_note", "_drop_temp"): 2,
-    ("_write_temp", "_drop_temp"): 2,
+    ("_write_temp", "_drop_temp"): 3,  # memory-capture B5: also when the folder changed
     ("_publish", "_take_back"): 1,
     ("reconcile_decision", "_drop_temp"): 1,
     # memory-capture D6: the same publication as `write_note`, in the checked capture folder.
@@ -333,9 +333,9 @@ MUTATIONS = {
         "    target = folder / name\n    if _exists(target):\n        raise DecisionRefused(\"conflict\", f\"{'/'.join(parts)}",
     ),
     "a second mkdir while capturing": (
-        "        folder = _capture_dir(root, parts)\n        if folder is None:\n",
-        "        os.mkdir(root / 'otra')\n        folder = _capture_dir(root, parts)\n"
-        "        if folder is None:\n",
+        "    folder = _capture_dir(root, parts)\n    for _ in range(_CREATABLE):",
+        "    folder = _capture_dir(root, parts)\n    os.mkdir(root / 'otra')\n"
+        "    for _ in range(_CREATABLE):",
     ),
     "mkdir while checking the capture folder": (
         "        folder = current / part\n",

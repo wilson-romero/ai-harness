@@ -35,8 +35,20 @@ def body_of(note) -> str:
 
 
 def test_the_folder_of_a_project_and_of_no_project():
-    assert capture.capture_folder("demo-alpha") == ("projects", "demo-alpha", "sessions")
-    assert capture.capture_folder(None) == ("daily",)
+    # Review of #75, M2-M4: a subfolder of their own, never the owner's sessions/ or daily/.
+    assert capture.capture_folder("demo-alpha") == ("projects", "demo-alpha", "sessions",
+                                                    "harness")
+    assert capture.capture_folder(None) == ("daily", "harness")
+
+
+@pytest.mark.parametrize(("relative", "inside"), [
+    ("projects/demo-alpha/sessions/harness/x.md", True), ("daily/harness/x.md", True),
+    ("projects/demo-alpha/sessions/x.md", False), ("daily/x.md", False),
+    ("daily/harness/sub/x.md", False), ("projects/a/sessions/harness", False),
+    ("Memoria-CC/harness/x.md", False),
+])
+def test_what_is_a_capture_folder_by_path(relative, inside):
+    assert capture.in_capture_folder(relative) is inside
 
 
 @pytest.mark.parametrize("bad", ["../x", "a/b", "", ".", "..", "CON", "x" * 200, "a\\b"])
@@ -94,13 +106,13 @@ def test_without_a_project_there_is_no_project_slug_and_one_tag():
     # `project: -` would not be YAML (a sequence entry where a value goes): both are left out.
     assert "project_slug" not in fields and "project" not in fields
     assert fields["tags"] == ("ai-harness",)
-    assert note.folder == ("daily",) and note.relative.startswith("daily/")
+    assert note.folder == ("daily", "harness") and note.relative.startswith("daily/harness/")
 
 
 def test_the_sections_in_their_order():
     note = render(turn(tools=("workspace.read", "workspace.read", "memory.search"),
                        files=("docs/todo.md",),
-                       commands=(capture.Command("pytest -q", 0),)))
+                       commands=(capture.Command("pytest", 0),)))
     body = body_of(note)
     heads = [line for line in body.split("\n") if line.startswith("#")]
     assert heads == ["# Turno 2026-12-01 17:05:12", "## Mensaje de la persona",
@@ -108,8 +120,8 @@ def test_the_sections_in_their_order():
     assert "**Proyecto:** demo-alpha" in body
     assert "- Herramientas: workspace.read×2, memory.search×1" in body
     assert "- Ficheros escritos: docs/todo.md" in body
-    assert "- Órdenes: pytest -q → exit 0" in body
-    assert note.relative == f"projects/demo-alpha/sessions/{note.name}"
+    assert "- Órdenes: pytest → exit 0" in body
+    assert note.relative == f"projects/demo-alpha/sessions/harness/{note.name}"
 
 
 def test_no_action_says_so():
@@ -143,10 +155,42 @@ def test_credentials_are_withheld_and_counted():
     assert f"Retenido: {note.withheld} línea(s)" in note.text
 
 
-def test_a_command_with_a_secret_is_withheld():
-    note = render(turn(commands=(capture.Command("env TOKEN=s3cr3t-valor-sintetico make", 0),)))
-    assert "s3cr3t-valor-sintetico" not in note.text
-    assert capture.WITHHELD in note.text
+# Review of #75, M1: a command's arguments can hold a password in clear (`docker login -p`,
+# `sshpass -p`, `curl -u user:pass`, `redis-cli -a`, `htpasswd -b`, `aws configure set`). The
+# trace keeps only the program's name and the exit code; the database keeps argv as a HMAC.
+@pytest.mark.parametrize(("words", "shown"), [
+    ("docker login -u me -p Hunter2024", "docker"),
+    ("sshpass -p Hunter2024 ssh host", "sshpass"),
+    ("curl -u admin:Hunter2024 https://example.invalid", "curl"),
+    ("redis-cli -a Hunter2024 ping", "redis-cli"),
+    ("htpasswd -b file user Hunter2024", "htpasswd"),
+    ("aws configure set aws_secret_access_key Hunter2024", "aws"),
+    ("/usr/local/bin/sshpass -p Hunter2024", "sshpass"),
+    ("C:\\Tools\\curl.exe -u admin:Hunter2024", "curl.exe"),
+    ("env TOKEN=Hunter2024 make", "env"),
+])
+def test_a_command_shows_only_its_program_and_exit_code(words, shown):
+    note = render(turn(commands=(capture.Command(words, 0),)))
+    assert "Hunter2024" not in note.text
+    assert f"- Órdenes: {shown} → exit 0" in body_of(note)
+
+
+# Review of #75, M1: Spanish names in `name: value` and `name=value` forms.
+@pytest.mark.parametrize("line", ["contraseña: Hunter2024!", "Contraseña = correcthorse",
+                                  "clave: Hunter2024", "- clave_api=abc123def",
+                                  "secreto = Hunter2024"])
+def test_a_spanish_credential_line_is_withheld(line):
+    note = render(turn(answer=f"antes\n{line}\ndespués"))
+    assert "Hunter2024" not in note.text and "correcthorse" not in note.text
+    assert "abc123def" not in note.text and capture.WITHHELD in note.text
+
+
+# Review of #75, B6: a spaced rule is a rule too.
+@pytest.mark.parametrize("rule", ["- - -", "* * *", "_ _ _", " -  -  - "])
+def test_a_spaced_rule_is_escaped(rule):
+    body = body_of(render(turn(answer=f"texto\n{rule}\nmás")))
+    assert any(line.startswith("\\") and line.lstrip("\\").strip() == rule.strip()
+               for line in body.split("\n"))
 
 
 def test_a_private_key_never_lands():

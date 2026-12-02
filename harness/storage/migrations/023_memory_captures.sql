@@ -9,6 +9,10 @@
 -- the domains `ai-harness/capture-path/v1` and `ai-harness/capture-content/v1`): no column holds
 -- the person's message, the answer, a path or any text of the note. A capture never has a row
 -- in `memory_notes`: the check of a preference (memory-recall D1) reads only that table.
+-- A row is first `pending` (code `pending`), inserted with the count of the bounds in the same
+-- BEGIN IMMEDIATE transaction, before the note is written; then it takes its outcome. A pending
+-- row counts against the bounds, so processes at once never write past them, and a process
+-- that dies while writing leaves its row pending and counted (it may have published).
 -- Nothing existing changes.
 
 ALTER TABLE sessions ADD COLUMN capture TEXT NOT NULL DEFAULT 'on'
@@ -19,15 +23,16 @@ CREATE TABLE memory_captures (
     session_id    TEXT NOT NULL REFERENCES sessions (session_id),
     turn          INTEGER NOT NULL CHECK (turn >= 1),
     day           TEXT NOT NULL CHECK (length(day) = 10),
-    state         TEXT NOT NULL CHECK (state IN ('applied', 'refused', 'uncertain')),
+    state         TEXT NOT NULL CHECK (state IN ('pending', 'applied', 'refused', 'uncertain')),
     code          TEXT NOT NULL CHECK (code IN
-                  ('ok', 'cap_session', 'cap_day', 'too_large', 'unsafe_target', 'conflict',
-                   'write_failed', 'uncertain')),
+                  ('pending', 'ok', 'cap_session', 'cap_day', 'too_large', 'unsafe_target',
+                   'conflict', 'write_failed', 'uncertain')),
     path_hmac     TEXT CHECK (path_hmac IS NULL OR length(path_hmac) = 64),
     content_hmac  TEXT CHECK (content_hmac IS NULL OR length(content_hmac) = 64),
     note_bytes    INTEGER CHECK (note_bytes IS NULL OR note_bytes >= 0),
     created_at    TEXT NOT NULL,
-    CHECK ((state = 'applied') = (code = 'ok'))
+    CHECK ((state = 'applied') = (code = 'ok')),
+    CHECK ((state = 'pending') = (code = 'pending'))
 );
 
 CREATE INDEX memory_captures_session ON memory_captures (session_id, state);

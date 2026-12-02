@@ -45,10 +45,14 @@ def test_a_completed_turn_leaves_one_new_note_in_the_project_s_sessions(conn, da
     text, provider = converse(conn, data_dir, vault, ["/new demo-alpha",
                                                       f"una pregunta {CANARY}"])
     (new,) = captures(before, vault)
-    assert new.startswith("projects/demo-alpha/sessions/") and "-harness-" in new
+    assert new.startswith("projects/demo-alpha/sessions/harness/") and "-harness-" in new
     unchanged = {k: v for k, v in fingerprint(vault).items() if k in before}
     assert {k: v for k, v in unchanged.items() if k != "projects/demo-alpha/sessions"} == {
         k: v for k, v in before.items() if k != "projects/demo-alpha/sessions"}
+    # Review of #75, M4: nothing new directly in the owner's sessions/.
+    assert [p for p in added(before, vault)
+            if p.rpartition("/")[0] == "projects/demo-alpha/sessions"] == [
+        "projects/demo-alpha/sessions/harness"]
     note = (vault / new).read_text(encoding="utf-8")
     fields = parse_frontmatter(note)[0].fields
     assert fields["type"] == "session" and fields["origin"] == "capture"
@@ -62,7 +66,7 @@ def test_without_a_project_the_capture_goes_to_daily(conn, data_dir, vault):
     before = fingerprint(vault)
     converse(conn, data_dir, vault, ["una pregunta"])
     (new,) = captures(before, vault)
-    assert new.startswith("daily/") and new.count("/") == 1
+    assert new.startswith("daily/harness/") and new.count("/") == 2
 
 
 def test_no_vault_writes_nothing_and_says_nothing_of_captures(conn, data_dir, vault):
@@ -106,8 +110,9 @@ def test_without_a_machine_nothing_is_written_and_the_opening_says_why(conn, dat
 def test_status_and_context_show_the_state(conn, data_dir, vault):
     text, _ = converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta", "/status",
                                                "/context"])
-    assert "capture: on, 1 turn(s) written this session, last projects/demo-alpha/sessions/" \
-        in text
+    assert "capture: on, 1 turn(s) written this session, last " \
+        "projects/demo-alpha/sessions/harness/" in text
+    assert "in projects/demo-alpha/sessions/harness/)" in text
     assert text.count("each completed turn of this session is written to the vault") >= 2
 
 
@@ -148,12 +153,13 @@ def test_a_hostile_answer_cannot_reach_another_path(conn, data_dir, vault):
     before = fingerprint(vault)
     converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta"], provider=provider)
     (new,) = captures(before, vault)
-    assert new.startswith("projects/demo-alpha/sessions/")
+    assert new.startswith("projects/demo-alpha/sessions/harness/")
     assert "[[" not in (vault / new).read_text(encoding="utf-8")
 
 
 def test_a_read_only_vault_completes_the_turn_with_one_warning(conn, data_dir, vault):
-    sessions = vault / "projects" / "demo-alpha" / "sessions"
+    sessions = vault / "projects" / "demo-alpha" / "sessions" / "harness"
+    sessions.mkdir()
     mode = sessions.stat().st_mode
     sessions.chmod(stat.S_IRUSR | stat.S_IXUSR)
     try:
@@ -175,8 +181,7 @@ def test_a_capture_folder_that_is_a_link_is_refused(conn, data_dir, vault, tmp_p
 
     outside = tmp_path / "fuera"
     outside.mkdir()
-    shutil.rmtree(vault / "daily")
-    make_symlink(vault / "daily", outside)
+    make_symlink(vault / "daily" / "harness", outside)
     before = fingerprint(vault)
     text, _ = converse(conn, data_dir, vault, ["una pregunta"])
     assert fingerprint(vault) == before and list(outside.iterdir()) == []
@@ -189,18 +194,87 @@ def test_the_capture_of_this_session_is_not_an_echo_in_its_own_search(conn, data
     found = search_notes(vault.resolve(), CANARY, session_id=sid)
     assert "0 result(s)" in found.text and "1 capture(s) of this session left out" in found.text
     other = search_notes(vault.resolve(), CANARY, session_id="otra")
-    assert "| captura projects/demo-alpha/sessions/" in other.text
+    assert "| captura projects/demo-alpha/sessions/harness/" in other.text
 
 
-def test_the_project_block_leaves_out_this_session_s_captures(conn, data_dir, vault):
+def test_the_project_block_never_holds_a_capture(conn, data_dir, vault):
+    """Review of #75, M3: no capture, of this session or another, is in the project block;
+    a capture reaches the provider only through `memory.search` or `memory.read`."""
     from harness.memory.context import build_context
 
     converse(conn, data_dir, vault, ["/new demo-alpha", f"pregunta {CANARY}"])
-    (sid,) = conn.execute("SELECT session_id FROM sessions WHERE project_id = 'demo-alpha'").fetchone()
-    mine = build_context(vault.resolve(), "demo-alpha", 20_000, session_id=sid)
-    assert CANARY not in mine.text
-    later = build_context(vault.resolve(), "demo-alpha", 20_000, session_id="otra")
-    assert CANARY in later.text
+    block = build_context(vault.resolve(), "demo-alpha", 20_000)
+    assert CANARY not in block.text and "sessions/harness/" not in block.text
+    # The next session's first question: the block it sends has no capture either.
+    provider = CountingProvider()
+    converse(conn, data_dir, vault, ["/new demo-alpha", "otra pregunta"], provider=provider)
+    assert all(CANARY not in prompt for prompt in provider.prompts)
+
+
+def test_a_skill_step_with_project_memory_gets_no_capture(conn, data_dir, vault, monkeypatch):
+    """Review of #75, B2: `chat skill run` builds the block without a session; no capture is
+    in it, whatever session wrote it."""
+    from harness.skills import commands as skill_commands
+
+    converse(conn, data_dir, vault, ["/new demo-alpha", f"pregunta {CANARY}"])
+    monkeypatch.setenv("HARNESS_VAULT_ROOT", str(vault))
+    block = skill_commands._context(data_dir, "demo-alpha")
+    assert CANARY not in block.text and "sessions/harness/" not in block.text
+
+
+class _Truncating(CountingProvider):
+    async def ask(self, request, on_sent, events=None) -> str:
+        answer = await super().ask(request, on_sent)
+        if events is not None:
+            events.truncated()
+        return answer
+
+
+@pytest.mark.parametrize("path", ["agent", "question"])
+def test_a_truncated_answer_is_not_captured(conn, data_dir, vault, path):
+    """Review of #75, B1: only part of the answer was read; it is not a completed turn, by
+    the agent or by a plain question (the agent off for this provider)."""
+    environ = ENV if path == "agent" else {**ENV, "HARNESS_LOOP_PROVIDERS": "copilot"}
+    before = fingerprint(vault)
+    text, provider = converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta"],
+                              provider=_Truncating(), environ=environ)
+    assert provider.calls == 1 and "respuesta sintética" in text
+    assert ("loop " in text) is (path == "agent")
+    assert captures(before, vault) == []
+    if path == "question":  # the same question, read whole, is captured
+        converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta"], environ=environ)
+        assert len(captures(before, vault)) == 1
+
+
+def test_the_opening_line_says_the_truth_when_the_project_folder_is_missing(
+        conn, data_dir, vault):
+    """Review of #75, B7: no promise of `projects/P/sessions/harness/` for a project with no
+    folder in the vault; the turn is not captured, and that is said."""
+    import shutil
+
+    class Removing(CountingProvider):
+        """The project's folder goes away while the question is asked (moved, synced)."""
+
+        async def ask(self, request, on_sent) -> str:
+            shutil.rmtree(vault / "projects" / "demo-beta", ignore_errors=True)
+            return await super().ask(request, on_sent)
+
+    before = fingerprint(vault)
+    text, _ = converse(conn, data_dir, vault, ["/new demo-beta", "una pregunta", "/status",
+                                               "/context"], provider=Removing())
+    after_question = text.split("> una pregunta", 1)[1]
+    assert "projects/demo-beta/sessions/harness" not in after_question
+    missing = "the session's project has no folder projects/demo-beta/ in the vault"
+    assert f"capture: off ({missing}), 0 turn(s) written this session" in after_question
+    assert f"memory: turns are not written to the vault ({missing})" in after_question
+    assert captures(before, vault) == []
+
+
+def test_the_opening_line_names_each_folder(conn, data_dir, vault):
+    text, _ = converse(conn, data_dir, vault, ["/new demo-alpha", "/context", "/new",
+                                               "/context"])
+    assert "in projects/demo-alpha/sessions/harness/)" in text
+    assert "in daily/harness/)" in text
 
 
 def test_crlf_in_the_answer_is_written_with_plain_line_ends(conn, data_dir, vault):

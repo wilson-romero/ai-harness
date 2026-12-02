@@ -20,6 +20,7 @@ import hashlib
 import os
 import stat
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -355,14 +356,17 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
                   temp_name: str) -> str:
     """Write a NEW capture note `<capture_folder(project)>/<name>` with exactly `data`; return
     its relative path. The one write of the harness in the vault that no box precedes
-    (memory-capture D6, owner decision 1): only in `projects/<project>/sessions/` or `daily/`
-    of the real root, only under a capture's own name, never replacing anything.
+    (memory-capture D6, owner decision 1): only in `projects/<project>/sessions/harness/` or
+    `daily/harness/` of the real root (review of #75, M2-M4), only under a capture's own name,
+    never replacing anything.
 
     Every folder on the way must be exactly the name its parent lists (no other case), a real
     directory (no link, no junction) whose real path is exactly the expected one. `projects/`
-    and the project's folder must exist; `sessions/` and `daily/` are created when missing,
-    and checked again. Refuses (DecisionRefused) rather than replace, follow a link or leave
-    its temporary file behind; DecisionUncertain once the name may be published.
+    and the project's folder must exist; `sessions/`, `daily/` and their `harness/` are
+    created when missing, one at a time, each checked again after its `mkdir`. The folder is
+    checked once more after the temporary file is created and before any byte is written in
+    it (review of #75, B5). Refuses (DecisionRefused) rather than replace, follow a link or
+    leave its temporary file behind; DecisionUncertain once the name may be published.
     """
     try:
         parts = capture_folder(project)
@@ -375,22 +379,37 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
             and temp_name.endswith(TEMP_SUFFIX)):
         raise DecisionRefused("unsafe_target", "the temporary name is not a safe hidden name")
     folder = _capture_dir(root, parts)
-    if folder is None:  # only the last folder (sessions/ or daily/) is missing
+    for _ in range(_CREATABLE):  # sessions/ or daily/, then harness/
+        if isinstance(folder, Path):
+            break
+        missing = parts[:folder + 1]
         try:
-            os.mkdir(root.joinpath(*parts))
+            os.mkdir(root.joinpath(*missing))
         except FileExistsError:
             pass
         except OSError:
-            raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ cannot be created"
+            raise DecisionRefused("write_failed", f"{'/'.join(missing)}/ cannot be created"
                                   ) from None
-        folder = _capture_dir(root, parts)
-        if folder is None:
-            raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ disappeared")
+        again = _capture_dir(root, parts)
+        if not isinstance(again, Path) and again <= folder:
+            raise DecisionRefused("write_failed", f"{'/'.join(missing)}/ disappeared")
+        folder = again
+    if not isinstance(folder, Path):
+        raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ cannot be created")
     target = folder / name
     if _exists(target):
         raise DecisionRefused("conflict", f"{'/'.join(parts)}/{name} already exists")
     temp = folder / temp_name
-    identity = _write_temp(temp, data)
+
+    def still_inside() -> None:
+        try:
+            again = _capture_dir(root, parts)
+        except DecisionRefused:
+            again = None
+        if again != folder:
+            raise DecisionRefused("unsafe_target", f"{'/'.join(parts)}/ changed during the write")
+
+    identity = _write_temp(temp, data, before_writing=still_inside)
     try:
         _publish(folder, temp, target, identity)
     except (DecisionRefused, DecisionUncertain):
@@ -403,9 +422,15 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
     return "/".join((*parts, name))
 
 
-def _capture_dir(root: Path, parts: tuple[str, ...]) -> Path | None:
-    """`root/<parts>` when every folder of it is a real one exactly so named; None when only
-    the last one is missing; DecisionRefused otherwise. Creates nothing."""
+# The last folders of a capture's place that the writer may create: `sessions/` and
+# `harness/` of a project, `daily/` and `harness/`.
+_CREATABLE = 2
+
+
+def _capture_dir(root: Path, parts: tuple[str, ...]) -> Path | int:
+    """`root/<parts>` when every folder of it is a real one exactly so named; the index of the
+    first missing folder when it is one of the last _CREATABLE; DecisionRefused otherwise.
+    Creates nothing."""
     current = root
     for depth, part in enumerate(parts):
         here = "/".join(parts[:depth]) or "the vault root"
@@ -415,8 +440,8 @@ def _capture_dir(root: Path, parts: tuple[str, ...]) -> Path | None:
             raise DecisionRefused("unsafe_target", f"{here} cannot be listed") from None
         variants = [entry for entry in names if entry.casefold() == part.casefold()]
         if not variants:
-            if depth == len(parts) - 1:
-                return None
+            if depth >= len(parts) - _CREATABLE:
+                return depth
             raise DecisionRefused("unsafe_target",
                                   f"{'/'.join(parts[:depth + 1])}/ does not exist")
         if variants != [part]:
@@ -474,14 +499,24 @@ def _exists(path: Path) -> bool:
     return True
 
 
-def _write_temp(temp: Path, data: bytes) -> tuple[int, int]:
-    """Exclusive creation (never opens an existing file or link), all bytes, fsync."""
+def _write_temp(temp: Path, data: bytes,
+                before_writing: Callable[[], None] | None = None) -> tuple[int, int]:
+    """Exclusive creation (never opens an existing file or link), all bytes, fsync.
+    `before_writing` runs once the file exists and before any byte is written: if it raises,
+    the empty file is removed and nothing is written (memory-capture, review of #75, B5)."""
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_CLOEXEC", 0))
     try:
         fd = os.open(temp, flags, 0o644)
     except OSError:
         raise DecisionRefused("write_failed", "the temporary file cannot be created") from None
+    if before_writing is not None:
+        try:
+            before_writing()
+        except DecisionRefused:
+            os.close(fd)
+            _drop_temp(temp)
+            raise
     try:
         view = memoryview(data)
         while view:

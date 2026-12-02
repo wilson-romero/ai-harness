@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness.memory.capture import capture_session
+from harness.memory.capture import in_capture_folder
 from harness.memory.notes import (
     CURATED_DIRS,
     SECTION_PROJECT,
@@ -100,21 +100,22 @@ def compose_prompt(context: ProjectContext, question: str) -> str:
 
 def build_context(
     root: Path, slug: str, max_bytes: int, *, nonce: str | None = None,
-    exclude: frozenset[str] = frozenset(), session_id: str | None = None,
+    exclude: frozenset[str] = frozenset(),
 ) -> ProjectContext:
     """Select, order, redact, cut and mark the memory of project `slug`.
 
     `root` must be the real vault root. `nonce` is injected only by tests. `exclude`: vault
     paths left out (memory-recall D2: the conversation's checked preferences, which go in
-    their own section); the CLI never passes it. `session_id`: the captures of that session
-    are left out (memory-capture D9: the conversation in course already holds them).
+    their own section); the CLI never passes it. No capture of the harness is ever in the
+    block, of any session (memory-capture, review of #75, M3): a capture reaches the provider
+    only through `memory.search` and `memory.read`.
     """
     resolve_project(root, slug)
     nonce = new_nonce() if nonce is None else nonce
     if not _NONCE_RE.fullmatch(nonce):
         raise ValueError("the nonce must be 16 lowercase hexadecimal characters")
 
-    groups, skipped, truncated_walk = _select(root, slug, exclude, session_id)
+    groups, skipped, truncated_walk = _select(root, slug, exclude)
     opening = [NOTICE.format(slug=slug), OPEN_MARKER.format(nonce=nonce)]
     closing = CLOSE_MARKER.format(nonce=nonce)
 
@@ -204,7 +205,6 @@ class _Slot:
 
 def _select(
     root: Path, slug: str, exclude: frozenset[str] = frozenset(),
-    session_id: str | None = None,
 ) -> tuple[list[tuple[str, list[Note]]], dict[str, int], bool]:
     """The project's notes by section, in priority order; empty sections are left out.
 
@@ -220,8 +220,8 @@ def _select(
         top = file.relative.split("/")[0]
         if not (file.relative.startswith(project_prefix) or top in CURATED_DIRS):
             continue
-        if file.relative in exclude:
-            continue
+        if file.relative in exclude or in_capture_folder(file.relative):
+            continue  # memory-capture M3: a capture is never in the block
         identity = (file.device, file.inode)
         if identity in seen:
             continue
@@ -233,8 +233,6 @@ def _select(
         section = project_section(note.relative, note.frontmatter, slug)
         if section is None:
             continue
-        if session_id is not None and capture_session(note) == session_id:
-            continue  # memory-capture D9: an echo of the conversation in course
         seen.add(identity)
         by_section.setdefault(section, []).append(note)
 

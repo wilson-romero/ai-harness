@@ -98,8 +98,8 @@ def capture_state(session: Session, environ: Mapping[str, str]) -> tuple[bool, s
 def turn_of_loop(message: str, answer: str, steps: Iterable, reason: str, *,
                  exit_code: Callable[[str], int | None]) -> capture.Turn:
     """The capture's view of a completed loop: every tool that ran (once per step), the
-    files a completed write or edit of the work folder wrote, and the commands a completed
-    run ran with their exit code. A path or a word that names what is never sent (a `.env`,
+    files a completed write or edit of the work folder wrote, and the PROGRAM of each command
+    a completed run ran (no argument) with its exit code. A path or a word that names what is never sent (a `.env`,
     a key file) is left out whole."""
     tools: list[str] = []
     files: list[str] = []
@@ -115,10 +115,21 @@ def turn_of_loop(message: str, answer: str, steps: Iterable, reason: str, *,
             if denied_name(tuple(step.argv)):
                 continue
             code = exit_code(step.call_id) if step.call_id else None
-            commands.append(capture.Command(" ".join(step.argv), code))
+            # Review of #75, M1: the program's name only; an argument may be a password.
+            commands.append(capture.Command(capture.program_name(step.argv[0]), code))
     return capture.Turn(message=message, answer=answer, tools=tuple(tools),
                         files=tuple(files), commands=tuple(commands), kind="agent",
                         outcome=reason)
+
+
+def project_missing(root: Path, project: str) -> str | None:
+    """Why the session's project cannot hold a capture (no folder `projects/<project>/` in
+    the vault), or None; the same words for the opening line and the skipped capture."""
+    try:
+        resolve_project(root, project)
+    except HarnessError:
+        return f"the session's project has no folder projects/{project}/ in the vault"
+    return None
 
 
 def run_exit_code(conn: sqlite3.Connection) -> Callable[[str], int | None]:
@@ -164,46 +175,50 @@ def _capture(conn: sqlite3.Connection, *, data_dir: Path, session: Session,
         return CaptureOutcome("skipped", "capture_off_session", SESSION_OFF)
     project = session.project_id
     if project is not None:
-        try:
-            resolve_project(root, project)
-        except HarnessError:
-            return CaptureOutcome("skipped", "project_not_found",
-                                  f"the session's project has no folder projects/{project}/ "
-                                  "in the vault")
+        missing = project_missing(root, project)
+        if missing:
+            return CaptureOutcome("skipped", "project_not_found", missing)
     key = args_key(data_dir)
     moment = now().astimezone()  # local: the name, the heading and the day bound
     day = moment.strftime("%Y-%m-%d")
     ident = capture.new_capture_id()
     sid = str(session.session_id)
-    (taken,) = conn.execute(
-        "SELECT COUNT(*) FROM memory_captures WHERE session_id = ?", (sid,)).fetchone()
-    number = int(taken) + 1
 
-    def row(state: str, code: str, relative: str | None = None,
-            data: bytes | None = None) -> None:
+    def finish(state: str, code: str, relative: str | None = None,
+               data: bytes | None = None) -> None:
         with transaction(conn):
             conn.execute(
-                "INSERT INTO memory_captures (capture_id, session_id, turn, day, state, code, "
-                "path_hmac, content_hmac, note_bytes, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (ident, sid, number, day, state, code,
+                "UPDATE memory_captures SET state = ?, code = ?, path_hmac = ?, "
+                "content_hmac = ?, note_bytes = ? WHERE capture_id = ? AND state = 'pending'",
+                (state, code,
                  _hmac(key, PATH_DOMAIN, relative.encode("utf-8")) if relative else None,
                  _hmac(key, CONTENT_DOMAIN, data) if data is not None else None,
-                 len(data) if data is not None else None, utc_now()))
+                 len(data) if data is not None else None, ident))
 
     def refuse(code: str, detail: str, relative: str | None = None) -> CaptureOutcome:
-        row("refused", code, relative)
+        finish("refused", code, relative)
         return CaptureOutcome("refused", code, detail, relative, ident)
 
-    (in_session,) = conn.execute(
-        "SELECT COUNT(*) FROM memory_captures WHERE session_id = ? AND state = 'applied'",
-        (sid,)).fetchone()
+    # Review of #75, B4: the turn's number, the count of both bounds and the row that holds
+    # the place are one BEGIN IMMEDIATE transaction; the row is `pending` until the outcome.
+    # Pending and applied rows count, so processes at once never write past a bound.
+    with transaction(conn):
+        (taken,) = conn.execute(
+            "SELECT COUNT(*) FROM memory_captures WHERE session_id = ?", (sid,)).fetchone()
+        number = int(taken) + 1
+        (in_session,) = conn.execute(
+            "SELECT COUNT(*) FROM memory_captures WHERE session_id = ? "
+            "AND state IN ('applied', 'pending')", (sid,)).fetchone()
+        (in_day,) = conn.execute(
+            "SELECT COUNT(*) FROM memory_captures WHERE day = ? "
+            "AND state IN ('applied', 'pending')", (day,)).fetchone()
+        conn.execute(
+            "INSERT INTO memory_captures (capture_id, session_id, turn, day, state, code, "
+            "created_at) VALUES (?, ?, ?, ?, 'pending', 'pending', ?)",
+            (ident, sid, number, day, utc_now()))
     if in_session >= capture.SESSION_MAX:
         return refuse("cap_session", f"this session already wrote {capture.SESSION_MAX} "
                       "captures, the most one session writes")
-    (in_day,) = conn.execute(
-        "SELECT COUNT(*) FROM memory_captures WHERE day = ? AND state = 'applied'",
-        (day,)).fetchone()
     if in_day >= capture.DAY_MAX:
         return refuse("cap_day", f"{capture.DAY_MAX} captures were already written today, the "
                       "most one day writes")
@@ -219,9 +234,9 @@ def _capture(conn: sqlite3.Connection, *, data_dir: Path, session: Session,
         code = refused.code if refused.code in CODES else "write_failed"
         return refuse(code, str(refused), note.relative)
     except DecisionUncertain as exc:
-        row("uncertain", "uncertain", note.relative, note.data)
+        finish("uncertain", "uncertain", note.relative, note.data)
         return CaptureOutcome("uncertain", "uncertain", str(exc), note.relative, ident)
-    row("applied", "ok", relative, note.data)
+    finish("applied", "ok", relative, note.data)
     return CaptureOutcome("applied", "ok", f"{relative} ({len(note.data)} bytes)", relative,
                           ident)
 
