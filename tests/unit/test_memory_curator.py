@@ -591,3 +591,48 @@ def test_any_list_of_actions_reads_back_item_by_item(seed):
         assert turn.commands_more == max(0, len(programs) - capture.COMMANDS_MAX)
         shown = dict(turn.tools)
         assert sum(shown.values()) <= len(tools) and set(shown) <= set(tools)
+
+
+# -- review of #79, item 5: the files of a session are counted and listed in linear time -------
+
+
+def _many_files(count: int) -> curator.SessionGroup:
+    turns = []
+    for number in range(1, 101):
+        base = made(number, moment=datetime(2026, 12, 1, 9, 0, 0) + timedelta(seconds=number))
+        files = tuple(f"src/t{number}/f{k}.py" for k in range(count // 100))
+        turns.append(dataclasses.replace(base, files=files))
+    return group(*turns)
+
+
+def _seconds(action) -> float:
+    import time
+
+    best = float("inf")
+    for _ in range(3):
+        began = time.perf_counter()
+        action()
+        best = min(best, time.perf_counter() - began)
+    return best
+
+
+def test_the_files_of_a_session_are_listed_in_linear_time(monkeypatch):
+    """A capture lists at most 10 files, so a session has at most 1 000; this goes past
+    that to see the shape: quadrupling the files about quadruples the time, and a list
+    searched for each file (the review's finding) about multiplies it by sixteen. Cleaning
+    a name is stubbed out: it is linear, and its cost hid the search's."""
+    monkeypatch.setattr(curator, "_fact", lambda text, parts, max_bytes: text)
+    small, large = _many_files(6000), _many_files(24000)
+    ratio = _seconds(lambda: curator._files(large)) / _seconds(lambda: curator._files(small))
+    assert ratio < 7.0, ratio
+
+
+def test_the_line_of_context_counts_without_rendering_a_name(monkeypatch):
+    """The review saw `render_bullet` render every path and program only to count them: the
+    counts come from the captures, and no name is cleaned or escaped for the line."""
+    rendered = []
+    real = curator._fact
+    monkeypatch.setattr(curator, "_fact", lambda *a: rendered.append(a) or real(*a))
+    bullet = curator.render_bullet(_many_files(1000), digest_relative=DIGEST, curation_id=CUR,
+                                   today=TODAY)
+    assert rendered == [] and parsed(bullet)["files"] == "1000"

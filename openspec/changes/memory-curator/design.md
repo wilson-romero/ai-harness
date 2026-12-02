@@ -246,6 +246,10 @@ Las acciones de una captura (`## Acciones`) se leen por la gramática exacta de 
 
 Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y toma su resultado después, como la captura.
 
+Decidido en la revisión de #79 (punto 8), antes de congelar la tabla: **solo `run` no tiene sesión**. Una lección tiene **una** fuente (`source`, el resumen del que cita su evidencia literal, D16), así que pertenece a la sesión de ese resumen; las hasta 5 lecciones de un `/curate distill` son 5 filas, cada una con la sesión de su fuente, y sus capturas en `memory_curation_sources`. Un `/forget` lleva la sesión de lo que retira. Por eso se mantiene `CHECK ((kind = 'run') = (session_id IS NULL))`. Además, `session_id` tiene la forma exacta de un UUID en minúsculas por su propio `CHECK` (la referencia a `sessions` solo ata con las claves foráneas activas), `day` es `AAAA-MM-DD` y `created_at`/`updated_at` son exactamente lo que escribe `utc_now()` (`…THH:MM:SS+00:00`, con `.ffffff` o sin él), nada más.
+
+El plan nunca lanza por el contenido de una fila: un `created_at` sin zona o que no es una hora deja su captura sin leer (`bad_time`) y su sesión esperando («the time of one of its captures cannot be read»); una hora futura espera con su propio motivo. Dos filas con la ruta de un fichero se cuentan como `two_rows`, no como `unknown` (revisión de #79, puntos 6 y 8).
+
 **Por qué.** Lo que hace el resto de la memoria (`memory_notes`, `memory_reads`, `memory_captures`). La reanudación (D3) y `/forget` necesitan saber qué escribió el harness y con qué bytes.
 
 **Alternativas consideradas y rechazadas.** *Un fichero de estado en el vault*: escritura más y texto en el vault. *Reusar `memory_notes`*: el comprobador de preferencias la lee; una fila curada ahí estaría a una condición de ser preferencia (mismo motivo que `memory-capture` D12).

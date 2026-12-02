@@ -54,8 +54,13 @@ CAPTURE_PATH_DOMAIN = b"ai-harness/capture-path/v1\n"
 CAPTURE_CONTENT_DOMAIN = b"ai-harness/capture-content/v1\n"
 CONTEXT_FILE = ("Memoria", "contexto-reciente.md")
 # Why a capture was not read; stable words, printed and tested.
-SKIPS = ("unsafe_folder", "denied_name", "skipped", "too_large", "unknown", "not_applied",
-         "changed_outside", "not_utf8", "unparseable", "inconsistent")
+# `bad_time`: its row's `created_at` is not an ISO time with its zone (review of #79, item 6).
+# `two_rows`: more than one row has its path (review of #79, item 8); `unknown`: none has.
+# `unsafe_folder` counts folders, not captures: it is never added to the captures found.
+SKIPS = ("unsafe_folder", "denied_name", "skipped", "too_large", "unknown", "two_rows",
+         "not_applied", "bad_time", "changed_outside", "not_utf8", "unparseable",
+         "inconsistent")
+UNREADABLE_TIME = "the time of one of its captures cannot be read"
 # A stand-in identifier: a digest's size does not depend on its identifier's value.
 _SIZING_ID = "cur-0000000000000000"
 _CAPTURE_FOLDERS = ((capture.DAILY_DIR, capture.HARNESS_DIR),)
@@ -70,7 +75,7 @@ class CaptureRow:
     state: str
     path_hmac: str | None
     content_hmac: str | None
-    created_at: datetime
+    created_at: datetime | None  # None: not an ISO time with its zone; never compared
     archived: str
 
 
@@ -114,7 +119,19 @@ def capture_rows(conn: Any) -> list[CaptureRow]:
             "SELECT capture_id, session_id, turn, state, path_hmac, content_hmac, created_at, "
             "'no' FROM memory_captures ORDER BY created_at, capture_id").fetchall()
     return [CaptureRow(row[0], row[1], int(row[2]), row[3], row[4], row[5],
-                       datetime.fromisoformat(row[6]), row[7]) for row in rows]
+                       _aware(row[6]), row[7]) for row in rows]
+
+
+def _aware(raw: object) -> datetime | None:
+    """A row's time, or None when it is not an ISO time with its zone: a row's content never
+    makes the plan raise (review of #79, item 6)."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return moment if moment.utcoffset() is not None else None
 
 
 def digested_captures(conn: Any) -> set[str]:
@@ -132,16 +149,40 @@ def digested_captures(conn: Any) -> set[str]:
 # -- the vault, read only ----------------------------------------------------------------------
 
 
-def _real_folder(root: Path, parts: tuple[str, ...]) -> Path | None:
-    """`root/<parts>` when every part is a real folder named exactly so (no other case, no
-    link, no junction, inside the root), or None. Creates nothing."""
-    current = root
-    for depth, part in enumerate(parts):
+@dataclass(frozen=True)
+class _Listing:
+    """The names in a folder, and how many of them fold to each case-folded name."""
+
+    names: frozenset[str]
+    folded: Counter[str]
+
+    @classmethod
+    def of(cls, folder: Path) -> _Listing | None:
         try:
-            names = os.listdir(current)
+            names = os.listdir(folder)
         except OSError:
             return None
-        if [name for name in names if name.casefold() == part.casefold()] != [part]:
+        return cls(frozenset(names), Counter(name.casefold() for name in names))
+
+    def exactly(self, part: str) -> bool:
+        """`part` is there, and no other name is the same in another case."""
+        return part in self.names and self.folded[part.casefold()] == 1
+
+    def any_case(self, part: str) -> bool:
+        return self.folded[part.casefold()] > 0
+
+
+def _real_folder(root: Path, parts: tuple[str, ...], *, start: int = 0,
+                 listing: _Listing | None = None) -> Path | None:
+    """`root/<parts>` when every part is a real folder named exactly so (no other case, no
+    link, no junction, inside the root), or None. Creates nothing. The parts before `start`
+    are already checked, and `listing` is that folder's listing when the caller has it (one
+    listing of `projects/` for every project: review of #79, item 5)."""
+    current = root.joinpath(*parts[:start])
+    for depth in range(start, len(parts)):
+        part = parts[depth]
+        names = listing if depth == start and listing is not None else _Listing.of(current)
+        if names is None or not names.exactly(part):
             return None
         folder = current / part
         try:
@@ -157,41 +198,45 @@ def _real_folder(root: Path, parts: tuple[str, ...]) -> Path | None:
     return current
 
 
-def _folder_exists(root: Path, parts: tuple[str, ...]) -> bool:
+def _folder_exists(root: Path, parts: tuple[str, ...], *, start: int = 0,
+                   listing: _Listing | None = None) -> bool:
     """Whether a name of `parts` is there at all, in any case: a capture folder that exists
     but is not a real one exactly so named is counted as `unsafe_folder`."""
-    current = root
-    for part in parts:
-        try:
-            names = os.listdir(current)
-        except OSError:
+    current = root.joinpath(*parts[:start])
+    for depth in range(start, len(parts)):
+        part = parts[depth]
+        names = listing if depth == start and listing is not None else _Listing.of(current)
+        if names is None or not names.any_case(part):
             return False
-        found = [name for name in names if name.casefold() == part.casefold()]
-        if not found:
-            return False
-        current = current / found[0]
+        found = part if part in names.names else next(
+            name for name in sorted(names.names) if name.casefold() == part.casefold())
+        current = current / found
     return True
 
 
 def capture_folders(root: Path) -> tuple[list[tuple[str, ...]], int]:
     """The capture folders of the vault that are safe to read, and how many others are
-    there but not safe (a link, a junction, another case)."""
-    candidates: list[tuple[str, ...]] = list(_CAPTURE_FOLDERS)
-    projects = _real_folder(root, (PROJECTS_DIR,))
-    if projects is not None:
-        try:
-            names = sorted(os.listdir(projects))
-        except OSError:
-            names = []
-        candidates += [(PROJECTS_DIR, name, capture.SESSIONS_DIR, capture.HARNESS_DIR)
-                       for name in names if is_safe_name(name)]
+    there but not safe (a link, a junction, another case). `projects/` is listed once, and
+    each project's own folders are checked from there: linear in the number of projects."""
     safe: list[tuple[str, ...]] = []
     unsafe = 0
-    for parts in candidates:
-        if _real_folder(root, parts) is not None:
+
+    def check(parts: tuple[str, ...], start: int = 0, listing: _Listing | None = None) -> None:
+        nonlocal unsafe
+        if _real_folder(root, parts, start=start, listing=listing) is not None:
             safe.append(parts)
-        elif _folder_exists(root, parts):
+        elif _folder_exists(root, parts, start=start, listing=listing):
             unsafe += 1
+
+    for parts in _CAPTURE_FOLDERS:
+        check(parts)
+    projects = _real_folder(root, (PROJECTS_DIR,))
+    listing = None if projects is None else _Listing.of(projects)
+    if listing is not None:
+        for name in sorted(listing.names):
+            if is_safe_name(name):
+                check((PROJECTS_DIR, name, capture.SESSIONS_DIR, capture.HARNESS_DIR), start=1,
+                      listing=listing)
     return safe, unsafe
 
 
@@ -245,11 +290,15 @@ def _read_capture(root: Path, key: bytes, parts: tuple[str, ...],
         return "too_large" if skipped.reason == "too-large" else "skipped"
     if len(raw) > capture.NOTE_MAX_BYTES:
         return "too_large"
-    if len(matches) != 1:
+    if not matches:
         return "unknown"
+    if len(matches) > 1:
+        return "two_rows"
     (row,) = matches
     if row.state != "applied":
         return "not_applied"
+    if row.created_at is None:
+        return "bad_time"
     if not hmac.compare_digest(row.content_hmac or "",
                                keyed(key, CAPTURE_CONTENT_DOMAIN, raw)):
         return "changed_outside"
@@ -298,16 +347,22 @@ class Plan:
     machine: str | None
 
 
-def _activities(rows: Iterable[CaptureRow]) -> dict[str, curator.SessionActivity]:
+def _activities(rows: Iterable[CaptureRow]) -> tuple[dict[str, curator.SessionActivity],
+                                                      set[str]]:
+    """Each session's activity, and the sessions with a row whose time cannot be read: their
+    last attempt is unknown, so they are never taken for closed."""
     last: dict[str, datetime] = {}
     pending: Counter[str] = Counter()
+    unclear: set[str] = set()
     for row in rows:
-        if row.session_id not in last or row.created_at > last[row.session_id]:
+        if row.created_at is None:
+            unclear.add(row.session_id)
+        elif row.session_id not in last or row.created_at > last[row.session_id]:
             last[row.session_id] = row.created_at
         if row.state == "pending":
             pending[row.session_id] += 1
-    return {sid: curator.SessionActivity(sid, moment, pending[sid])
-            for sid, moment in last.items()}
+    return ({sid: curator.SessionActivity(sid, moment, pending[sid])
+             for sid, moment in last.items()}, unclear)
 
 
 def plan_pass(conn: Any, root: Path, key: bytes, *, machine: str | None,
@@ -322,14 +377,18 @@ def plan_pass(conn: Any, root: Path, key: bytes, *, machine: str | None,
             if turn.capture_id not in done and by_id[turn.capture_id].archived == "no"]
     missing = sum(1 for row in rows if row.state == "applied" and row.archived == "no"
                   and row.capture_id not in done and row.capture_id not in found.placed)
-    activity = _activities(rows)
+    activity, unclear = _activities(rows)
     planned: list[PlannedSession] = []
     waiting: list[Waiting] = []
     for group in curator.group_sessions(todo):
         held = activity[group.session_id]
+        if group.session_id in unclear:
+            waiting.append(Waiting(group.session_id, len(group.turns), UNREADABLE_TIME))
+            continue
         if not curator.is_closed(held, open_session=open_session, now=now):
             why = ("open in this process" if group.session_id == open_session else
                    "a capture is still being written" if held.pending else
+                   "its last capture is dated in the future" if held.last_attempt > now else
                    f"its last capture is less than {_CLOSED_MINUTES} min old")
             waiting.append(Waiting(group.session_id, len(group.turns), why))
             continue
@@ -347,7 +406,8 @@ def plan_pass(conn: Any, root: Path, key: bytes, *, machine: str | None,
         shape = name.removesuffix(f"{_SIZING_ID[4:12]}.md") + "<id8>.md"
         planned.append(PlannedSession(group, group.folder, shape, digest_bytes, bullet_bytes,
                                       archive))
-    return Plan(tuple(planned), tuple(waiting), len(found.captures) + sum(found.counts.values()),
+    files = sum(count for code, count in found.counts.items() if code != "unsafe_folder")
+    return Plan(tuple(planned), tuple(waiting), len(found.captures) + files,
                 found.counts, missing, _real_folder(root, CONTEXT_FILE[:1]) is not None,
                 machine)
 

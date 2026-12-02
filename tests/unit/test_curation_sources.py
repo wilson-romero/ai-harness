@@ -260,3 +260,91 @@ def test_scanning_writes_nothing(conn, data_dir, vault):
     scan(conn, data_dir, vault)
     scan(conn, data_dir, vault)
     assert fingerprint(vault) == before and list(conn.iterdump()) == rows
+
+
+# -- review of #79, item 5: the scan is linear in the number of project folders ----------------
+
+
+def _projects(root: Path, count: int, start: int = 0) -> None:
+    for number in range(start, count):
+        (root / "projects" / f"p{number:05d}" / "sessions" / "harness").mkdir(parents=True)
+
+
+def _scan_seconds(root: Path) -> float:
+    import time
+
+    best = float("inf")
+    for _ in range(3):
+        began = time.perf_counter()
+        folders, _ = curation_plan.capture_folders(root)
+        best = min(best, time.perf_counter() - began)
+    assert len(folders) >= 1
+    return best
+
+
+def test_the_scan_of_project_folders_is_linear(tmp_path):
+    """Doubling the projects about doubles the time. A scan that lists `projects/` again for
+    each project (the review measured 500 → 0.28 s, 2 000 → 2.82 s) quadruples it; the bound
+    is set far from both so that a loaded machine does not make it flaky."""
+    root = tmp_path / "vault"
+    _projects(root, 500)
+    small = _scan_seconds(root)
+    _projects(root, 2000, start=500)
+    large = _scan_seconds(root)
+    assert large / small < 7.0, (small, large)  # linear ~4, quadratic ~16
+
+
+def test_a_project_folder_in_another_case_than_a_twin_is_not_read(tmp_path):
+    root = tmp_path / "vault"
+    _projects(root, 3)
+    folders, unsafe = curation_plan.capture_folders(root)
+    assert ("projects", "p00001", "sessions", "harness") in folders and unsafe == 0
+    try:
+        (root / "projects" / "P00001").mkdir()
+    except FileExistsError:
+        pytest.skip("this file system folds case: two such names cannot exist")
+    folders, unsafe = curation_plan.capture_folders(root)
+    assert ("projects", "p00001", "sessions", "harness") not in folders
+    assert ("projects", "p00002", "sessions", "harness") in folders
+
+
+# -- review of #79, item 8: the true reason, and what is counted as a capture ------------------
+
+
+def test_two_rows_for_one_path_say_so(conn, data_dir, vault):
+    held = new_session(conn)
+    make_capture(conn, data_dir, vault, held)
+    with transaction(conn):
+        conn.execute("INSERT INTO memory_captures (capture_id, session_id, turn, day, state, "
+                     "code, path_hmac, content_hmac, note_bytes, created_at) SELECT "
+                     "'cap-00000000000000aa', session_id, 2, day, state, code, path_hmac, "
+                     "content_hmac, note_bytes, created_at FROM memory_captures")
+    found = scan(conn, data_dir, vault)
+    assert found.captures == () and found.counts == {"two_rows": 1}
+
+
+def test_a_file_without_a_row_is_still_unknown(conn, data_dir, vault):
+    held = new_session(conn)
+    note = rendered(held)
+    target = vault / note.relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(note.text, encoding="utf-8")
+    assert scan(conn, data_dir, vault).counts == {"unknown": 1}
+
+
+def test_an_unsafe_folder_is_not_counted_as_a_capture_found(conn, data_dir, vault, tmp_path):
+    from tests.unit.test_curation_plan import age, plan
+
+    held = new_session(conn, None)
+    relative = make_capture(conn, data_dir, vault, held)
+    other = new_session(conn)
+    make_capture(conn, data_dir, vault, other)
+    age(conn, held)
+    age(conn, other)
+    folder = (vault / relative).parent
+    outside = tmp_path / "fuera"
+    folder.rename(outside)
+    make_symlink(folder, outside)
+    made = plan(conn, data_dir, vault)
+    assert made.counts == {"unsafe_folder": 1} and made.scanned == 1
+    assert "captures: 1 found, 1 of the harness" in "\n".join(curation_plan.dry_run_lines(made))

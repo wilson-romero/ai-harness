@@ -206,3 +206,43 @@ def test_a_pass_that_dies_half_way_leaves_everything_as_it_was(conn, data_dir, v
     assert fingerprint(vault) == before and list(conn.iterdump()) == record
     monkeypatch.setattr(curator, "parse_capture", real)
     assert len(plan(conn, data_dir, vault).sessions) == 2
+
+
+# -- review of #79, item 6: a row's time never makes the plan raise or lie ---------------------
+
+
+def _set_time(conn, held, value: str) -> None:
+    with transaction(conn):
+        conn.execute("UPDATE memory_captures SET created_at = ? WHERE session_id = ?",
+                     (value, str(held.session_id)))
+
+
+@pytest.mark.parametrize("value", ["2026-11-01T09:00:00", "ayer por la tarde", "",
+                                   "2026-13-45T99:00:00+00:00"])
+def test_a_time_without_a_zone_or_not_a_time_is_not_verifiable(conn, data_dir, vault, value):
+    alpha, daily, _ = three_sessions(conn, data_dir, vault)
+    _set_time(conn, alpha, value)
+    made = plan(conn, data_dir, vault)  # never raises
+    assert made.counts.get("bad_time") == 3
+    assert [item.group.session_id for item in made.sessions] == [str(daily.session_id)]
+    assert "bad_time: 3" in "\n".join(curation_plan.dry_run_lines(made))
+
+
+def test_one_unreadable_time_keeps_its_whole_session_waiting(conn, data_dir, vault):
+    alpha, _, _ = three_sessions(conn, data_dir, vault)
+    with transaction(conn):
+        conn.execute("UPDATE memory_captures SET created_at = '2026-11-01T09:00:00' WHERE "
+                     "capture_id = (SELECT max(capture_id) FROM memory_captures WHERE "
+                     "session_id = ?)", (str(alpha.session_id),))
+    made = plan(conn, data_dir, vault)
+    assert str(alpha.session_id) not in {item.group.session_id for item in made.sessions}
+    (waits,) = [w for w in made.waiting if w.session_id == str(alpha.session_id)]
+    assert waits.captures == 2 and waits.why == "the time of one of its captures cannot be read"
+
+
+def test_a_capture_dated_in_the_future_says_so(conn, data_dir, vault):
+    alpha, _, _ = three_sessions(conn, data_dir, vault)
+    _set_time(conn, alpha, (datetime.now(UTC) + timedelta(days=365)).isoformat())
+    made = plan(conn, data_dir, vault)
+    (waits,) = [w for w in made.waiting if w.session_id == str(alpha.session_id)]
+    assert waits.why == "its last capture is dated in the future"
