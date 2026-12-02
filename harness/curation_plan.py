@@ -85,6 +85,9 @@ class Scan:
     counts: Mapping[str, int] = field(default_factory=dict)
     # Rows whose path some file of the scan has, read or not: a row outside it is `missing`.
     placed: frozenset[str] = frozenset()
+    # slice D2: why the file of a row was not read, when exactly one row has its path.
+    unread: Mapping[str, str] = field(default_factory=dict)
+    unsafe_folders: int = 0
 
 
 def keyed(key: bytes, domain: bytes, data: bytes) -> str:
@@ -240,9 +243,15 @@ def capture_folders(root: Path) -> tuple[list[tuple[str, ...]], int]:
     return safe, unsafe
 
 
-def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow]) -> Scan:
+def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow], *,
+                 only: frozenset[str] | None = None) -> Scan:
     """Every capture of the vault that is the harness's own and intact, read back; the others
-    counted by reason (see the module docstring). `root` is the real vault root."""
+    counted by reason (see the module docstring). `root` is the real vault root. `only`
+    (a pass, slice D2): read only the files whose name carries the eight hex of one of these
+    capture ids; no other file is read, hashed or counted, so a pass reads what its bounds
+    chose and nothing more."""
+    wanted = None if only is None else {
+        ident[len(capture.ID_PREFIX):][:curator.NAME_HEX_CHARS] for ident in only}
     by_path: dict[str, list[CaptureRow]] = {}
     for row in rows:
         if row.path_hmac:
@@ -250,6 +259,7 @@ def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow]) -> Scan:
     counts: Counter[str] = Counter()
     found: list[CapturedTurn] = []
     placed: set[str] = set()
+    unread: dict[str, str] = {}
     folders, unsafe = capture_folders(root)
     counts["unsafe_folder"] += unsafe
     for folder in folders:
@@ -261,6 +271,8 @@ def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow]) -> Scan:
         for name in names:
             if not capture.is_capture_name(name):
                 continue  # a digest, the archive, a note of another program: not a capture
+            if wanted is not None and name[-11:-3] not in wanted:
+                continue
             parts = (*folder, name)
             matches = by_path.get(keyed(key, CAPTURE_PATH_DOMAIN,
                                         "/".join(parts).encode("utf-8")), [])
@@ -268,10 +280,28 @@ def own_captures(root: Path, key: bytes, rows: Iterable[CaptureRow]) -> Scan:
             outcome = _read_capture(root, key, parts, matches)
             if isinstance(outcome, str):
                 counts[outcome] += 1
+                if len(matches) == 1:
+                    unread[matches[0].capture_id] = outcome
             else:
                 found.append(outcome)
     return Scan(tuple(found), {code: counts[code] for code in SKIPS if counts[code]},
-                frozenset(placed))
+                frozenset(placed), unread, unsafe)
+
+
+def digest_files(root: Path) -> tuple[list[tuple[str, ...]], int]:
+    """(The paths, as parts, of every name of a digest directly in a capture folder that is safe
+    to read; how many capture folders are there but not safe). Names only: nothing is read.
+    A pass uses it to find the digest of a row it left unfinished (slice D2)."""
+    folders, unsafe = capture_folders(root)
+    found: list[tuple[str, ...]] = []
+    for folder in folders:
+        try:
+            names = sorted(os.listdir(root.joinpath(*folder)))
+        except OSError:
+            unsafe += 1
+            continue
+        found.extend((*folder, name) for name in names if capture.is_digest_name(name))
+    return found, unsafe
 
 
 def _read_capture(root: Path, key: bytes, parts: tuple[str, ...],
@@ -347,8 +377,8 @@ class Plan:
     machine: str | None
 
 
-def _activities(rows: Iterable[CaptureRow]) -> tuple[dict[str, curator.SessionActivity],
-                                                      set[str]]:
+def activities(rows: Iterable[CaptureRow]) -> tuple[dict[str, curator.SessionActivity],
+                                                     set[str]]:
     """Each session's activity, and the sessions with a row whose time cannot be read: their
     last attempt is unknown, so they are never taken for closed."""
     last: dict[str, datetime] = {}
@@ -377,7 +407,7 @@ def plan_pass(conn: Any, root: Path, key: bytes, *, machine: str | None,
             if turn.capture_id not in done and by_id[turn.capture_id].archived == "no"]
     missing = sum(1 for row in rows if row.state == "applied" and row.archived == "no"
                   and row.capture_id not in done and row.capture_id not in found.placed)
-    activity, unclear = _activities(rows)
+    activity, unclear = activities(rows)
     planned: list[PlannedSession] = []
     waiting: list[Waiting] = []
     for group in curator.group_sessions(todo):

@@ -1,0 +1,452 @@
+"""One pass of the curator without a model (memory-curator D2-D4, D11, D12; slice D2).
+
+This is the harness's second write in the vault that no box precedes, named in SECURITY.md
+(«La curación»): for each CLOSED session with captures not summarised yet, ONE NEW note, the
+session digest, in that session's capture folder (`projects/<project>/sessions/harness/` or
+`daily/harness/`), under a name of the harness (`…-harness-resumen-<id8>.md`), written by the
+vault writer (`decisions.write_digest`: exclusive temporary file, hard link, never a
+replacement, no link followed, no folder created). Slice D2 writes nothing else: no line of
+recent context (D4 of the slices), no archive (D3), no lesson (D7).
+
+What a digest is made of: only captures this data folder proves its own and intact (keyed
+hashes of their path and bytes against an `applied` row, `curation_plan.own_captures`), of
+sessions that are closed (not open in this process, last capture at least 60 min old, no row
+pending). A digest is never a source: its name is never a capture's.
+
+When: at the opening of the conversation, after a session switch, and with `/curate now`;
+never inside a turn. Bounds of a pass: 20 sessions, 400 captures read, 2 s of clock; 100
+digests a local day. One curator per data folder: a `running` row of `memory_curations`
+taken in a `BEGIN IMMEDIATE` transaction; another live one makes this pass `busy` (said to
+no one); one older than 10 min is a dead process's, and is taken over.
+
+Each digest leaves a row (`pending` before the write, its outcome after, with the keyed hashes
+of its path and bytes from the start) and its sources; the next pass resolves a row a dead
+process left (`_reconcile`): its file found with its bytes is `applied`, found with other bytes
+is `changed_outside` (never taken, never overwritten, its captures never summarised again),
+not found is `write_failed` and its captures are summarised again, under a new name.
+
+`curate_pass` never raises: whatever happens, the conversation goes on and is told what
+stopped, once per code. Outside `harness/memory/` because it opens the database and the key,
+like `capture_flow`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import sqlite3
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from harness import curation_plan
+from harness.core.errors import DataDirInsideVault, MemoryNotConfigured
+from harness.mcp.audit import args_key
+from harness.memory import curator
+from harness.memory.decisions import (
+    DecisionRefused,
+    DecisionUncertain,
+    drop_digest_temp,
+    temp_name_for,
+    write_digest,
+)
+from harness.memory.paths import SkippedRead, look_up, read_vault_file
+from harness.memory.remember import MACHINE_ENV, RememberRefused, check_machine
+from harness.storage.database import transaction
+
+CURATE_ENV = "HARNESS_MEMORY_CURATE"
+PATH_DOMAIN = b"ai-harness/curation-path/v1\n"
+CONTENT_DOMAIN = b"ai-harness/curation-content/v1\n"
+# D3: the bounds of one pass, and of a local day.
+PASS_SESSIONS_MAX = 20
+PASS_CAPTURES_MAX = 400
+PASS_SECONDS = 2.0
+DAY_DIGESTS_MAX = 100
+# D3: a `running` row older than this is a dead process's.
+RUN_STALE_AFTER = timedelta(minutes=10)
+# D3: a digest refused with one of these is never tried again for the same captures.
+NOT_RETRIED = ("unsafe_target", "changed_outside")
+# Codes of `memory_curations` (migration 024's closed list) a digest may end with.
+DIGEST_CODES = ("unsafe_target", "conflict", "write_failed", "missing", "too_large",
+                "changed_outside", "uncertain")
+# Codes of a pass that wrote nothing and left no row.
+SKIPS = ("no_vault", "data_dir_in_vault", "curate_off_env", "machine_not_set",
+         "machine_invalid")
+TEMP_STEP = "digest"
+
+
+@dataclass(frozen=True)
+class Written:
+    curation_id: str
+    relative: str
+    session_id: str
+    captures: int
+
+
+@dataclass(frozen=True)
+class PassOutcome:
+    state: str  # done, busy, skipped (no row), failed
+    code: str
+    detail: str
+    written: tuple[Written, ...] = ()
+    problems: tuple[tuple[str, str], ...] = ()  # (code, detail) of what stopped, in order
+    waiting: int = 0  # closed or not, sessions whose captures still wait for a digest
+
+
+@dataclass(frozen=True)
+class Status:
+    """What `/curate` says, from the database only (no file is read)."""
+
+    last_run: datetime | None
+    last_digests: int
+    waiting: int
+    changed_outside: int
+
+
+def curate_setting(environ: Mapping[str, str]) -> tuple[bool, str | None]:
+    """(on, why it is off). Unset or `on`: on. `off`, or any other value: off (fails closed:
+    a wrong value never writes)."""
+    value = environ.get(CURATE_ENV)
+    if value is None or value == "on":
+        return True, None
+    if value == "off":
+        return False, f"{CURATE_ENV}=off"
+    return False, f"{CURATE_ENV} is not valid (neither on nor off)"
+
+
+def curate_state(environ: Mapping[str, str]) -> tuple[bool, str | None]:
+    """Whether a pass writes in the vault (when there is one), and why not: the environment
+    first, then the machine."""
+    on, why = curate_setting(environ)
+    if not on:
+        return False, why
+    try:
+        check_machine(environ.get(MACHINE_ENV))
+    except RememberRefused as refused:
+        return False, (f"{MACHINE_ENV} is "
+                       f"{'not set' if refused.code == 'machine_not_set' else 'not valid'}")
+    return True, None
+
+
+def _hmac(key: bytes, domain: bytes, data: bytes) -> str:
+    return hmac.new(key, domain + data, hashlib.sha256).hexdigest()
+
+
+def _stamp(moment: datetime) -> str:
+    """What `utc_now()` writes, from the pass's clock."""
+    return moment.astimezone(UTC).isoformat()
+
+
+def _aware(raw: object) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return moment if moment.utcoffset() is not None else None
+
+
+# -- the pass -------------------------------------------------------------------------------------
+
+
+def curate_pass(conn: sqlite3.Connection, *, data_dir: Path, environ: Mapping[str, str],
+                vault: Callable[[], Path], open_session: str | None,
+                now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                clock: Callable[[], float] = time.monotonic) -> PassOutcome:
+    """One pass (see the module docstring). `vault` gives the resolved root, or raises
+    MemoryNotConfigured or DataDirInsideVault; `open_session` is the session open in this
+    process; `clock` measures the pass's 2 s. Never raises an Exception."""
+    try:
+        return _pass(conn, data_dir=data_dir, environ=environ, vault=vault,
+                     open_session=open_session, now=now, clock=clock)
+    except Exception as exc:  # noqa: BLE001 - the conversation goes on, whatever happened
+        return PassOutcome("failed", "uncertain",
+                           f"an unexpected error ({type(exc).__name__}); a digest may or may "
+                           "not be in the vault, and the next pass checks it")
+
+
+def _pass(conn: sqlite3.Connection, *, data_dir: Path, environ: Mapping[str, str],
+          vault: Callable[[], Path], open_session: str | None, now: Callable[[], datetime],
+          clock: Callable[[], float]) -> PassOutcome:
+    try:
+        root = vault()
+    except MemoryNotConfigured:
+        return PassOutcome("skipped", "no_vault", "no vault is configured")
+    except DataDirInsideVault as exc:
+        return PassOutcome("skipped", "data_dir_in_vault", str(exc))
+    on, why = curate_setting(environ)
+    if not on:
+        return PassOutcome("skipped", "curate_off_env", why or "")
+    try:
+        machine = check_machine(environ.get(MACHINE_ENV))
+    except RememberRefused as refused:
+        return PassOutcome("skipped", refused.code, str(refused))
+    started = clock()
+    moment = now()
+    run_id = _take_run(conn, moment)
+    if run_id is None:
+        return PassOutcome("busy", "busy", "another curator of this data folder is running")
+    try:
+        outcome = _curate(conn, root=root, data_dir=data_dir, machine=machine,
+                          open_session=open_session, moment=moment, started=started,
+                          clock=clock)
+    except Exception:
+        _finish(conn, run_id, "uncertain", "uncertain", moment)
+        raise
+    _finish(conn, run_id, "applied", "ok", moment)
+    return outcome
+
+
+def _take_run(conn: sqlite3.Connection, moment: datetime) -> str | None:
+    """The `running` row of this pass, or None when another live curator holds one (D3).
+    A locked database is another curator too."""
+    ident = curator.new_curation_id()
+    stamp = _stamp(moment)
+    try:
+        with transaction(conn):
+            running = conn.execute(
+                "SELECT curation_id, updated_at FROM memory_curations WHERE kind = 'run' AND "
+                "state = 'running'").fetchall()
+            for other, updated in running:
+                seen = _aware(updated)
+                if seen is not None and moment - seen < RUN_STALE_AFTER:
+                    return None
+            for other, _ in running:  # a dead process's: taken over
+                conn.execute(
+                    "UPDATE memory_curations SET state = 'uncertain', code = 'uncertain', "
+                    "updated_at = ? WHERE curation_id = ? AND state = 'running'",
+                    (stamp, other))
+            conn.execute(
+                "INSERT INTO memory_curations (curation_id, kind, session_id, state, code, "
+                "day, created_at, updated_at) VALUES (?, 'run', NULL, 'running', 'running', "
+                "?, ?, ?)", (ident, moment.astimezone().strftime("%Y-%m-%d"), stamp, stamp))
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            return None
+        raise
+    return ident
+
+
+def _finish(conn: sqlite3.Connection, ident: str, state: str, code: str,
+            moment: datetime) -> None:
+    with transaction(conn):
+        conn.execute(
+            "UPDATE memory_curations SET state = ?, code = ?, updated_at = ? "
+            "WHERE curation_id = ? AND state IN ('running', 'pending')",
+            (state, code, _stamp(max(moment, datetime.now(UTC))), ident))
+
+
+def _finish_digest(conn: sqlite3.Connection, ident: str, state: str, code: str,
+                   moment: datetime) -> None:
+    """A digest's row takes its outcome (D11). Apart, so that a test can kill a pass here."""
+    _finish(conn, ident, state, code, moment)
+
+
+def _held(conn: sqlite3.Connection) -> set[str]:
+    """Captures a digest comes from, may come from (a row not resolved yet), or must never be
+    summarised again (refused with a code of NOT_RETRIED)."""
+    marks = ", ".join("?" for _ in NOT_RETRIED)
+    found = conn.execute(
+        "SELECT s.capture_id FROM memory_curation_sources AS s JOIN memory_curations AS c "
+        "ON c.curation_id = s.curation_id WHERE c.kind = 'digest' AND (c.state IN "
+        f"('applied', 'pending', 'uncertain') OR (c.state = 'refused' AND c.code IN ({marks})))",
+        NOT_RETRIED).fetchall()
+    return {row[0] for row in found}
+
+
+def _waiting(rows: Iterable[curation_plan.CaptureRow], held: set[str]) -> dict[str, list]:
+    """Each session's captures that no digest comes from yet, written and still in place."""
+    sessions: dict[str, list] = {}
+    for row in rows:
+        if row.state == "applied" and row.archived == "no" and row.capture_id not in held:
+            sessions.setdefault(row.session_id, []).append(row)
+    return sessions
+
+
+def _curate(conn: sqlite3.Connection, *, root: Path, data_dir: Path, machine: str,
+            open_session: str | None, moment: datetime, started: float,
+            clock: Callable[[], float]) -> PassOutcome:
+    rows = curation_plan.capture_rows(conn)
+    if not rows:
+        return PassOutcome("done", "ok", "nothing to summarise")
+    key = args_key(data_dir)
+    problems: list[tuple[str, str]] = []
+    _reconcile(conn, root, key, moment)
+    held = _held(conn)
+    candidates = _waiting(rows, held)
+    activity, unclear = curation_plan.activities(rows)
+    chosen: list[str] = []
+    reads = 0
+    order = sorted(candidates, key=lambda sid: (min(r.created_at or moment for r in
+                                                    candidates[sid]), sid))
+    for sid in order:
+        held_rows = candidates[sid]
+        if sid in unclear or sid not in activity or not curator.is_closed(
+                activity[sid], open_session=open_session, now=moment):
+            continue
+        if len(chosen) >= PASS_SESSIONS_MAX or reads + len(held_rows) > PASS_CAPTURES_MAX:
+            break
+        chosen.append(sid)
+        reads += len(held_rows)
+    only = frozenset(r.capture_id for sid in chosen for r in candidates[sid])
+    scan = curation_plan.own_captures(root, key, rows, only=only)
+    _mark_unread(conn, scan, only)
+    groups = [g for g in curator.group_sessions(scan.captures) if g.session_id in chosen]
+    groups.sort(key=lambda g: (chosen.index(g.session_id), g.folder))
+    day = moment.astimezone().strftime("%Y-%m-%d")
+    written: list[Written] = []
+    done_sessions: set[str] = set()
+    for group in groups:
+        if clock() - started >= PASS_SECONDS:
+            break
+        (today,) = conn.execute(
+            "SELECT COUNT(*) FROM memory_curations WHERE kind = 'digest' AND day = ? AND "
+            "state IN ('applied', 'pending', 'uncertain')", (day,)).fetchone()
+        if today >= DAY_DIGESTS_MAX:
+            problems.append(("cap_day", f"{DAY_DIGESTS_MAX} digests were already written today, "
+                             "the most one day writes; the rest waits for tomorrow"))
+            break
+        made = _digest(conn, root, key, group, machine=machine, moment=moment, day=day)
+        if isinstance(made, Written):
+            written.append(made)
+            done_sessions.add(group.session_id)
+            continue
+        if made is not None:
+            problems.append(made)
+            break  # D3: a step that fails stops the pass; the next one tries again
+    left = {sid for sid in candidates if sid not in done_sessions}
+    return PassOutcome("done", "ok", f"{len(written)} digest(s) written", tuple(written),
+                       tuple(problems), len(left))
+
+
+def _mark_unread(conn: sqlite3.Connection, scan: curation_plan.Scan,
+                 only: frozenset[str]) -> None:
+    """A capture chosen whose bytes no longer match its row is `changed_outside`, and one
+    whose file is not where it was written is `missing` (D6's states; D3: neither is tried
+    again). Only when every capture folder could be read safely: a folder swapped for a link
+    says nothing of the files that were in it."""
+    changed = [ident for ident, why in scan.unread.items()
+               if why == "changed_outside" and ident in only]
+    missing = [] if scan.unsafe_folders else [ident for ident in only
+                                              if ident not in scan.placed]
+    if not changed and not missing:
+        return
+    with transaction(conn):
+        for ident in changed:
+            conn.execute("UPDATE memory_captures SET archived = 'changed_outside' "
+                         "WHERE capture_id = ? AND archived = 'no'", (ident,))
+        for ident in missing:
+            conn.execute("UPDATE memory_captures SET archived = 'missing' "
+                         "WHERE capture_id = ? AND archived = 'no'", (ident,))
+
+
+def _digest(conn: sqlite3.Connection, root: Path, key: bytes, group: curator.SessionGroup, *,
+            machine: str, moment: datetime, day: str) -> Written | tuple[str, str] | None:
+    """One session's digest: its row and sources first (`pending`, with the keyed hashes of
+    the path and the bytes it will have), then the write, then the outcome. None: skipped
+    (its captures are already in another digest)."""
+    ident = curator.new_curation_id()
+    digest = curator.render_digest(group, machine=machine, curation_id=ident)
+    sources = digest.captures
+    stamp = _stamp(moment)
+    with transaction(conn):
+        marks = ", ".join("?" for _ in sources)
+        (taken,) = conn.execute(
+            "SELECT COUNT(*) FROM memory_curation_sources AS s JOIN memory_curations AS c ON "
+            "c.curation_id = s.curation_id WHERE c.kind = 'digest' AND c.state IN "
+            f"('applied', 'pending', 'uncertain') AND s.capture_id IN ({marks})",
+            sources).fetchone()
+        if taken:
+            return None
+        conn.execute(
+            "INSERT INTO memory_curations (curation_id, kind, session_id, state, code, "
+            "path_hmac, content_hmac, note_bytes, day, created_at, updated_at) VALUES (?, "
+            "'digest', ?, 'pending', 'pending', ?, ?, ?, ?, ?, ?)",
+            (ident, group.session_id,
+             _hmac(key, PATH_DOMAIN, digest.relative.encode("utf-8")),
+             _hmac(key, CONTENT_DOMAIN, digest.data), len(digest.data), day, stamp, stamp))
+        conn.executemany("INSERT INTO memory_curation_sources (curation_id, capture_id) "
+                         "VALUES (?, ?)", [(ident, source) for source in sources])
+    try:
+        relative = write_digest(root, group.project, digest.name, digest.data,
+                                temp_name_for(ident, TEMP_STEP))
+    except DecisionRefused as refused:
+        code = refused.code if refused.code in DIGEST_CODES else "write_failed"
+        _finish_digest(conn, ident, "refused", code, moment)
+        return code, str(refused)
+    except DecisionUncertain as exc:
+        _finish_digest(conn, ident, "uncertain", "uncertain", moment)
+        return "uncertain", str(exc)
+    _finish_digest(conn, ident, "applied", "ok", moment)
+    return Written(ident, relative, group.session_id, len(sources))
+
+
+# -- after a pass that died (D3) ----------------------------------------------------------------
+
+
+def _reconcile(conn: sqlite3.Connection, root: Path, key: bytes, moment: datetime) -> None:
+    """Every digest row left `pending` or `uncertain` (by a process that died, or a temporary
+    file that could not be removed) is resolved from the vault, or left as it is when the
+    vault cannot say."""
+    unresolved = conn.execute(
+        "SELECT curation_id, session_id, path_hmac, content_hmac FROM memory_curations "
+        "WHERE kind = 'digest' AND state IN ('pending', 'uncertain') ORDER BY created_at"
+    ).fetchall()
+    if not unresolved:
+        return
+    paths, unsafe = curation_plan.digest_files(root)
+    by_hmac = {_hmac(key, PATH_DOMAIN, "/".join(parts).encode("utf-8")): parts
+               for parts in paths}
+    folders, _ = curation_plan.capture_folders(root)
+    for ident, _sid, path_hmac, content_hmac in unresolved:
+        temp = temp_name_for(ident, TEMP_STEP)
+        parts = by_hmac.get(path_hmac or "")
+        if parts is None:
+            if unsafe:
+                continue  # a folder that cannot be read safely may hold it: undecided
+            if not all(drop_digest_temp(root, _project(folder), temp) for folder in folders):
+                continue
+            _finish_digest(conn, ident, "refused", "write_failed", moment)
+            continue
+        if not drop_digest_temp(root, _project(parts[:-1]), temp):
+            continue  # its temporary file is held open: the next pass tries again
+        file = look_up(root, "/".join(parts))
+        try:
+            raw = read_vault_file(file) if file is not None else None
+        except SkippedRead:
+            raw = None
+        if raw is None:
+            continue
+        if hmac.compare_digest(content_hmac or "", _hmac(key, CONTENT_DOMAIN, raw)):
+            _finish_digest(conn, ident, "applied", "ok", moment)
+        else:
+            _finish_digest(conn, ident, "refused", "changed_outside", moment)
+
+
+def _project(folder: tuple[str, ...]) -> str | None:
+    return folder[1] if folder[0] == "projects" else None
+
+
+# -- what `/curate` says -----------------------------------------------------------------------
+
+
+def status(conn: sqlite3.Connection) -> Status:
+    """The last pass (when, and how many digests it wrote), the sessions whose captures wait
+    for a digest, and the captures found changed outside the harness. Database only."""
+    last = conn.execute(
+        "SELECT created_at, updated_at FROM memory_curations WHERE kind = 'run' AND state = "
+        "'applied' ORDER BY updated_at DESC, curation_id DESC LIMIT 1").fetchone()
+    last_run = digests = None
+    if last is not None:
+        last_run = _aware(last[1])
+        (digests,) = conn.execute(
+            "SELECT COUNT(*) FROM memory_curations WHERE kind = 'digest' AND state = 'applied' "
+            "AND created_at >= ? AND created_at <= ?", (last[0], last[1])).fetchone()
+    rows = curation_plan.capture_rows(conn)
+    waiting = len(_waiting(rows, _held(conn)))
+    changed = Counter(row.archived for row in rows)["changed_outside"]
+    return Status(last_run, int(digests or 0), waiting, changed)
