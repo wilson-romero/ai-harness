@@ -22,6 +22,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -394,6 +395,10 @@ class Conversation:
         # (each one once per run).
         self._curate_said: set[str] = set()
         self._curate_stopped = ""  # why the last pass of this process left sessions waiting
+        # Second review of #86, item 2: Ctrl+C during a pass (which runs on the loop's thread,
+        # synchronously) only sets this; the pass asks it between two file reads.
+        self._curating = threading.Event()
+        self._curate_interrupt = threading.Event()
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -493,6 +498,9 @@ class Conversation:
 
     def interrupt(self) -> None:
         """The SIGINT handler calls this, in the main thread, at any moment. Never raises."""
+        if self._curating.is_set():  # a curator's pass: it stops at its next file read
+            self._curate_interrupt.set()
+            return
         if self._terminal.interrupt_wait():
             return
         loop = self._loop
@@ -908,11 +916,34 @@ class Conversation:
         is running."""
         from harness import curation_flow
 
-        outcome = curation_flow.curate_pass(
-            self._deps.conn, data_dir=self._deps.data_dir, environ=self._environ(),
-            vault=lambda: self._check_memory().vault_root,
-            open_session=str(self._session_id) if self._session is not None else None,
-            **({"now": self._deps.clock} if self._deps.clock is not None else {}))
+        busy = getattr(self._terminal, "set_busy", None)  # the full screen's indicator
+        shown: list[bool] = []
+
+        def announce(ready: int) -> None:
+            # Second review of #86, item 2: before the first capture is read, never silent;
+            # on the full screen also under the log, where no fold hides it.
+            self._say(f"memory: summarising {ready} closed session(s) into the vault "
+                      "(Ctrl+C stops it)")
+            if busy is not None:
+                shown.append(True)
+                busy("memory curator")
+
+        self._curate_interrupt.clear()
+        self._curating.set()
+        try:
+            outcome = curation_flow.curate_pass(
+                self._deps.conn, data_dir=self._deps.data_dir, environ=self._environ(),
+                vault=lambda: self._check_memory().vault_root,
+                open_session=str(self._session_id) if self._session is not None else None,
+                announce=announce, interrupted=self._curate_interrupt.is_set,
+                **({"now": self._deps.clock} if self._deps.clock is not None else {}))
+        finally:
+            self._curating.clear()
+            if busy is not None and shown:
+                busy(None)
+        if outcome.stopped == "interrupted":
+            self._say("memory: the curator stopped (Ctrl+C); nothing was half-written; "
+                      f"{outcome.waiting} session(s) wait for the next pass (/curate now)")
         if outcome.written:
             names = ", ".join(f"{terminal_safe(w.relative)} ({w.curation_id[:12]})"
                               for w in outcome.written)

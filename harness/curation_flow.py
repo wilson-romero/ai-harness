@@ -86,7 +86,7 @@ DIGEST_CODES = ("unsafe_target", "conflict", "write_failed", "missing", "too_lar
 # Why a pass left ready sessions for the next one (`PassOutcome.stopped`).
 STOPS = {"time": f"its {PASS_SECONDS:g} s", "sessions": f"its {PASS_SESSIONS_MAX} sessions",
          "captures": f"its {PASS_CAPTURES_MAX} captures read",
-         "cap_day": f"the {DAY_DIGESTS_MAX} digests of a day"}
+         "cap_day": f"the {DAY_DIGESTS_MAX} digests of a day", "interrupted": "Ctrl+C"}
 # Codes of a pass that wrote nothing and left no row.
 SKIPS = ("no_vault", "data_dir_in_vault", "curate_off_env", "machine_not_set",
          "machine_invalid")
@@ -180,13 +180,20 @@ def _aware(raw: object) -> datetime | None:
 def curate_pass(conn: sqlite3.Connection, *, data_dir: Path, environ: Mapping[str, str],
                 vault: Callable[[], Path], open_session: str | None,
                 now: Callable[[], datetime] = lambda: datetime.now(UTC),
-                clock: Callable[[], float] = time.monotonic) -> PassOutcome:
+                clock: Callable[[], float] = time.monotonic,
+                announce: Callable[[int], None] | None = None,
+                interrupted: Callable[[], bool] = lambda: False) -> PassOutcome:
     """One pass (see the module docstring). `vault` gives the resolved root, or raises
     MemoryNotConfigured or DataDirInsideVault; `open_session` is the session open in this
-    process; `clock` measures the pass's 2 s. Never raises an Exception."""
+    process; `clock` measures the pass's 2 s. Second review of #86, item 2: `announce(n)` is
+    called once, before the first capture is read, when n >= 1 closed sessions are ready (the
+    wait is never silent); `interrupted()` is asked before each session and each file read,
+    and once it says so the pass stops there: the session being read is left whole, nothing
+    of it written (`stopped` = `interrupted`). Never raises an Exception."""
     try:
         return _pass(conn, data_dir=data_dir, environ=environ, vault=vault,
-                     open_session=open_session, now=now, clock=clock)
+                     open_session=open_session, now=now, clock=clock, announce=announce,
+                     interrupted=interrupted)
     except Exception as exc:  # noqa: BLE001 - the conversation goes on, whatever happened
         return PassOutcome("failed", "uncertain",
                            f"an unexpected error ({type(exc).__name__}); a digest may or may "
@@ -195,7 +202,8 @@ def curate_pass(conn: sqlite3.Connection, *, data_dir: Path, environ: Mapping[st
 
 def _pass(conn: sqlite3.Connection, *, data_dir: Path, environ: Mapping[str, str],
           vault: Callable[[], Path], open_session: str | None, now: Callable[[], datetime],
-          clock: Callable[[], float]) -> PassOutcome:
+          clock: Callable[[], float], announce: Callable[[int], None] | None,
+          interrupted: Callable[[], bool]) -> PassOutcome:
     try:
         root = vault()
     except MemoryNotConfigured:
@@ -217,7 +225,7 @@ def _pass(conn: sqlite3.Connection, *, data_dir: Path, environ: Mapping[str, str
     try:
         outcome = _curate(conn, root=root, data_dir=data_dir, machine=machine,
                           open_session=open_session, moment=moment, started=started,
-                          clock=clock)
+                          clock=clock, announce=announce, interrupted=interrupted)
     except Exception:
         _finish(conn, run_id, "uncertain", "uncertain", moment)
         raise
@@ -307,14 +315,16 @@ def _failed_today(conn: sqlite3.Connection, day: str) -> Counter[str]:
 
 def _curate(conn: sqlite3.Connection, *, root: Path, data_dir: Path, machine: str,
             open_session: str | None, moment: datetime, started: float,
-            clock: Callable[[], float]) -> PassOutcome:
+            clock: Callable[[], float], announce: Callable[[int], None] | None = None,
+            interrupted: Callable[[], bool] = lambda: False) -> PassOutcome:
     """Review of #86, item 1: the sessions are read and written ONE AT A TIME, oldest first
     (those that failed today last), so the reading counts against the clock too. The first
     session ready is always read and written whole: every pass makes progress, whatever the
     clock says. Each later one starts only within PASS_SECONDS, and is left for the next pass,
     unwritten, if the clock runs out while its captures are read. So a pass takes at most
     PASS_SECONDS plus one file read and one digest written, or the time of its first session
-    alone when that is longer: at most SESSION_MAX (100) captures read, 2 s at 20 ms a file."""
+    alone when that is longer: at most SESSION_MAX (100) captures read, 2 s at 20 ms a file.
+    Ctrl+C (`interrupted`) stops it within one file read, the first session included."""
     rows = curation_plan.capture_rows(conn)
     if not rows:
         return PassOutcome("done", "ok", "nothing to summarise")
@@ -339,6 +349,7 @@ def _curate(conn: sqlite3.Connection, *, root: Path, data_dir: Path, machine: st
     stopped = ""
     tried = reads = 0
     gone: list[str] = []  # not at the path their row recorded: `missing`, looked for again
+    ready: list[tuple[str, list]] = []  # (session, its captures in place), in order
     for sid in order:
         session = candidates[sid]
         present = [r for r in session if r.capture_id in placed]
@@ -360,6 +371,17 @@ def _curate(conn: sqlite3.Connection, *, root: Path, data_dir: Path, machine: st
         if failed[sid] >= RETRIES_A_DAY:
             held_back["retries"] += 1
             continue
+        ready.append((sid, present))
+    if ready and announce is not None:
+        announce(len(ready))  # before the first read: the wait is never silent
+
+    def stop() -> bool:
+        return interrupted() or (tried > 0 and spent())
+
+    for sid, present in ready:
+        if interrupted():
+            stopped = "interrupted"
+            break
         if tried:  # the first session ready is always done: every pass makes progress
             if tried >= PASS_SESSIONS_MAX:
                 stopped = "sessions"
@@ -372,9 +394,9 @@ def _curate(conn: sqlite3.Connection, *, root: Path, data_dir: Path, machine: st
                 break
         only = frozenset(r.capture_id for r in present)
         scan = curation_plan.own_captures(root, key, rows, only=only, listing=listing,
-                                          stop=spent if tried else None)
-        if scan.stopped:
-            stopped = "time"  # nothing of this session is written: it waits, whole
+                                          stop=stop)
+        if scan.stopped:  # nothing of this session is written: it waits, whole
+            stopped = "interrupted" if interrupted() else "time"
             break
         tried += 1
         reads += len(present)

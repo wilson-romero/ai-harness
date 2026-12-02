@@ -325,3 +325,195 @@ def test_a_slow_vault_in_real_time(conn, data_dir, vault, monkeypatch, delay, se
             break
     print(f"{delay * 1000:g} ms x {sessions}x{turns}: (seconds, digests) per pass {seen}")
     assert len(digests(vault)) == sessions
+
+
+# -- second review of #86, item 2: the wait at the opening is never silent, and Ctrl+C acts ------
+
+
+class Reads:
+    """Each file read of the curator: `delay` seconds of real time, and hooks run first."""
+
+    def __init__(self, monkeypatch, delay: float = 0.0):
+        self.delay = delay
+        self.count = 0
+        self.before: list = []
+        real = curation_plan.read_vault_file
+
+        def read(*args, **kwargs):
+            for hook in self.before:
+                hook(self.count)
+            self.count += 1
+            time.sleep(self.delay)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(curation_plan, "read_vault_file", read)
+
+
+def _plain(conn, data_dir, vault, lines):
+    import asyncio
+
+    from tests.shell_support import CountingProvider, ScriptedTerminal, make_conversation
+    from tests.unit.test_memory_curation_shell import NO_LIST
+
+    terminal = ScriptedTerminal(list(lines))
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, CountingProvider(),
+                                           vault=vault, environ=ENV,
+                                           mcp_config=lambda: NO_LIST)
+    return conversation, terminal, lambda: asyncio.run(conversation.run())
+
+
+SUMMARISING = "memory: summarising 1 closed session(s) into the vault (Ctrl+C stops it)"
+
+
+def test_the_line_comes_before_the_first_read_and_only_when_there_is_work(
+        conn, data_dir, vault, monkeypatch):
+    plant_session(conn, data_dir, vault, turns=3)
+    reads = Reads(monkeypatch)
+    shown_at_first_read: list[bool] = []
+    _, terminal, go = _plain(conn, data_dir, vault, ["/curate now"])
+    reads.before.append(lambda n: n == 0 and shown_at_first_read.append(
+        any(SUMMARISING in line for line in terminal.shown)))
+    go()
+    text = "\n".join(terminal.shown)
+    assert shown_at_first_read == [True]
+    assert text.index(SUMMARISING) < text.index("memory: curated 1 session(s)")
+    assert text.count("memory: summarising") == 1  # `/curate now` had nothing left to do
+
+
+def test_nothing_to_do_says_nothing_of_summarising(conn, data_dir, vault):
+    young = new_session(conn)
+    make_capture(conn, data_dir, vault, young)  # not closed yet: nothing is ready
+    _, terminal, go = _plain(conn, data_dir, vault, ["/curate now"])
+    go()
+    assert "summarising" not in "\n".join(terminal.shown)
+
+
+def _first_pass_only(real):
+    """The opening's pass runs; a later one does nothing (the test sees the opening alone)."""
+    calls: list[int] = []
+
+    def once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            return curation_flow.PassOutcome("skipped", "curate_off_env", "test")
+        return real(*args, **kwargs)
+
+    return once
+
+
+def test_ctrl_c_stops_the_first_session_within_one_read(conn, data_dir, vault, monkeypatch):
+    """A slow vault and a session of 100 captures: before, Ctrl+C acted only once the whole
+    session was read. Now the pass stops at the next read, writes nothing of the session,
+    resolves its `running` row, and a later pass writes exactly one digest."""
+    plant_session(conn, data_dir, vault, turns=100)
+    reads = Reads(monkeypatch)
+    conversation, terminal, go = _plain(conn, data_dir, vault, ["/curate now"])
+    at: list[int] = []
+
+    def ctrl_c(n: int) -> None:
+        if n == 5:
+            conversation.interrupt()  # what the SIGINT handler or the screen calls
+            at.append(n)
+
+    reads.before.append(ctrl_c)
+    with monkeypatch.context() as patch:
+        patch.setattr(curation_flow, "curate_pass", _first_pass_only(curation_flow.curate_pass))
+        go()
+    text = "\n".join(terminal.shown)
+    assert at == [5] and reads.count == 6  # the read under way ends; no other starts
+    assert ("memory: the curator stopped (Ctrl+C); nothing was half-written; 1 session(s) "
+            "wait for the next pass (/curate now)") in text
+    assert digests(vault) == [] and not list(vault.rglob(".harness-*"))
+    assert conn.execute("SELECT COUNT(*) FROM memory_curations WHERE kind = 'run' AND "
+                        "state = 'running'").fetchone()[0] == 0
+    reads.before.clear()
+    (written,) = run(conn, data_dir, vault).written
+    assert written.captures == 100 and len(digests(vault)) == 1
+
+
+async def test_the_full_screen_shows_the_line_while_it_reads_and_ctrl_c_stops_it(
+        tmp_path, vault, monkeypatch):
+    from harness.storage.database import open_database
+    from tests.tui_support import Tui
+    from tests.unit.test_memory_curation_shell import NO_LIST
+
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    own = open_database(data_dir)
+    try:
+        plant_session(own, data_dir, vault, turns=40)
+    finally:
+        own.close()
+    from textual.widgets import Static
+
+    from harness.shell.render import row_text
+    from harness.shell.tui import FoldBlock
+
+    def logged() -> str:
+        """Every harness row of the log, folded or not."""
+        return "\n".join(row_text(row) for block in tui.app.query(FoldBlock)
+                         for row in block.rows)
+
+    def indicator() -> str:
+        working = tui.app.query_one("#working", Static)
+        return str(working.render()) if working.display else ""
+
+    reads = Reads(monkeypatch, delay=0.1)  # 4 s for the session: the screen must not wait
+    tui = Tui(data_dir, arm_s=0.2, vault=vault, environ=ENV, mcp_config=lambda: NO_LIST)
+    async with tui.app.run_test(size=(100, 30)) as pilot:
+        # Under the log, where no fold hides it, while the captures are read.
+        await tui.until(pilot, lambda: "memory curator" in indicator())
+        assert "ctrl+c interrupts" in indicator()
+        assert SUMMARISING in logged() and "memory: curated" not in logged()
+        assert reads.count < 40
+        seen = reads.count
+        await pilot.press("ctrl+c")
+        await tui.until(pilot, lambda: "the curator stopped (Ctrl+C)" in logged())
+        assert reads.count <= seen + 3  # within a read or so of the key, not the 40
+        assert digests(vault) == []
+        await tui.until(pilot, lambda: indicator() == "")
+        reads.delay = 0.0
+        await tui.send(pilot, "/curate now")
+        await tui.until(pilot, lambda: "memory: curated 1 session(s)" in logged())
+        await tui.leave(pilot)
+    assert len(digests(vault)) == 1
+
+
+# -- second review of #86, item 3: the retries are counted by the LOCAL day ----------------------
+
+
+@pytest.fixture
+def five_hours_west():
+    """The process's local zone is UTC-5 for the test (POSIX only: `time.tzset`)."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("this system cannot change the process's zone (no time.tzset)")
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "COT5"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["TZ"]
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
+def test_the_retries_of_a_day_are_counted_by_the_local_day(
+        conn, data_dir, vault, monkeypatch, five_hours_west):
+    """15:00 and 22:00 local are the same day here, but two UTC days: three refusals in the
+    afternoon still hold the session at night."""
+    afternoon = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)  # 15:00 local, 1 Dec
+    night = datetime(2026, 12, 2, 3, 0, tzinfo=UTC)  # 22:00 local, still 1 Dec
+    stuck = plant_session(conn, data_dir, vault, turns=1,
+                          created=datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
+    tried = _refusing(monkeypatch, {str(stuck.session_id): "write_failed"})
+    for _ in range(curation_flow.RETRIES_A_DAY):
+        run(conn, data_dir, vault, now=afternoon)
+    assert len(tried) == 3
+    days = {row[0] for row in conn.execute(
+        "SELECT day FROM memory_curations WHERE kind = 'digest'")}
+    assert days == {"2026-12-01"}
+    outcome = run(conn, data_dir, vault, now=night)
+    assert dict(outcome.held_back) == {"retries": 1} and len(tried) == 3
