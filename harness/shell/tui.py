@@ -2000,14 +2000,19 @@ class HarnessApp(App[int]):
                                        line=True), group="copy", exit_on_error=False)
 
     def shown_text(self, which: str) -> str:
-        """The newest block shown before the line that asked (`last`), or every turn of the
-        session before it: what the person typed after `> `, then its blocks, whole even when
-        folded. The turns of `/copy` lines (their `running:` line, their outcome) are never
-        part of it, so a second `/copy` copies the same block again."""
+        """The model's last answer shown before the line that asked (`last`): the newest
+        block of kind REPLY, the provider's answer shown whole, never the harness lines
+        around it (memory, loop, capture) nor what a later command printed; before any
+        answer, the newest block shown. Or every turn of the session before it: what the
+        person typed after `> `, then its blocks, whole even when folded. The turns of
+        `/copy` lines (their `running:` line, their outcome) are never part of it, so a
+        second `/copy` copies the same block again."""
         turns = [turn for turn in self.session_log.turns
                  if _command_word(turn.line) != "/copy"]
         if which == "last":
-            block = next((turn.items[-1] for turn in reversed(turns) if turn.items), None)
+            blocks = [block for turn in reversed(turns) for block in reversed(turn.items)]
+            block = next((b for b in blocks if b.kind == REPLY), None) or \
+                next(iter(blocks), None)
             return _block_text(block) if block is not None else ""
         parts: list[str] = []
         for turn in turns:
