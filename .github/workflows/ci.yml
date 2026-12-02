@@ -63,6 +63,15 @@ jobs:
       - name: Install the locked environment
         run: uv sync --frozen
 
+      # tests/unit/test_workspace_run.py runs a child under a single-byte locale,
+      # en_US.ISO8859-1. macOS ships it; the Ubuntu image has only UTF-8 locales, and a missing
+      # locale falls back to C, where Python turns UTF-8 mode on by itself.
+      - name: "linux: add the single-byte locale the tests use"
+        if: runner.os == 'Linux'
+        run: |
+          sudo localedef -i en_US -f ISO-8859-1 en_US.ISO8859-1
+          test "$(LC_ALL=en_US.ISO8859-1 python3 -c 'import locale; print(locale.getpreferredencoding(False))')" = ISO-8859-1
+
       - name: "python: version"
         run: uv run python --version
 
