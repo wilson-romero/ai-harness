@@ -19,11 +19,11 @@ from harness.workspace.session import SEND_OFF
 from harness.workspace.write_flow import Asker
 from tests.plan_support import rows
 from tests.shell_support import CODE, ScriptedTerminal
-from tests.workspace_support import HOME_ENVIRON
+from tests.workspace_support import HOME_ENVIRON, run_environ
 
 KEY = b"k" * 32
 SESSION = "00000000-0000-4000-8000-000000000003"
-ENVIRON = {"PATH": str(Path(sys.executable).parent)}
+ENVIRON = run_environ(str(Path(sys.executable).parent))
 TOKEN = "ghp_" + "e" * 36
 SCRIPT = ("import pathlib\nn = len(list(pathlib.Path('.').glob('ran*.txt')))\n"
           f"pathlib.Path(f'ran{{n}}.txt').write_text('y')\nprint('salida {TOKEN}')\n")

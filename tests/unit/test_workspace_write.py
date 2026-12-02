@@ -246,6 +246,118 @@ def test_a_line_that_cannot_be_shown_as_it_is_is_refused(root, line, code):
                                           reads_of(root, "src/app.py"))) == code
 
 
+def _refusal(action) -> WorkspaceRefused:
+    with pytest.raises(WorkspaceRefused) as refused:
+        action()
+    return refused.value
+
+
+def test_crlf_line_ends_are_refused_with_a_reason_that_names_them(root):
+    """Windows run 14, C: a `--from` file saved with CRLF gave lines ending in CR, refused as
+    `invisible_in_content` by a message that never said why. Still refused, same code; the
+    detail names CRLF and what to do. Nothing is converted or written."""
+    lines = ["# Nota\r", "- sintetica\r"]
+    refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
+    assert refused.code == "invisible_in_content"
+    assert refused.detail.startswith(w.LINE_ENDS_LEAD)
+    assert "every line ends in a carriage return (CRLF line ends or a lone CR)" in refused.detail
+    assert "save it as UTF-8 and LF line ends" in refused.detail and "BOM" not in refused.detail
+    assert not (root.path / "docs" / "new.txt").exists()
+    edit = _refusal(lambda: w.prepare_edit(root, "src/app.py", [GREET], ["x\r"],
+                                           reads_of(root, "src/app.py")))
+    assert edit.code == "invisible_in_content" and "carriage return" in edit.detail
+
+
+# Review of #80: the bytes PowerShell 5.1 writes (a BOM and CRLF), a lone CR and mixed line
+# ends, each named for what it is from the file's own bytes; the lines alone say less.
+LINE_END_FILES = {
+    "crlf": (b"# Nota\r\n- x\r\n", ["CRLF (Windows) line ends"], ["BOM", "lone", "mixed"]),
+    "bom-crlf": (b"\xef\xbb\xbf# Nota\r\n- x\r\n",
+                 ["byte order mark (BOM)", "CRLF (Windows) line ends", "without a BOM"],
+                 ["lone", "mixed"]),
+    "bom-lf": (b"\xef\xbb\xbf# Nota\n- x\n", ["byte order mark (BOM)", "without a BOM"],
+               ["CRLF", "carriage"]),
+    "lone-cr": (b"# Nota\r", ["1 carriage return(s) with no line feed after (a lone CR)"],
+                ["CRLF", "BOM"]),
+    "mixed": (b"# Nota\r\n- x\n", ["mixed line ends (1 CRLF, 1 LF)"], ["BOM", "lone"]),
+    "lone-cr-and-crlf": (b"# Nota\r\n- x\r", ["lone CR", "CRLF (Windows) line ends"], ["BOM"]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LINE_END_FILES))
+def test_the_file_s_bytes_say_which_line_ends_and_bom_it_has(name):
+    raw, said, unsaid = LINE_END_FILES[name]
+    lines = w.view_lines(raw.decode("utf-8"))
+    detail = w.line_end_detail(lines, raw)
+    assert detail is not None
+    for words in said:
+        assert words in detail, (name, detail)
+    for words in unsaid:
+        assert words not in detail, (name, detail)
+
+
+@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf\xef\xbb\xbfa\r\n", b"\xef\xbb\xbfa\xef\xbb\xbf\r\n"],
+                         ids=["two-boms", "bom-inside"])
+def test_a_second_bom_is_never_hidden_under_the_line_ends_message(raw):
+    """Second review of #80 (R9): only one BOM at the very start is a line-end fact; any
+    other U+FEFF keeps the plain message, from the lines and from the file's bytes."""
+    lines = w.view_lines(raw.decode("utf-8"))
+    refused = _refusal(lambda: w.check_lines(lines))
+    assert refused.code == "invisible_in_content"
+    assert refused.detail == "line 1 of the new content cannot be shown as it would be written"
+    assert w.line_end_detail(lines, raw) is None
+
+
+def _develop_code(lines) -> str | None:
+    """The refusal code `check_lines` gave before #80 (the first refused line's), or None."""
+    from harness.mcp.plan import string_refusal
+
+    for line in lines:
+        reason = string_refusal(line)
+        if reason is not None:
+            return w._LINE_CODES[reason]
+    return None
+
+
+@pytest.mark.parametrize("raw", [
+    *(raw for raw, _, _ in LINE_END_FILES.values()),
+    b"# Nota\n- x\n", b"a\tb\r\n", b"a\r\nb\xe2\x80\xae\r\n", b"retorno\rsuelto\n",
+    b"a\r\r\n", b"\xef\xbb\xbf\xef\xbb\xbfa\n", b"e\xcc\x81\r\n", b"a\r\n\x00\r\n",
+    b"\xef\xbb\xbfa\tb\r\n", b"\r\n", b"a\xe2\x80\xa8b\r\n",
+], ids=lambda raw: raw.hex())
+def test_the_verdict_and_its_code_are_those_of_before(raw):
+    """Review of #80: the words change, never the verdict: every input is refused (or not)
+    with the same code as before the change."""
+    lines = w.view_lines(raw.decode("utf-8"))
+    try:
+        w.check_lines(lines)
+        code = None
+    except WorkspaceRefused as refused:
+        code = refused.code
+    assert code == _develop_code(lines)
+
+
+@pytest.mark.parametrize("lines", [
+    ["a\r", "b‮"],  # another invisible character besides the CRs
+    ["a\r", "c\tb"],  # a tab
+    ["retorno\rsuelto"],  # a CR inside a line, not at its end
+    ["a\r\r"],  # two CRs: one is not a line end
+    ["a\r", "‮b\r"],  # a bidi character in a line that also ends in CR
+])
+def test_any_other_invisible_character_keeps_the_plain_refusal(root, lines):
+    refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
+    assert refused.code == "invisible_in_content"
+    assert "CRLF" not in refused.detail
+    assert "cannot be shown as it would be written" in refused.detail
+
+
+def test_crlf_with_a_credential_or_a_non_nfc_line_is_not_called_crlf(root):
+    key = builder.fake_aws_key()
+    for lines in (["a\r", f"key = {key}\r"], ["a\r", "é\r"]):
+        refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
+        assert "CRLF" not in refused.detail, lines
+
+
 def test_a_credential_in_the_new_content_is_refused_never_masked(root):
     key = builder.fake_aws_key()
     assert code_of(lambda: w.prepare_write(root, "docs/new.txt", [f"key = {key}"])) \

@@ -158,7 +158,8 @@ def test_a_batch_file_is_never_a_tool(tmp_path):
     assert locate(BY_NAME["xclip"], search) is None
 
 
-def test_pbcopy_and_clip_come_only_from_their_system_folder(tmp_path):
+def test_pbcopy_and_clip_come_only_from_their_system_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(clipboard, "SYSTEM_ROOT_DIR", None)  # its own planted SYSTEMROOT
     folder = tmp_path / "bin"
     _program(folder, "pbcopy")
     _program(folder, "clip")
@@ -210,6 +211,109 @@ def test_no_test_reaches_the_system_pbcopy():
     assert Search().usr_bin == clipboard.USR_BIN_DIR != "/usr/bin"
     assert search_at_start().usr_bin == clipboard.USR_BIN_DIR
     assert locate(BY_NAME["pbcopy"], Search()) is None
+
+
+def _windows_root(tmp_path: Path) -> Path:
+    """A Windows-shaped system folder with a `clip.exe` that runs: the real lookup's target,
+    simulated on any system."""
+    root = tmp_path / "Windows"
+    _program(root / "System32", "clip.exe")
+    return root
+
+
+def test_no_test_reaches_the_system_clip_even_with_systemroot_set(tmp_path, monkeypatch):
+    """Windows run 15: the guard used to delete SYSTEMROOT. It now points the lookup of
+    `clip` at an empty folder of the suite, so a search from the real environment, which on
+    Windows holds SYSTEMROOT, never finds the real `clip.exe`; the variable stays set."""
+    root = _windows_root(tmp_path)
+    monkeypatch.setenv("SYSTEMROOT", str(root))
+    assert clipboard.SYSTEM_ROOT_DIR is not None and Path(clipboard.SYSTEM_ROOT_DIR) != root
+    # The real environment, as the screen takes it, without PATH: on PATH are `wl-copy` and
+    # `xclip`, which this test is not about (second review of #80; the guard covers them).
+    search = search_at_start({k: v for k, v in os.environ.items() if k != "PATH"})
+    assert search.system_root == clipboard.SYSTEM_ROOT_DIR
+    assert locate(BY_NAME["clip"], search) is None
+    assert search.env["SYSTEMROOT"] == str(root)  # still handed to a tool it might start
+    seen: list[str] = []
+    board = Clipboard(search=search, run=lambda tool, data, s, refused: (
+        seen.append(tool.name), clipboard._run(tool, data, s, refused))[1])
+    assert to_clipboard("x", board) is not None and "clip" in seen  # tried, found nothing
+    # control: without the guard the same search finds the planted `clip.exe`
+    monkeypatch.setattr(clipboard, "SYSTEM_ROOT_DIR", None)
+    assert locate(BY_NAME["clip"], search_at_start({"SYSTEMROOT": str(root)})) == \
+        root / "System32" / "clip.exe"
+
+
+def _search_finding(tool: Tool, folder: Path) -> tuple[Search, Path]:
+    """A search that finds `tool` as a program planted in `folder`, whatever its kind; the
+    program's path. A kind the table gains later fails here until the guard's test knows it."""
+    if tool.where == clipboard.USR_BIN:
+        program, search = folder / tool.name, Search(usr_bin=str(folder))
+    elif tool.where == clipboard.SYSTEM32:
+        program, search = folder / "System32" / f"{tool.name}.exe", Search(system_root=str(folder))
+    elif tool.where == clipboard.ON_PATH:
+        program, search = folder / tool.name, Search(entries=(str(folder),))
+    else:
+        raise AssertionError(f"a kind of tool the guard's test does not know: {tool.where}")
+    return search, program
+
+
+@pytest.mark.parametrize("tool", TOOLS, ids=lambda tool: tool.name)
+def test_no_test_can_start_any_tool_of_the_table_outside_its_own_folders(tool, tmp_path,
+                                                                        _no_real_clipboard):
+    """Second review of #80: the suite's guard covers every tool of the table, not one by
+    one: each, found where a system would have it (a folder outside the suite's own temporary
+    folders, standing in for /usr/bin, System32 or a PATH entry), is never started, by the
+    runner or by `to_clipboard`, and the test that tried fails. The control: the lookup does
+    find it (the runner tests below start a program planted in the suite's folders)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as outside:
+        folder = Path(outside)
+        assert not str(Path(os.path.realpath(folder))).startswith(str(_no_real_clipboard.allowed))
+        search, program = _search_finding(tool, folder)
+        marker = folder / "ran"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text(f"#!{sys.executable}\nopen({str(marker)!r}, 'w').write('ran')\n",
+                           encoding="utf-8")
+        program.chmod(0o755)
+        assert locate(tool, search) == program  # the control: it is found
+        with pytest.raises(AssertionError, match="real clipboard tool"):
+            clipboard._run(tool, b"x", search, ())
+        with pytest.raises(AssertionError, match="real clipboard tool"):
+            to_clipboard("x", Clipboard(search=search))
+        assert not marker.exists()
+        assert _no_real_clipboard.reached == [str(program)] * 2
+        _no_real_clipboard.reached.clear()  # this test's own attempts, not a failure
+
+
+INNER = """
+import os, subprocess, sys
+
+def test_inner():
+    assert os.environ.get("SYSTEMROOT") == "C:\\\\Windows-synthetic"
+    done = subprocess.run([sys.executable, "-c",
+                           "import os; print(os.environ.get('SYSTEMROOT', 'MISSING'))"],
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "C:\\\\Windows-synthetic"
+"""
+
+
+def test_the_guard_leaves_systemroot_for_the_children(tmp_path):
+    """Windows run 15: the guard deleted SYSTEMROOT, and on Windows every child started from
+    `os.environ` died (WinError 10106; Node's `entropy source strength too weak`). A pytest of
+    its own, with SYSTEMROOT set from its start as on Windows and this suite's conftest (so
+    the autouse guard runs), checks that a test and a child it starts still see it."""
+    from tests.conftest import REPO_ROOT
+
+    test = tmp_path / "test_inner_systemroot.py"
+    test.write_text(INNER, encoding="utf-8", newline="\n")
+    env = {**os.environ, "SYSTEMROOT": "C:\\Windows-synthetic"}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "-p", "tests.conftest", "--rootdir", str(tmp_path), str(test)],
+                          cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 passed" in done.stdout
 
 
 # -- the runner, with the test's own program -------------------------------------------------------

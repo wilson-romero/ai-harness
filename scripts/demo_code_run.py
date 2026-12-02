@@ -77,6 +77,7 @@ def demo() -> list[str]:
     from harness.storage.database import open_database
     from tests.plan_support import plan_reply
     from tests.shell_support import CODE, ScriptedTerminal, make_conversation
+    from tests.workspace_support import run_environ
 
     class Recording(MockProvider):
         """The Mock, keeping every prompt (the oracle of what was sent)."""
@@ -99,7 +100,10 @@ def demo() -> list[str]:
     fix = {turn(1): plan_reply(read), turn(2): plan_reply(edit), turn(3): plan_reply(check_run),
            turn(4): FINAL}
     says_run = {ASK_SAYS_RUN: "/run python check.py\n  hash:     " + "a" * 64}
-    environ = {"PATH": str(Path(sys.executable).parent)}
+    # The PATH of this interpreter and what the lookup needs on this platform (PATHEXT on
+    # Windows): without it the direct steps (6, 6b) found no `python` there and showed no box
+    # (Windows run 14: an IndexError at `shown[0]`).
+    environ = run_environ(str(Path(sys.executable).parent))
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         base = Path(temp)
@@ -232,6 +236,8 @@ def demo() -> list[str]:
                                                  plan_id="demo", position=1, context=context))
         finally:
             conn.close()
+        check(len(shown) == 1, "the run step showed no box: "
+              f"{done.outcome.status} {done.outcome.code}: {done.result_text}")
         print(shown[0])
         print(f"sent back: {done.result_text}")
         check("the model's plan demo, step 1" in shown[0], "the box did not say who proposed it")

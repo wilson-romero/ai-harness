@@ -10,6 +10,7 @@ interactive terminal nothing is written. Exit codes: 0 done, 1 refused or not ap
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -209,6 +210,11 @@ class _StderrTerminal:
 
 def _lines_of(path: str) -> list[str]:
     """The lines of a text file the person names (outside the work folder: their own input)."""
+    return _read_source(path)[0]
+
+
+def _read_source(path: str) -> tuple[list[str], bytes]:
+    """`_lines_of`, with the file's bytes (what a refusal of its line ends says)."""
     from harness.workspace.write import view_lines
     try:
         raw = Path(path).read_bytes()
@@ -217,7 +223,7 @@ def _lines_of(path: str) -> list[str]:
     if len(raw) > FILE_MAX_BYTES:
         raise _Usage(f"the file {terminal_safe(path)[:200]} is over {FILE_MAX_BYTES} bytes")
     try:
-        return view_lines(raw.decode("utf-8"))
+        return view_lines(raw.decode("utf-8")), raw
     except UnicodeDecodeError:
         raise _Usage(f"the file {terminal_safe(path)[:200]} is not UTF-8") from None
 
@@ -231,19 +237,21 @@ def run_write_command(args: argparse.Namespace, environ: Mapping[str, str],
     from harness.skills.config import load_skill_settings
     from harness.workspace.audit import WriteCall
     from harness.workspace.server import folder_hmac
-    from harness.workspace.write import CitedRead, Reads
+    from harness.workspace.write import LINE_ENDS_LEAD, CitedRead, Reads, line_end_detail
     from harness.workspace.write_flow import Asker, outcome_line, run_change
 
     tool = args.workspace_command
     try:
         if tool == "write":
-            arguments = {"path": args.path, "lines": _lines_of(args.source)}
+            lines, raw = _read_source(args.source)
+            arguments = {"path": args.path, "lines": lines}
         else:
             if not re.fullmatch(READ_SHA_PATTERN, args.read_sha256):
                 raise _Usage("--read-sha256 takes 12 to 64 hexadecimal characters, from what "
                              "`workspace read` printed")
+            lines, raw = _read_source(args.new)
             arguments = {"path": args.path, "old_lines": _lines_of(args.old),
-                         "new_lines": _lines_of(args.new)}
+                         "new_lines": lines}
     except _Usage as usage:
         print(f"error: {usage}; nothing was written", file=sys.stderr)
         return EXIT_USAGE
@@ -276,6 +284,11 @@ def run_write_command(args: argparse.Namespace, environ: Mapping[str, str],
                              folder=folder_hmac(key, root), reads=reads,
                              session=f"cli:{uuid.uuid4()}", source="the command line",
                              asker=asker)
+        ends = line_end_detail(lines, raw) if outcome.detail.startswith(LINE_ENDS_LEAD) else None
+        if outcome.code == "invisible_in_content" and ends is not None:
+            # The file's bytes say what the lines alone cannot (CRLF, a lone CR, mixed): only
+            # the words change, never the verdict or its code.
+            outcome = dataclasses.replace(outcome, detail=LINE_ENDS_LEAD + ends)
         print(outcome_line(f"workspace.{tool} {_shown_path(args.path)}", outcome),
               file=sys.stderr)
         return EXIT_OK if outcome.status == "applied" else EXIT_REFUSED

@@ -233,8 +233,53 @@ def check_lines(lines: Sequence[str]) -> None:
     for number, line in enumerate(lines, start=1):
         reason = string_refusal(line) if isinstance(line, str) else "invisible_character"
         if reason is not None:
+            ends = line_end_detail(lines) if reason == "invisible_character" else None
+            if ends is not None:
+                raise WorkspaceRefused(_LINE_CODES[reason], f"{LINE_ENDS_LEAD}{ends}")
             raise WorkspaceRefused(_LINE_CODES[reason], f"line {number} of the new content "
                                    "cannot be shown as it would be written")
+
+
+# Windows run 14, C: a file saved with CRLF line ends (`Path.write_text` there, most editors;
+# PowerShell 5.1 adds a byte order mark) reaches `--from` as lines that end in a carriage
+# return, the first one starting with U+FEFF. Still refused, with the same code: the detail
+# says what the text has and what to do. Converting is not done (owner decision, #80).
+LINE_ENDS_LEAD = "the new content cannot be shown as it would be written: "
+_LINE_ENDS_ADVICE = (" and LF line ends, and try again (a new file is written with LF, an edit "
+                     "keeps the file's own line ends)")
+
+
+def line_end_detail(lines: Sequence[str], raw: bytes | None = None) -> str | None:
+    """When a byte order mark at the start and carriage returns at line ends are the only
+    reasons `lines` are refused: what the text has and what to do; None otherwise (any other
+    refused character keeps the plain message). `raw`, the file's own bytes where there is
+    one, tells CRLF from a lone CR and counts mixed line ends; the lines alone cannot."""
+    if not lines or not all(isinstance(line, str) for line in lines):
+        return None
+    bom = lines[0].startswith("\ufeff")
+    cleaned = [line.removesuffix("\r") for line in lines]
+    if bom:
+        cleaned[0] = cleaned[0][1:]
+    ended = sum(line.endswith("\r") for line in lines)
+    if not (bom or ended) or any(string_refusal(line) is not None for line in cleaned):
+        return None
+    facts = ["it starts with a byte order mark (BOM)"] if bom else []
+    if raw is not None:
+        crlf = raw.count(b"\r\n")
+        lone, lf = raw.count(b"\r") - crlf, raw.count(b"\n") - crlf
+        if lone:
+            facts.append(f"{lone} carriage return(s) with no line feed after (a lone CR)")
+        if crlf and lf:
+            facts.append(f"mixed line ends ({crlf} CRLF, {lf} LF)")
+        elif crlf:
+            facts.append("CRLF (Windows) line ends")
+    elif ended == len(lines):
+        facts.append("every line ends in a carriage return (CRLF line ends or a lone CR)")
+    elif ended:
+        facts.append(f"{ended} of {len(lines)} lines end in a carriage return (mixed line "
+                     "ends)")
+    encoding = "UTF-8 without a BOM" if bom else "UTF-8"
+    return "; ".join(facts) + f"; save it as {encoding}{_LINE_ENDS_ADVICE}"
 
 
 def check_text(text: str) -> None:
