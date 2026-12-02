@@ -70,6 +70,10 @@ Por cada resumen escrito, el curador SHALL añadir una línea de como mucho 400 
 - **WHEN** `Memoria/contexto-reciente.md` acaba en una sección de ayer y se resume una sesión
 - **THEN** el fichero empieza con exactamente los bytes que tenía y acaba en `## <hoy>` y una línea que empieza por `- (ai-harness)`
 
+#### Scenario: Su curador reescribe el fichero a la vez
+- **WHEN** entre la escritura de la línea del harness y su comprobación otro proceso sustituye `Memoria/contexto-reciente.md` por el contenido que tenía antes
+- **THEN** el fichero queda como lo dejó ese proceso, la línea del harness no se vuelve a escribir y `/curate` dice `1 context line(s) lost`
+
 #### Scenario: Dos resúmenes el mismo día
 - **WHEN** se resumen dos sesiones en la misma pasada
 - **THEN** hay un solo encabezado `## <hoy>` nuevo y dos líneas debajo
@@ -171,11 +175,15 @@ La línea al abrir SHALL decir si las sesiones cerradas se resumen en el vault s
 - **THEN** salen dos líneas que empiezan por `cur-` con su ruta, y el vault no cambia
 
 ### Requirement: Retirar una nota del harness con una caja
-`/forget <id>` SHALL mostrar en una caja la ruta y el principio de la nota del harness con ese identificador y, solo con la aprobación, SHALL moverla al archivo sin borrarla; SHALL NOT mover nada si sus bytes ya no casan con su fila, y SHALL decir que una línea de contexto reciente no se retira.
+`/forget <id>` SHALL mostrar en una caja la ruta y el principio de la nota del harness con ese identificador y, solo con la aprobación, SHALL moverla al archivo sin borrarla; SHALL NOT mover nada si sus bytes ya no casan con su fila, SHALL decir que una línea de contexto reciente no se retira, y al retirar una lección SHALL decir que en una máquina cuyo sistema comparte `Lecciones/` por un hub la copia del hub no se retira.
 
 #### Scenario: Retirar un resumen
 - **WHEN** la persona escribe `/forget cur-…` de un resumen y aprueba la caja
 - **THEN** el resumen está en `…/harness/archivo/olvidado/` con los mismos bytes y `memory.search` ya no lo encuentra
+
+#### Scenario: Retirar una lección
+- **WHEN** la persona escribe `/forget cur-…` de una lección y aprueba la caja
+- **THEN** la lección está en `Memoria/Archivo/harness/lecciones/` con los mismos bytes y la línea de resultado avisa de que el hub de conocimiento puede devolver su copia
 
 #### Scenario: Sin aprobar
 - **WHEN** la persona escribe `/forget cur-…` y rechaza la caja

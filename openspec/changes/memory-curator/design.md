@@ -52,12 +52,12 @@ Del 2026-11-29 (`memory-recall`, decisiones 3 y 1–4 de «Decisiones del dueño
 - El único modelo es **una página web** compartida con la conversación de la persona: un curador con modelo en segundo plano competiría por la misma página (no hay dos turnos a la vez), y cada destilado cuesta 7–15 s y cuota de la cuenta. Su sistema, con un modelo de API, ya tuvo que poner huecos de 10 y 30 min y un `flock` por coste (tabla «Context»).
 - Lo determinista se prueba entero con el Mock y el vault sintético; los agentes nunca abren la página real.
 - Un curador sin modelo **no amplifica** una inyección: no hay un modelo leyendo capturas no confiables y decidiendo qué escribir; copia, con reglas fijas, texto de la persona y hechos que el harness vio (D9).
-- Mantiene la decisión 1 del dueño para todo lo que no cuesta nada (resumen, contexto, archivo); lo que cuesta un envío lo pide la persona. Que eso sea así es la **pregunta abierta 1**.
+- Mantiene la decisión 1 del dueño para todo lo que no cuesta nada (resumen, contexto, archivo); lo que cuesta un envío lo pide la persona. Así lo decidió el dueño (decisión 1 del 2026-12-01).
 
 **Alternativas consideradas y rechazadas.**
 - *El mismo proveedor, en la misma conversación, al cerrar la sesión* (la hoja de ruta de `memory-recall`): el harness no sabe cuándo «cierra» una sesión (se cierra la terminal); la pregunta queda en la conversación de la persona y la ensucia; el modelo destila desde un contexto que incluye todo lo que leyó, inyecciones incluidas.
-- *El mismo proveedor, en una conversación aparte, automático al abrir o una vez al día*: 7–15 s más en el arranque, sin que la persona lo pida; gasta cuota en días de muchas sesiones; si falla, el arranque se retrasa. Queda como opción (b) de la pregunta 1.
-- *Solo determinista, sin modelo nunca en este corte*: no da lecciones («qué se aprendió»), que es la mitad de lo que el dueño llama aprender. Queda como opción (c).
+- *El mismo proveedor, en una conversación aparte, automático al abrir o una vez al día*: 7–15 s más en el arranque, sin que la persona lo pida; gasta cuota en días de muchas sesiones; si falla, el arranque se retrasa. Rechazada por el dueño (decisión 1 del 2026-12-01).
+- *Solo determinista, sin modelo nunca en este corte*: no da lecciones («qué se aprendió»), que es la mitad de lo que el dueño llama aprender. Rechazada por el dueño (decisión 1 del 2026-12-01).
 - *Lecciones por reglas* (p. ej., «una orden falló y luego pasó»): medido en su sistema como «aprendizajes por palabras clave» de la captura (`memoria-capture.sh`, líneas 98–160); da ruido, no lecciones. El resumen lleva esos hechos; la lección la escribe el modelo.
 
 **Impacto.** Spec `memory-curation`: «El curador sin modelo no hace ningún envío», «El destilado con el modelo solo lo pide la persona». Tareas: grupos 1–5 sin proveedor; grupo 8 con el Mock.
@@ -143,11 +143,11 @@ Una captura editada, plantada, copiada de otra máquina o con bytes cambiados (u
 
 **Alternativas consideradas y rechazadas.**
 - *Reescribir el fichero con el contenido viejo más la viñeta y un `rename` atómico* (la propuesta de la hoja de ruta para `MEMORY.md`): entre comprobar el hash y sustituir hay una ventana en la que una edición de su curador se **pierde**; perder bytes suyos es peor que perder una viñeta propia. En Windows, sustituir un fichero abierto falla de forma distinta que en macOS.
-- *Un fichero propio `Memoria/contexto-reciente-harness.md`*: ni su `memoria-load.sh` ni el arranque del harness lo leen; habría que cambiar los dos. Es la opción (b) de la **pregunta abierta 2**.
+- *Un fichero propio `Memoria/contexto-reciente-harness.md`*: ni su `memoria-load.sh` ni el arranque del harness lo leen; habría que cambiar los dos. Rechazada por el dueño (decisión 2 del 2026-12-01).
 - *Insertar bajo la fecha de la sesión, no de hoy*: es insertar en medio (editar), y su carga toma la última sección: una fecha vieja al final rompería el orden.
 - *Con fragmentos del modelo*: pondría texto del modelo en lo que se inyecta solo.
 
-**Impacto.** Spec: «El contexto reciente solo crece por el final», «Lo que se carga solo nunca lleva texto del modelo». Escritor: `append_context`, con su test de estructura y su fila en la lista de primitivas. Pregunta abierta 2.
+**Impacto.** Spec: «El contexto reciente solo crece por el final», «Lo que se carga solo nunca lleva texto del modelo». Escritor: `append_context`, con su test de estructura y su fila en la lista de primitivas. Decisión 2 del dueño, con el riesgo de la línea perdida aceptado.
 
 ### D6. Rotación: las capturas resumidas se archivan, nunca se borran
 
@@ -162,8 +162,8 @@ Una captura editada, plantada, copiada de otra máquina o con bytes cambiados (u
 **Por qué.** Lo pidió el dueño («dejan de buscarse y se archivan, nunca se borran en silencio»). Dentro de la capa cruda (`projects/`, `daily/`), que su Sueño nunca modifica (regla dura 2), y en una subcarpeta del harness, que su curador no lista. Lo buscable queda acotado: un resumen por sesión en lugar de hasta 100 capturas. Enlace duro y retirada funcionan igual en macOS y en NTFS.
 
 **Alternativas consideradas y rechazadas.**
-- *A `Memoria/Archivo/harness/`*: el lector ya salta `Memoria/Archivo/`, pero es la zona de su Sueño (`apply_dream_moves`) y del archivo de su contexto; mezclar el archivo crudo del harness con el suyo cruza la propiedad de capas. Opción (b) de la **pregunta abierta 3**.
-- *Dejarlas donde están y excluirlas de la búsqueda por SQLite*: la carpeta crece sin fin y su `_index.md` y su recuento siguen contándolas; además el recorrido tendría que consultar la base de datos. Opción (c).
+- *A `Memoria/Archivo/harness/`*: el lector ya salta `Memoria/Archivo/`, pero es la zona de su Sueño (`apply_dream_moves`) y del archivo de su contexto; mezclar el archivo crudo del harness con el suyo cruza la propiedad de capas. Rechazada por el dueño (decisión 3 del 2026-12-01).
+- *Dejarlas donde están y excluirlas de la búsqueda por SQLite*: la carpeta crece sin fin y su `_index.md` y su recuento siguen contándolas; además el recorrido tendría que consultar la base de datos. Rechazada por el dueño (decisión 3).
 - *Borrar tras N días*: el dueño lo descartó («nunca se borran en silencio»).
 - *`os.rename`*: en POSIX sustituye un destino existente sin avisar.
 
@@ -180,7 +180,7 @@ Una captura editada, plantada, copiada de otra máquina o con bytes cambiados (u
 | `write_digest` (crear) | `projects/P/sessions/harness/<resumen>` o `daily/harness/<resumen>` | `curation_flow`, solo |
 | `append_context` (añadir; crear si falta) | `Memoria/contexto-reciente.md` | `curation_flow`, solo |
 | `archive_note` (enlace + retirar) | `<carpeta de captura>/archivo/AAAA-MM/`; con `/forget`, `<carpeta de captura>/archivo/olvidado/` o `Memoria/Archivo/harness/lecciones/` | `curation_flow`; `/forget`, tras su caja |
-| `write_lesson` (crear) | `Lecciones/AAAA-MM-DD-<slug>-<id8>.md` (pregunta 4) | `/curate distill`, solo |
+| `write_lesson` (crear) | `Lecciones/AAAA-MM-DD-<slug>-<id8>.md` (decisión 4 del dueño) | `/curate distill`, solo |
 
 **Nunca**: `Memoria-CC/` (ninguna nota, ni `MEMORY*.md`), `Memoria/preferencias.md`, `perfil.md`, `personas.md`, `proyectos-activos.md`, `Memoria/Archivo/` (salvo su subcarpeta propia `harness/lecciones/`, solo con `/forget`), `Memoria/Suenos/`, `_index.md`, `_project.md`, `daily/AAAA-MM-DD.md`, `agents/`, `Lecciones/_INDEX.md`, `Decisiones/` (las decisiones van por la caja de siempre: D16). Nunca edita, mueve ni borra una nota que no escribió el harness o cuyos bytes cambiaron. Nunca `origin: owner`, nunca una fila en `memory_notes`.
 
@@ -291,7 +291,7 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 
 **Por qué.** «Una manera de revisar y retirar» es la pieza que hace aceptable lo automático. Una caja por nota: la pide la persona y es una escritura que retira conocimiento.
 
-**Límite (lecciones y el hub).** `Lecciones/` se une entre máquinas personales con `copy --ignore-existing`: una lección movida en local **vuelve** en el siguiente pull del hub. En una máquina con hub, `/forget` de una lección mueve la copia local y avisa de que el hub la devolverá («retirar conocimiento compartido es vaciarlo y dejar lápida»: eso sería editar, fuera de este corte). Por eso la lección olvidada va a `Memoria/Archivo/harness/` (por máquina, que el lector salta) y no a otra carpeta de `Lecciones/`. Ver pregunta abierta 4.
+**Límite (lecciones y el hub).** `Lecciones/` se une entre máquinas personales con `copy --ignore-existing`: una lección movida en local **vuelve** en el siguiente pull del hub. En una máquina con hub, `/forget` de una lección mueve la copia local y avisa de que el hub la devolverá («retirar conocimiento compartido es vaciarlo y dejar lápida»: eso sería editar, fuera de este corte). Por eso la lección olvidada va a `Memoria/Archivo/harness/` (por máquina, que el lector salta) y no a otra carpeta de `Lecciones/`. El dueño aceptó este límite (decisión 4 del 2026-12-01).
 
 **Alternativas consideradas y rechazadas.** *`/memory forget`*: choca con `/memory TERMS`. *Sin caja*: retirar es escribir; la única escritura sin caja que el dueño eligió es la automática. *Borrar*: nunca.
 
@@ -310,12 +310,12 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 **Por qué.** La regla sola le dice al modelo *cómo*; sin saber que hay algo, el modelo no busca (diagnóstico de `memory-recall`). Buscar siempre antes de cada pregunta costaría una vuelta en cada pregunta. Las pistas le dicen *que hay algo* sin gastar un envío; cuando no hay nada, no cuestan.
 
 **Alternativas consideradas y rechazadas.**
-- *Solo la regla*: ya existe en esencia y el dueño dice que no basta. Opción (b) de la **pregunta abierta 5**.
+- *Solo la regla*: ya existe en esencia y el dueño dice que no basta. Rechazada por el dueño (decisión 5 del 2026-12-01).
 - *Que el harness lea la nota y la mande entera*: 3 notas pueden ser 9 KB por pregunta sin que el modelo las pida.
 - *Una vuelta de `memory.search` forzada en cada pregunta*: 7–15 s por pregunta, también triviales.
 - *Pistas con fragmentos del cuerpo*: más bytes y más superficie de inyección; el título y la ruta bastan para decidir leer.
 
-**Impacto.** Delta `memory-recall`: «La regla de memoria dice cuándo buscar», «Las pistas de la memoria». Fixture y tests del grupo 7. Pregunta abierta 5.
+**Impacto.** Delta `memory-recall`: «La regla de memoria dice cuándo buscar», «Las pistas de la memoria». Fixture y tests del grupo 6 de `tasks.md`. Decisión 5 del dueño, con el riesgo de los títulos aceptado.
 
 ### D16. Destilar con el modelo: `/curate distill`
 
@@ -334,7 +334,7 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 - *Escribir decisiones sin caja*: ampliaría una escritura que hoy tiene caja sin decisión del dueño.
 - *Reusar la conversación de la persona*: ver D1.
 
-**Impacto.** Spec: «El destilado con el modelo solo lo pide la persona», «Una lección sin evidencia literal no se escribe». Escritor: `write_lesson`. Preguntas abiertas 1 y 4.
+**Impacto.** Spec: «El destilado con el modelo solo lo pide la persona», «Una lección sin evidencia literal no se escribe». Escritor: `write_lesson`. Decisiones 1 y 4 del dueño.
 
 ### D17. Windows, dos terminales y varias máquinas
 
@@ -342,7 +342,7 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 - **Mismo código**: `os.open` con `O_EXCL` y `O_APPEND`, `os.link`, `os.unlink`, `os.mkdir`, `os.fstat`; sin `fcntl`, `msvcrt` ni ramas por plataforma. En Windows, abrir para añadir un fichero que otro proceso tiene abierto sin compartir escritura falla: `write_failed`, reintentable.
 - **Dos terminales** del mismo directorio de datos: la fila `running` (D3) serializa; los resúmenes tienen nombres únicos.
 - **Varias máquinas en un vault sincronizado**: cada una solo cura y mueve **sus** capturas (fila y clave local), así que nunca mueve una captura de otra. Los resúmenes tienen nombres únicos. `Memoria/contexto-reciente.md` es por máquina en su sistema («Memoria/ nunca cruza»); si dos máquinas comparten un vault por OneDrive y las dos añaden, el sincronizador puede dejar una copia en conflicto, que su Sueño pone en cuarentena (`Memoria/Archivo/conflictos/`); su documentación ya dice que no se comparta un vault entre máquinas.
-- **Lecciones y el hub**: ver D14 y pregunta 4.
+- **Lecciones y el hub**: ver D14 y la decisión 4 del dueño (riesgo aceptado).
 
 **Por qué.** Lo que `memory-capture` D7 ya probó, más las dos primitivas nuevas, que también existen igual en NTFS.
 
@@ -361,10 +361,10 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 | **D1** Lo puro y el registro | `curator.py` (agrupar, resumen, viñeta), verificación por HMAC, migración 024, `memory curate --dry-run` (CLI, solo lectura: lo que escribiría) | No | — |
 | **D2** El resumen de sesión | `write_digest`, `curation_flow` (cuándo, topes, `running`, nunca lanza), `/curate`, `/curate now`, `HARNESS_MEMORY_CURATE`, línea al abrir, capa `resumen` y orden | Sí (crear) | D1 |
 | **D3** La rotación | `archive_note`, estados de archivo, reanudación, `memory.read` rechaza lo archivado; cierra 7.15 de `memory-capture` | Sí (mover) | D2 |
-| **D4** El contexto reciente | `append_context` (o lo que diga la pregunta 2) | Sí (añadir) | D2 |
+| **D4** El contexto reciente | `append_context` | Sí (añadir) | D2 |
 | **D5** Revisar y retirar | `/curate list`, `/forget` con caja | Sí (mover, con caja) | D3 |
 | **D6** Memoria primero | regla nueva, pistas locales, `/recall hints`, fixture de 10 preguntas, receta de medida | No | — (independiente) |
-| **D7** Destilar con el modelo | `distill.py`, `/curate distill`, `write_lesson`, decisiones por la caja | Sí (crear) | D2; preguntas 1 y 4 |
+| **D7** Destilar con el modelo | `distill.py`, `/curate distill`, `write_lesson`, decisiones por la caja | Sí (crear) | D2 |
 
 **Por qué.** Cada rebanada se fusiona sola y deja el sistema en un estado coherente: D1 no escribe nada; D2 sin D3 deja capturas y resúmenes juntos (la búsqueda los ordena); D6 no depende de las escrituras y puede ir primero si el dueño quiere medir antes.
 
@@ -390,16 +390,16 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 - **[Credenciales]** → D10. **Límite**: de mejor esfuerzo, como la captura; prosa libre pasa.
 - **[Llenado]** → topes de D3–D5 y D16.
 - **[Un curador del dueño y uno del harness a la vez]** → nunca las mismas rutas salvo `contexto-reciente.md`, donde solo el harness puede perder lo suyo (D5).
-- **[Corporativo hacia el hub personal]** Una lección destilada de una conversación con Copilot en `Lecciones/` de una máquina personal con hub sale de la máquina → pregunta 4; en su máquina `work` su sistema no une.
+- **[Corporativo hacia el hub personal]** Una lección destilada de una conversación con Copilot en `Lecciones/` de una máquina personal con hub sale de la máquina y `/forget` no la retira del hub → riesgo aceptado por el dueño (decisión 4); `/forget` lo avisa; en su máquina `work` su sistema no une.
 
 ## Risks / Trade-offs
 
-- [Una viñeta del harness se pierde cuando su curador reescribe `contexto-reciente.md`] → se cuenta y `/curate` lo dice; nunca se pierde un byte suyo. **Límite**: no se reescribe sola.
+- [Una viñeta del harness se pierde cuando su curador reescribe `contexto-reciente.md`] → se cuenta y `/curate` lo dice; nunca se pierde un byte suyo. **Riesgo aceptado** por el dueño (decisión 2 del 2026-12-01); no se reescribe sola.
 - [El arranque tarda más con muchas sesiones atrasadas] → 2 s y 20 sesiones por pasada; el resto en la siguiente.
 - [Resúmenes de sesiones cortas sin valor] («hola»/«ok») → se escriben igual (el dueño eligió «si hay duda, guarda» en su sistema); una sesión con un solo turno de menos de 20 B de mensaje y sin acciones no deja viñeta de contexto, sí resumen.
-- [Las pistas mandan títulos del vault en cada pregunta que coincide] → ≤ 600 B, títulos limpios; `/recall hints off`; ya aceptado que todo el vault viaja (decisión 5).
+- [Las pistas mandan títulos del vault en cada pregunta que coincide] → ≤ 600 B, títulos limpios; `/recall hints off`. **Riesgo aceptado** por el dueño (decisión 5 del 2026-12-01).
 - [Las pistas no aciertan] (palabras distintas para lo mismo) → la regla sigue diciendo que busque; embeddings, otra investigación.
-- [El hub de su sistema devuelve una lección olvidada] → D14, pregunta 4.
+- [El hub de su sistema devuelve una lección olvidada] → `/forget` lo avisa. **Riesgo aceptado** por el dueño (decisión 4 del 2026-12-01).
 - [El archivo crece en disco sin fin] → nunca se borra por decisión del dueño. **Límite**: sin purga en este corte.
 - [CRLF de un sincronizador] → la captura deja de casar con su HMAC y no se archiva (queda buscable como captura); se cuenta como `changed_outside`.
 
@@ -407,12 +407,12 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 
 `024_memory_curation.sql`: crea `memory_curations` y `memory_curation_sources`; añade `memory_captures.archived` (`no` para todas). No cambia ningún dato. Con la migración aplicada y `HARNESS_MEMORY_CURATE=off`, el harness se comporta como antes. Las capturas escritas antes de D1 se curan como cualquier otra si casan con su fila.
 
-## Open questions for the owner
+## Decisiones del dueño (2026-12-01)
 
-Cada una se contesta con una opción; la primera es la recomendada y es la que asumen las specs y las tareas. Otra respuesta cambia lo que se dice entre corchetes.
+El dueño contestó las cinco preguntas de este diseño el 2026-12-01, en el diálogo de preguntas, a través del coordinador. Eligió en las cinco la opción recomendada; las demás quedan solo como «Alternativas consideradas y rechazadas» de cada decisión. Los riesgos que aceptó, dichos claro:
 
-1. **¿Cuándo destila el modelo (lecciones)?** (a) **Solo cuando escribes `/curate distill`**; al abrir, una línea dice cuántas sesiones esperan; lo demás (resumen, contexto, archivo) es automático y sin envíos. (b) Automático una vez al día, al abrir la primera conversación del día, en una conversación aparte (7–15 s más ese arranque). (c) Ningún destilado con el modelo en el corte D. [Cambia D1, D16, la rebanada D7 y el escenario «El destilado con el modelo solo lo pide la persona».]
-2. **¿El harness añade una línea por sesión a tu `Memoria/contexto-reciente.md`?** (a) **Sí, solo al final, bajo `## <hoy>`, sin cambiar nada de lo que hay**, solo con lo que tecleaste y hechos (nunca texto de Copilot); si tu curador reescribe el fichero a la vez, se puede perder la línea del harness, nunca la tuya. (b) En un fichero propio, `Memoria/contexto-reciente-harness.md`, que tu `memoria-load.sh` no lee. (c) No escribir contexto en el corte D. [Cambia D5, la rebanada D4 y dos requisitos.]
-3. **¿Dónde van las capturas ya resumidas?** (a) **A `…/harness/archivo/AAAA-MM/` dentro de su propia carpeta, en la capa cruda que tu Sueño nunca toca**, en cuanto su sesión se resume. (b) A `Memoria/Archivo/harness/`, junto a lo que archiva tu Sueño. (c) Se quedan donde están y solo dejan de buscarse. [Cambia D6, la rebanada D3 y el delta de `memory-capture`.]
-4. **¿Dónde escribe `/curate distill` las lecciones?** (a) **En `Lecciones/AAAA-MM-DD-<slug>-<id8>.md` con el formato de tu sistema**, sabiendo que en una máquina personal con el hub de conocimiento salen de la máquina y `/forget` no las retira del hub (en tu máquina de trabajo tu sistema no une). (b) En una carpeta por máquina, `Memoria/harness/lecciones/`, que nunca cruza y que tu sistema no carga. [Cambia D7, D14, D16 y `write_lesson`.]
-5. **¿Las preguntas llevan «pistas de la memoria» calculadas en tu equipo?** (a) **Sí**: hasta 3 títulos y rutas de notas curadas que contienen las palabras de la pregunta, ≤ 600 B, sin envío extra; `/recall hints off` las apaga. (b) No: solo la regla nueva en las instrucciones. [Cambia D15, la rebanada D6 y el escenario de pistas.]
+1. **El modelo destila solo cuando la persona escribe `/curate distill`** (D1, D16). El resumen, el contexto y el archivo son automáticos y sin envíos; ningún destilado con el modelo corre solo, ni al abrir ni una vez al día.
+2. **El harness añade una línea por sesión al final de `Memoria/contexto-reciente.md`, bajo `## <hoy>`**, solo con lo que tecleó la persona y hechos, nunca texto del modelo (D5). **Riesgo aceptado:** si su propio curador reescribe el fichero a la vez (lee, el harness añade, su curador escribe lo que había leído), **la línea del harness se pierde**; nunca una suya. El harness no la vuelve a escribir; `/curate` cuenta las perdidas. Va en `SECURITY.md` y en el runbook (tarea 4.5).
+3. **Las capturas resumidas se mueven a `…/harness/archivo/AAAA-MM/`**, dentro de su propia carpeta de captura, en la capa cruda que su Sueño nunca toca (D6). Nunca se borran.
+4. **`/curate distill` escribe las lecciones en `Lecciones/AAAA-MM-DD-<slug>-<id8>.md`** con el formato de su sistema (D7, D16). **Riesgo aceptado:** en una máquina personal con el hub de conocimiento de su sistema (`sync-knowledge.sh`, unión con `copy --ignore-existing`), una lección, destilada de una conversación con Copilot, **sale de la máquina** hacia el hub y las otras máquinas personales, y `/forget` **no la retira del hub**: mueve la copia local y el siguiente pull la devuelve (D14). En la máquina `work` su sistema no une. Va en `SECURITY.md`, `docs/security/known-debt.md` y el runbook (tareas 5.4 y 7.5).
+5. **Cada pregunta lleva «pistas de la memoria»**: hasta 3 títulos y rutas de notas curadas, ≤ 600 B, calculadas en el equipo, sin envío extra; `/recall hints off` las apaga (D15). **Riesgo aceptado:** esos **títulos y rutas viajan al proveedor en cada pregunta que coincide**, aunque el modelo no lea la nota. Va en `SECURITY.md` y en el runbook (tarea 6.4).
