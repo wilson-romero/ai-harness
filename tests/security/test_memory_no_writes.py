@@ -29,8 +29,14 @@ no string there may name a statement that writes SQL or any PRAGMA. What it stil
 a statement built from pieces at run time (`"UP" + "DATE"`, `chr`, a decoded byte string), which
 the SELECT-only test catches only when it reaches `.execute` (a constant is required there); a
 write done by an object handed in from outside under a name that is not on these lists (a
-callback, a function of an allowed module that writes under another name). The fingerprints of the vault and of the data folder around each command
-are the behavioural answer to what the syntax cannot prove.
+callback); a writing helper of an allowed module imported under another name; a new connection
+opened from an object's class (`type(conn)(path)`); and, in `harness/memory/` where `strict`
+does not apply, a `.replace()` on a receiver that is not a path by its form. Refused since the
+second review of #79: any `.backup` (`conn.backup(...)` copies the database), and in
+`harness/memory/` a `.replace()` on a path by its form (`Path.replace(a, b)`, `(root / a)
+.replace(b)`, `Path(a).replace(b)`). The
+fingerprints of the vault and of the data folder around each command are the behavioural
+answer to what the syntax cannot prove.
 """
 
 from __future__ import annotations
@@ -100,7 +106,7 @@ READ_MODE_CHARS = set("rbt")
 CALLED_ONLY = {*WRITING_METHODS, "open", "replace", "execute", "executemany", "executescript"}
 SIDEWAYS_NAMES = {"__builtins__", "__loader__", "__spec__"}
 SIDEWAYS_ATTRIBUTES = {"modules", "__dict__", "__globals__", "__builtins__", "__code__",
-                       "__doc__", "__subclasses__", "__class__"}
+                       "__doc__", "__subclasses__", "__class__", "backup"}
 
 
 def _module_allowed(name: str, extra: frozenset[str] = frozenset()) -> bool:
@@ -165,6 +171,15 @@ def _a_string(expr: ast.AST) -> bool:
             or (isinstance(expr, ast.Constant) and isinstance(expr.value, str))
             or (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
                 and expr.func.id == "str"))
+
+
+def _a_path(expr: ast.AST) -> bool:
+    """`expr` is a path by its form: `Path`/`PurePath` themselves, `Path(...)`, or `a / b`."""
+    if isinstance(expr, ast.Name):
+        return expr.id in ("Path", "PurePath", "PosixPath", "WindowsPath")
+    if isinstance(expr, ast.Call):
+        return _a_path(expr.func)
+    return isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div)
 
 
 def check_source(source: str, extra_modules: frozenset[str] = frozenset(),
@@ -255,6 +270,8 @@ def check_source(source: str, extra_modules: frozenset[str] = frozenset(),
                 flag(node, ".replace() with one argument")
             elif func.attr == "replace" and strict and not _a_string(owner):
                 flag(node, ".replace() on what is not a str by its form")
+            elif func.attr == "replace" and _a_path(owner):
+                flag(node, ".replace() on a path")
     return problems
 
 
@@ -410,6 +427,7 @@ WRITES = [
     ("plan", "    _op = Path.write_text\n    _op(root / 'a.md', 'x')\n"),
     ("plan", "    list(map(Path.unlink, [root / 'a.md']))\n"),
     ("plan", "    import shutil\n"),
+    ("plan", "    conn.backup(conn)\n"),
     ("command", "    sys.modules['subprocess'].run(['touch', str(root / 'a.md')])\n"),
     ("command", "    __builtins__['open'](root / 'a.md', 'w')\n"),
 ]
@@ -423,6 +441,16 @@ def test_the_read_only_checks_say_no_to_a_write(where, line):
     mutated = source.replace(at, line + at)
     extra = CURATE_COMMAND_EXTRA if where == "command" else CURATION_EXTRA
     assert read_only_problems(mutated, extra)
+
+
+@pytest.mark.parametrize("line", [
+    "    Path.replace(root / 'a.md', root / 'b.md')\n",
+    "    (root / 'a.md').replace(root / 'b.md', 'x')\n",
+    "    Path(root).replace(root / 'b.md', 'x')\n",
+])
+def test_a_rename_by_path_is_refused_in_the_memory_package_too(line):
+    """Second review of #79, item 6: without `strict`, a `.replace()` on a path by its form."""
+    assert check_source("def f(root):\n" + line)
 
 
 @pytest.mark.parametrize("line", [
