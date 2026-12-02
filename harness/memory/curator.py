@@ -83,7 +83,7 @@ _EMPTY_ANSWER = "*(sin texto)*"
 # item of the actions; `&` is escaped first there, so one pass back is exact.
 _ENTITIES = {"&amp;": "&", "&#35;": "#", "&lt;": "<", "&#96;": "`", "&#126;": "~",
              "&#37;": "%", "&#91;": "[", "&#58;": ":", "&#40;": "(", "&#44;": ",",
-             "&#32;": " ", "&#121;": "y"}
+             "&#32;": " ", "&#121;": "y", "&#8230;": "…"}
 _ENTITY_RE = re.compile("|".join(re.escape(entity) for entity in _ENTITIES))
 # The writer's grammar of `## Acciones` (capture._trace), exactly (review of #79, item 7).
 _MORE_RE = re.compile(r" y ([1-9]\d*) más$")

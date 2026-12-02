@@ -636,3 +636,48 @@ def test_the_line_of_context_counts_without_rendering_a_name(monkeypatch):
     bullet = curator.render_bullet(_many_files(1000), digest_relative=DIGEST, curation_id=CUR,
                                    today=TODAY)
     assert rendered == [] and parsed(bullet)["files"] == "1000"
+
+
+# -- second review of #79, item 2: an item cut at its bound is not a trace cut at its bound ------
+
+
+def test_one_long_path_is_counted_not_taken_for_a_cut_trace():
+    turn = made(1, message="un fichero largo", files=("d" * 300,))
+    assert turn.trace_ok and len(turn.files) == 1 and turn.files[0].endswith("…")
+    assert parsed(bullet_of(turn))["files"] == "1"
+
+
+def test_a_long_tool_name_and_a_long_program_are_counted_too():
+    turn = made(1, tools=("t" * 200,), commands=(capture.Command("p" * 64 + "&" * 40, 0),))
+    assert turn.trace_ok and len(turn.tools) == 1 and len(turn.commands) == 1
+
+
+def test_a_trace_cut_at_its_bound_is_still_not_counted():
+    turn = made(1, tools=tuple(f"s{k}.{'t' * 70}" for k in range(12)),
+                files=tuple(f"{'d' * 150}/{k}.md" for k in range(10)),
+                commands=tuple(capture.Command(f"p{k}", 0) for k in range(5)))
+    assert not turn.trace_ok
+    assert parsed(bullet_of(turn))["files"] == "?"
+
+
+def test_an_ellipsis_typed_in_a_name_is_not_a_cut():
+    turn = made(1, files=("notas/borrador…",))
+    assert turn.trace_ok and turn.files == ("notas/borrador…",)
+
+
+def test_a_capture_without_cuts_is_written_as_before():
+    """The writer's change touches only an item it cuts or that holds `…`, `,` or ` y `."""
+    note = capture.render_capture(
+        capture.Turn(message="m", answer="a", files=("src/app.py", "docs/x.md"),
+                     tools=("workspace.write",), commands=(capture.Command("pytest", 1),)),
+        session_id=SID, project=None, machine=MACHINE, ident="cap-0000000000000001",
+        number=1, moment=datetime(2026, 12, 1, 9, 0, 1))
+    assert ("- Herramientas: workspace.write×1\n- Ficheros escritos: src/app.py, docs/x.md\n"
+            "- Órdenes: pytest → exit 1\n") in note.text
+
+
+def test_an_older_capture_whose_last_path_was_cut_still_reads_as_unknown():
+    """Before this change the writer ended a cut item with a bare `…`, the same mark as a cut
+    trace: such a capture is still read, its actions still not counted."""
+    turn = _with_actions(["- Ficheros escritos: " + "d" * 157 + "…"])
+    assert not turn.trace_ok
