@@ -120,6 +120,23 @@ class Tui:
             else:  # the app is leaving: Pilot cannot pause it any more
                 await asyncio.sleep(0.02)
 
+    async def refreshed(self, pilot, times: int = 1) -> None:
+        """Once the screen has refreshed `times` times after now: what was laid out, folded or
+        scrolled before this call is in the composed screen (its regions, its strips) when it
+        returns. A fixed pause read the screen before that on a loaded machine (Windows run
+        15, CI on windows-latest)."""
+        for _ in range(times):
+            done = asyncio.Event()
+            self.app.call_after_refresh(done.set)
+            await self.until(pilot, done.is_set)
+
+    async def leave(self, pilot) -> None:
+        """`/exit`, then wait until the screen was asked to close with its result: leaving the
+        test's `run_test` before that closes the app without one (`return_value` None, CI on
+        windows-latest)."""
+        await self.send(pilot, "/exit")
+        await self.until(pilot, lambda: self.app.return_value is not None)
+
     async def approval_box(self, pilot, timeout: float = 10.0) -> ApprovalScreen:
         """The approval box, once it has been painted (`shown`): its widgets are mounted.
 

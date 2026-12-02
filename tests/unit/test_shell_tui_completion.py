@@ -292,13 +292,17 @@ async def test_the_list_never_opens_over_the_approval_box_and_its_keys_do_nothin
         await pilot.press("/")
         assert listing.showing
         await tui.send(pilot, SKILL_LINE)
-        await tui.until(pilot, lambda: isinstance(tui.app.screen, ApprovalScreen))
+        box = await tui.approval_box(pilot)
         assert not listing.showing  # the box closed it
-        box = tui.app.screen
+        # The box takes the focus once it is drawn; read it then, not as the box is pushed
+        # (CI on windows-latest, #82: None, then the box's region).
+        await tui.until(pilot, lambda: tui.app.focused is not None)
+        await tui.refreshed(pilot)
         focused = tui.app.focused
+        assert focused in box.query("*")
         # Tab and enter are the box's own keys (approval-buttons D2); these are the list's.
         await pilot.press("/", "down", "up", "escape")
-        await pilot.pause(0.1)
+        await tui.refreshed(pilot)
         assert not listing.showing and tui.app.screen is box and not box.pressed
         assert tui.app.focused is focused
         prompt.refresh_suggestions()  # asked directly while the box is up: nothing
