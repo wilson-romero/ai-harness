@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -53,25 +55,46 @@ def connect(data_dir: Path) -> sqlite3.Connection:
         pause = min(pause * 2, 0.25)
 
 
-def open_read_only(data_dir: Path) -> sqlite3.Connection | None:
-    """The local database for a command that must change nothing (memory-curator D1, review
-    of #79), or None when there is none. No folder or file is created, no migration runs and
-    no lock file is made.
+# What a read of a database that is not one, or that another process changed under an
+# `immutable` read, raises; named here so that a caller need not import sqlite3.
+DatabaseError = sqlite3.DatabaseError
 
-    A database closed cleanly has no `-wal` file: everything is in the main file, which is
-    opened `immutable` so that SQLite does not create `-wal` and `-shm` beside it (a plain
-    read-only open in WAL mode does). Its limit, said: a process that starts writing during
-    this read is not seen, and the read is of the state at the open. When a `-wal` file is
-    there (another process has the database open, or one ended without closing), the open is
-    a plain read-only one that sees that process's commits; SQLite may then touch the
-    existing `-shm` as any reader does."""
+
+class DatabaseUnavailable(Exception):
+    """The database cannot be read without changing the data folder, or is not one."""
+
+
+def open_read_only(data_dir: Path) -> sqlite3.Connection | None:
+    """The local database for a command that must change nothing (memory-curator D1, reviews
+    of #79), or None when there is none. It creates, migrates and locks nothing, and changes
+    no file of the data folder.
+
+    Only a database closed cleanly is read: then everything is in the main file, which is
+    opened `immutable`, so SQLite creates no `-wal` or `-shm` and touches no file (a `-shm`
+    left alone is not read). With a `-wal` file there, another process has the database open
+    or one ended without closing it: reading would create or touch `-shm`, and an `immutable`
+    read would miss or tear that process's commits. Then nothing is read
+    (DatabaseUnavailable). Its limit, said: a process that opens the database after this
+    check is not seen, and what it writes can make this read fail (DatabaseError)."""
     path = data_dir / DATABASE_NAME
-    if not path.is_file():
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
         return None
-    wal = path.with_name(path.name + "-wal")
-    mode = "mode=ro" if wal.exists() else "mode=ro&immutable=1"
-    conn = sqlite3.connect(f"{path.as_uri()}?{mode}", uri=True, autocommit=True, timeout=5.0)
+    except OSError as exc:
+        raise DatabaseUnavailable("cannot be looked at") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise DatabaseUnavailable("is not a regular file")
+    if os.path.lexists(path.with_name(path.name + "-wal")):
+        raise DatabaseUnavailable("is in use or was not closed cleanly: nothing was read")
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True, autocommit=True,
+                           timeout=5.0)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError as exc:
+        conn.close()
+        raise DatabaseUnavailable("cannot be read: it is not a database") from exc
     return conn
 
 

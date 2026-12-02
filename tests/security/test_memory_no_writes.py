@@ -388,7 +388,7 @@ def test_the_plan_and_the_command_hold_no_sql_that_writes():
 
 
 PLAN_AT = "    rows = capture_rows(conn)\n"
-COMMAND_AT = "    conn = open_read_only(settings.data_dir)\n"
+COMMAND_AT = "    if conn is None:\n"
 WRITES = [
     # M8: an append in the command.
     ("command", "    open(root / 'Memoria' / 'contexto-reciente.md', 'a')\n"),

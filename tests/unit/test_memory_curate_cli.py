@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from harness.storage.database import open_database, transaction
 from tests.conftest import fingerprint
 from tests.unit.test_curation_sources import make_capture, new_session
@@ -142,22 +144,93 @@ def test_a_database_at_023_is_read_and_not_migrated(cli, data_dir, vault, tmp_pa
     assert fingerprint(data_dir) == before
 
 
-def test_while_another_process_holds_the_database_it_reads_its_commits(cli, data_dir, vault):
+# Second review of #79, item 3: with a `-wal` file there, reading would create or touch `-shm`
+# (and an `immutable` read would miss or tear another process's commits). The dry run reads
+# nothing then, says why, and changes nothing.
+IN_USE = ("the database of this data folder is in use or was not closed cleanly: "
+          "nothing was read")
+
+
+def _dry_run(cli, vault):
+    return cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+
+
+def _leftovers(data_dir, vault) -> dict[str, bytes]:
+    """The `-wal` and `-shm` of a harness that died after a commit: copied while it held the
+    database, then put back after it closed."""
     sessions = captures(data_dir, vault)
-    other = open_database(data_dir)  # keeps `-wal` there, as a live harness does
+    other = open_database(data_dir)
     try:
         then = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
-        with transaction(other):  # this commit stays in `-wal`, not yet in the main file
+        with transaction(other):
             other.execute("UPDATE memory_captures SET created_at = ? WHERE session_id = ?",
                           (then, str(sessions[2].session_id)))
-        assert (data_dir / "harness.sqlite3-wal").stat().st_size > 0
-        code, out, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault),
-                             **ENV)
-        assert code == 0, err
-        assert "would write 3 digest(s)" in out
-        assert other.execute("SELECT count(*) FROM memory_captures").fetchone()[0] == 5
+        kept = {suffix: (data_dir / f"harness.sqlite3{suffix}").read_bytes()
+                for suffix in ("-wal", "-shm")}
     finally:
         other.close()
+    return kept
+
+
+def test_while_another_process_holds_the_database_nothing_is_read(cli, data_dir, vault):
+    sessions = captures(data_dir, vault)
+    other = open_database(data_dir)  # keeps `-wal` and `-shm` there, as a live harness does
+    try:
+        then = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        with transaction(other):
+            other.execute("UPDATE memory_captures SET created_at = ? WHERE session_id = ?",
+                          (then, str(sessions[2].session_id)))
+        before = fingerprint(data_dir)
+        code, out, err = _dry_run(cli, vault)
+        assert code == 1 and IN_USE in err and "digest" not in out
+        assert fingerprint(data_dir) == before
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("kept", [("-wal",), ("-wal", "-shm")])
+def test_a_crash_s_leftover_wal_is_not_read_and_not_touched(cli, data_dir, vault, kept):
+    files = _leftovers(data_dir, vault)
+    for suffix in kept:
+        (data_dir / f"harness.sqlite3{suffix}").write_bytes(files[suffix])
+    before = fingerprint(data_dir)
+    code, _, err = _dry_run(cli, vault)
+    assert code == 1 and IN_USE in err
+    assert fingerprint(data_dir) == before  # no `-shm` created, none touched
+
+
+def test_a_leftover_shm_alone_is_read_past_and_not_touched(cli, data_dir, vault):
+    files = _leftovers(data_dir, vault)
+    (data_dir / "harness.sqlite3-shm").write_bytes(files["-shm"])
+    before = fingerprint(data_dir)
+    code, out, err = _dry_run(cli, vault)
+    assert code == 0, err
+    assert "would write 3 digest(s)" in out  # closing checkpointed the commit
+    assert fingerprint(data_dir) == before
+
+
+def test_a_database_file_that_is_not_one_is_said_without_a_traceback(cli, data_dir, vault):
+    data_dir.mkdir(parents=True)
+    (data_dir / "harness.sqlite3").write_bytes(b"no es una base de datos\n" * 200)
+    before = fingerprint(data_dir)
+    code, out, err = _dry_run(cli, vault)
+    assert code == 1 and "Traceback" not in err
+    assert "the database of this data folder cannot be read" in err
+    assert fingerprint(data_dir) == before
+
+
+def test_a_database_that_is_a_folder_is_said(cli, data_dir, vault):
+    (data_dir / "harness.sqlite3").mkdir(parents=True)
+    code, out, err = _dry_run(cli, vault)
+    assert code == 1 and "nothing was ever captured" not in out
+    assert "the database of this data folder is not a regular file" in err
+
+
+def test_the_key_error_says_what_was_read(cli, data_dir, vault):
+    captures(data_dir, vault)
+    data_dir.joinpath(*KEY).write_bytes(b"corta")
+    code, _, err = _dry_run(cli, vault)
+    assert code == 1 and "nothing was changed" in err and "nothing was read" not in err
 
 
 def test_a_data_folder_with_sessions_and_no_capture_needs_no_key(cli, data_dir, vault):

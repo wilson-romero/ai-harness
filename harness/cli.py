@@ -42,7 +42,12 @@ from harness.providers.registry import provider_factory
 from harness.shell.app import add_chat_parser, run_chat, stdio_is_terminal
 from harness.skills.commands import add_skill_parser, run_skill_command
 from harness.skills.engine import recover_runs
-from harness.storage.database import open_database, open_read_only
+from harness.storage.database import (
+    DatabaseError,
+    DatabaseUnavailable,
+    open_database,
+    open_read_only,
+)
 from harness.text.safe_text import safe_foreign_text
 from harness.workspace.commands import add_workspace_parser, run_workspace_command
 
@@ -482,7 +487,11 @@ def _curate_dry_run(settings: Settings, root: Path, machine_raw: str | None) -> 
         machine: str | None = check_machine(machine_raw)
     except RememberRefused:
         machine = None
-    conn = open_read_only(settings.data_dir)
+    try:
+        conn = open_read_only(settings.data_dir)
+    except DatabaseUnavailable as exc:
+        print(f"error: the database of this data folder {exc}", file=sys.stderr)
+        return EXIT_ERROR
     if conn is None:
         print("curate: no database in the data folder: nothing was ever captured")
         print("curate: dry run, nothing in the vault was changed", file=sys.stderr)
@@ -494,11 +503,16 @@ def _curate_dry_run(settings: Settings, root: Path, machine_raw: str | None) -> 
             if exc.reason == "missing" and not capture_rows(conn):
                 key = b""  # nothing was ever captured: no row to verify, every file `unknown`
             else:
-                print(f"error: {exc}: no capture can be verified; nothing was read or changed",
+                print(f"error: {exc}: no capture can be verified; nothing was changed",
                       file=sys.stderr)
                 return EXIT_ERROR
-        plan = plan_pass(conn, root, key, machine=machine, open_session=None,
-                         now=datetime.now(UTC), today=date.today())
+        try:
+            plan = plan_pass(conn, root, key, machine=machine, open_session=None,
+                             now=datetime.now(UTC), today=date.today())
+        except DatabaseError:
+            print("error: the database of this data folder cannot be read (another process "
+                  "may have started writing it); nothing was changed", file=sys.stderr)
+            return EXIT_ERROR
     finally:
         conn.close()
     for line in dry_run_lines(plan):
