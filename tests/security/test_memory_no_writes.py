@@ -19,11 +19,24 @@ or `daily/`: the tables below were narrowed by hand to count its primitives too 
 module with the same primitives. Any other primitive in that file, or any write primitive in any
 other file of the package, still fails. A second test keeps the exemption list to that one file, and a third runs a `memory`
 command in a fresh process and checks that the writer was never imported.
+
+Since the review of #79 (item 4) a callable that writes or runs SQL is refused when it is taken
+as a value or fetched by name (`run = conn.execute`, `_w = open`, `getattr(conn, "execute")`,
+`map(Path.unlink, ...)`), and so is reaching modules or builtins sideways (`sys.modules`,
+`__builtins__`, `.__globals__`, `.__doc__`). For the plan of a pass and the curate command it is
+stricter: a two-argument `.replace()` is a rename unless its receiver is a `str` by its form, and
+no string there may name a statement that writes SQL or any PRAGMA. What it still cannot see:
+a statement built from pieces at run time (`"UP" + "DATE"`, `chr`, a decoded byte string), which
+the SELECT-only test catches only when it reaches `.execute` (a constant is required there); a
+write done by an object handed in from outside under a name that is not on these lists (a
+callback, a function of an allowed module that writes under another name). The fingerprints of the vault and of the data folder around each command
+are the behavioural answer to what the syntax cannot prove.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 import subprocess
 import sys
 import textwrap
@@ -80,6 +93,14 @@ WRITING_METHODS = {
 }
 DYNAMIC = {"exec", "eval", "compile", "__import__", "setattr", "globals", "vars"}
 READ_MODE_CHARS = set("rbt")
+# Review of #79, item 4. A callable that writes, or runs SQL, is only ever called where it is
+# named: never taken as a value (`run = conn.execute`, `_w = open`, `map(Path.unlink, ...)`),
+# never fetched by name (`getattr(conn, "execute")`). The modules and the builtins are never
+# reached sideways (`sys.modules[...]`, `__builtins__[...]`, `f.__globals__`).
+CALLED_ONLY = {*WRITING_METHODS, "open", "replace", "execute", "executemany", "executescript"}
+SIDEWAYS_NAMES = {"__builtins__", "__loader__", "__spec__"}
+SIDEWAYS_ATTRIBUTES = {"modules", "__dict__", "__globals__", "__builtins__", "__code__",
+                       "__doc__", "__subclasses__", "__class__"}
 
 
 def _module_allowed(name: str, extra: frozenset[str] = frozenset()) -> bool:
@@ -138,23 +159,47 @@ def _flags_problem(expr: ast.AST, assignments: dict[str, list[ast.AST]]) -> str 
     return f"flags from {ast.unparse(expr)}"
 
 
-def check_source(source: str, extra_modules: frozenset[str] = frozenset()) -> list[str]:
+def _a_string(expr: ast.AST) -> bool:
+    """`expr` is a `str` by its form alone: a literal, an f-string or `str(...)`."""
+    return (isinstance(expr, ast.JoinedStr)
+            or (isinstance(expr, ast.Constant) and isinstance(expr.value, str))
+            or (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+                and expr.func.id == "str"))
+
+
+def check_source(source: str, extra_modules: frozenset[str] = frozenset(),
+                 strict: bool = False) -> list[str]:
     """Every use in `source` that the allowlist does not cover, as `line: reason`.
     `extra_modules`: modules a reader outside `harness/memory/` may also import (memory-curator:
-    `hmac` for the plan of a pass); they widen nothing else."""
+    `hmac` for the plan of a pass); they widen nothing else. `strict` (the plan of a pass and
+    the curate command, review of #79, item 4): a two-argument `.replace()` is a rename too
+    unless its receiver is a `str` by its form (`Path.replace(a, b)` is one)."""
     tree = ast.parse(source)
     assignments: dict[str, list[ast.AST]] = {}
+    called: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     assignments.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.Call):
+            called.add(id(node.func))
     problems: list[str] = []
 
     def flag(node: ast.AST, reason: str) -> None:
         problems.append(f"{node.lineno}: {reason}")
 
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and id(node) not in called and (
+                node.id == "open" and isinstance(node.ctx, ast.Load)):
+            flag(node, "open taken as a value")
+        elif isinstance(node, ast.Attribute) and id(node) not in called and (
+                node.attr in CALLED_ONLY):
+            flag(node, f".{node.attr} taken as a value")
+        if isinstance(node, ast.Name) and node.id in SIDEWAYS_NAMES:
+            flag(node, node.id)
+        elif isinstance(node, ast.Attribute) and node.attr in SIDEWAYS_ATTRIBUTES:
+            flag(node, f".{node.attr}")
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if not _module_allowed(alias.name, extra_modules):
@@ -187,7 +232,7 @@ def check_source(source: str, extra_modules: frozenset[str] = frozenset()) -> li
                 name = node.args[1] if len(node.args) > 1 else None
                 if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
                     flag(node, "getattr() with a name that is not a constant")
-                elif name.value in WRITING_METHODS or (
+                elif name.value in CALLED_ONLY or (
                     isinstance(node.args[0], ast.Name)
                     and node.args[0].id == "os"
                     and name.value not in OS_ALLOWED
@@ -208,7 +253,28 @@ def check_source(source: str, extra_modules: frozenset[str] = frozenset()) -> li
             elif func.attr == "replace" and len(node.args) < 2:
                 # str.replace takes two arguments; Path.replace (a rename) takes one.
                 flag(node, ".replace() with one argument")
+            elif func.attr == "replace" and strict and not _a_string(owner):
+                flag(node, ".replace() on what is not a str by its form")
     return problems
+
+
+# Review of #79, item 4: in the plan of a pass and the curate command, no string names a
+# statement that writes, whatever runs it. Any PRAGMA statement is refused there (they read
+# with `pragma_table_info(...)` in a SELECT). Docstrings are prose and are skipped; reading
+# one at run time (`.__doc__`) is refused by `check_source`.
+SQL_WRITE_RE = re.compile(r"\b(INSERT|UPDATE|DELETE|REPLACE|UPSERT|CREATE|DROP|ALTER|ATTACH|"
+                          r"DETACH|VACUUM|REINDEX|ANALYZE|PRAGMA)\b", re.IGNORECASE)
+
+
+def sql_writes(source: str) -> list[str]:
+    tree = ast.parse(source)
+    prose = {id(body[0].value) for node in ast.walk(tree)
+             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+             and (body := node.body) and isinstance(body[0], ast.Expr)}
+    return [f"{node.lineno}: SQL that writes: {found.group(0)}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and id(node) not in prose and (found := SQL_WRITE_RE.search(node.value))]
 
 
 def _reason(problem: str) -> str:
@@ -256,7 +322,7 @@ def _source(relative: str) -> str:
 
 
 def test_the_plan_of_a_pass_has_no_write_path():
-    assert check_source(_source(CURATION_PLAN), CURATION_EXTRA) == []
+    assert check_source(_source(CURATION_PLAN), CURATION_EXTRA, strict=True) == []
 
 
 def test_the_plan_of_a_pass_only_selects():
@@ -294,7 +360,7 @@ def _curate_command_source() -> str:
 
 
 def test_the_curate_command_has_no_write_path():
-    assert check_source(_curate_command_source(), CURATE_COMMAND_EXTRA) == []
+    assert check_source(_curate_command_source(), CURATE_COMMAND_EXTRA, strict=True) == []
 
 
 # Review of #79, item 1: these create, repair or migrate what is in the DATA folder.
@@ -311,36 +377,62 @@ def test_the_curate_command_names_nothing_that_changes_the_data_folder():
     assert named & DATA_WRITERS == set()
 
 
-@pytest.mark.parametrize(("where", "old", "new"), [
+def read_only_problems(source: str, extra: frozenset[str]) -> list[str]:
+    """`check_source`, strict, and every string that writes SQL (review of #79, item 4)."""
+    return check_source(source, extra, strict=True) + sql_writes(source)
+
+
+def test_the_plan_and_the_command_hold_no_sql_that_writes():
+    assert sql_writes(_source(CURATION_PLAN)) == []
+    assert sql_writes(_curate_command_source()) == []
+
+
+PLAN_AT = "    rows = capture_rows(conn)\n"
+COMMAND_AT = "    conn = open_read_only(settings.data_dir)\n"
+WRITES = [
     # M8: an append in the command.
-    ("command", "    conn = open_read_only(settings.data_dir)\n",
-     "    open(root / 'Memoria' / 'contexto-reciente.md', 'a')\n"
-     "    conn = open_read_only(settings.data_dir)\n"),
-    ("plan", "    rows = capture_rows(conn)\n",
-     "    rows = capture_rows(conn)\n    open(root / 'Memoria' / 'contexto-reciente.md', 'ab')\n"),
-    ("plan", "    rows = capture_rows(conn)\n",
-     "    rows = capture_rows(conn)\n    conn.execute('UPDATE memory_captures SET archived = 1')\n"),
-    ("plan", "    rows = capture_rows(conn)\n",
-     "    rows = capture_rows(conn)\n    os.link(root / 'a', root / 'b')\n"),
-])
-def test_the_read_only_checks_say_no_to_a_write(where, old, new):
+    ("command", "    open(root / 'Memoria' / 'contexto-reciente.md', 'a')\n"),
+    ("plan", "    open(root / 'Memoria' / 'contexto-reciente.md', 'ab')\n"),
+    ("plan", "    conn.execute('UPDATE memory_captures SET archived = 1')\n"),
+    ("plan", "    os.link(root / 'a', root / 'b')\n"),
+    # Review of #79, item 4: what the oracle did not see.
+    ("plan", "    Path.replace(root / 'a.md', root / 'b.md')\n"),
+    ("plan", "    (root / 'a.md').replace(root / 'b.md', )\n"),
+    ("command", "    Path.replace(root / 'a.md', root / 'b.md')\n"),
+    ("plan", "    run = conn.execute\n    run('UPDATE memory_captures SET note_bytes = 1')\n"),
+    ("plan", "    getattr(conn, 'execute')('UPDATE memory_captures SET note_bytes = 1')\n"),
+    ("plan", "    run = getattr(conn, 'executescript')\n"),
+    ("plan", "    sql = 'update memory_captures set turn = 2'\n    conn.execute(sql)\n"),
+    ("plan", "    conn.execute('SELECT 1; DELETE FROM memory_captures')\n"),
+    ("plan", "    conn.execute('PRAGMA user_version = 7')\n"),
+    ("plan", "    _w = open\n    _w(root / 'a.md', 'w').close()\n"),
+    ("command", "    _w = open\n    _w(root / 'a.md', 'a').close()\n"),
+    ("plan", "    _op = Path.write_text\n    _op(root / 'a.md', 'x')\n"),
+    ("plan", "    list(map(Path.unlink, [root / 'a.md']))\n"),
+    ("plan", "    import shutil\n"),
+    ("command", "    sys.modules['subprocess'].run(['touch', str(root / 'a.md')])\n"),
+    ("command", "    __builtins__['open'](root / 'a.md', 'w')\n"),
+]
+
+
+@pytest.mark.parametrize(("where", "line"), WRITES)
+def test_the_read_only_checks_say_no_to_a_write(where, line):
     source = _curate_command_source() if where == "command" else _source(CURATION_PLAN)
-    assert source.count(old) == 1, "the mutation no longer applies: update it"
-    mutated = source.replace(old, new)
+    at = COMMAND_AT if where == "command" else PLAN_AT
+    assert source.count(at) == 1, "the mutation no longer applies: update it"
+    mutated = source.replace(at, line + at)
     extra = CURATE_COMMAND_EXTRA if where == "command" else CURATION_EXTRA
-    said_no = bool(check_source(mutated, extra))
-    if not said_no:
-        try:
-            tree = ast.parse(mutated)
-        except SyntaxError:
-            said_no = True
-        else:
-            said_no = any(
-                isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                and n.func.attr == "execute" and isinstance(n.args[0], ast.Constant)
-                and not str(n.args[0].value).lstrip().upper().startswith("SELECT ")
-                for n in ast.walk(tree))
-    assert said_no
+    assert read_only_problems(mutated, extra)
+
+
+@pytest.mark.parametrize("line", [
+    "    text = 'a'.replace('a', 'b')\n",
+    "    text = str(root).replace('/', '-')\n",
+    "    conn.execute('SELECT 1 FROM memory_captures WHERE state = ?', ('applied',))\n",
+])
+def test_the_read_only_checks_let_a_read_through(line):
+    mutated = _source(CURATION_PLAN).replace(PLAN_AT, line + PLAN_AT)
+    assert read_only_problems(mutated, CURATION_EXTRA) == []
 
 
 # -- 7.6 each write primitive pinned to its function and count (2026-11-25, independent review) --
