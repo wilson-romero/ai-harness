@@ -35,7 +35,9 @@ from harness.memory.capture import COMMANDS_MAX as CAPTURE_COMMANDS_MAX
 from harness.memory.capture import ELLIPSIS, ID_PREFIX, ORIGIN, SOURCE, _cut_inline
 from harness.memory.capture import FILES_MAX as CAPTURE_FILES_MAX
 from harness.memory.capture import TOOLS_MAX as CAPTURE_TOOLS_MAX
-from harness.memory.capture import is_capture_id, is_capture_name
+from harness.memory.capture import DIGEST_MAX_BYTES, ORIGIN_CURATED, is_capture_id
+from harness.memory.capture import is_capture_name
+from harness.memory.capture import is_digest_name  # noqa: F401 - re-exported
 from harness.memory.note_text import inline, make_note_inert
 from harness.memory.notes import parse_frontmatter
 from harness.memory.paths import is_capture_dir, is_safe_file_name
@@ -47,13 +49,11 @@ from harness.text.safe_text import safe_line, safe_text
 CURATION_ID_PREFIX = "cur-"
 CURATION_ID_HEX_CHARS = 16
 NAME_HEX_CHARS = 8
-ORIGIN_CURATED = "curated"
 NOTE_TYPE = "session"
 # D3: a session is closed when it is not the one open in this process, its last capture
 # attempt is at least this old and none of its rows is still pending.
 CLOSED_AFTER = timedelta(minutes=60)
 # D4: the digest's bounds, in bytes of the text as written (after escaping).
-DIGEST_MAX_BYTES = 12 * 1024
 MESSAGE_MAX_BYTES = 200
 MESSAGES_MAX = 40
 ANSWER_MAX_BYTES = 300
@@ -73,7 +73,6 @@ ARCHIVE_DIR = "archivo"
 NO_PROJECT = "sin proyecto"
 
 _HEX = frozenset("0123456789abcdef")
-_DIGEST_NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d{6}-harness-resumen-[0-9a-f]{8}\.md")
 # The capture's own sections, in order (capture.render_capture).
 _SECTIONS = ("## Mensaje de la persona", "## Respuesta (fragmento)", "## Acciones",
              "## Metadatos")
@@ -211,11 +210,6 @@ def digest_file_name(moment: datetime, ident: str) -> str:
     if not is_digest_name(name):
         raise ValueError("not a digest name")
     return name
-
-
-def is_digest_name(name: str) -> bool:
-    return (bool(_DIGEST_NAME_RE.fullmatch(name)) and is_safe_file_name(name)
-            and not is_capture_name(name))
 
 
 def archive_folder(folder: tuple[str, ...], moment: datetime) -> tuple[str, ...]:

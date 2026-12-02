@@ -15,8 +15,12 @@ D9): `harness/memory/decisions.py`, the vault writer. Since memory-remember (D2)
 notes in `Memoria-CC/`. Since memory-capture (D6) it also writes, via `write_capture` and with
 no box (owner decision), one capture note per completed turn in `projects/<project>/sessions/`
 or `daily/`: the tables below were narrowed by hand to count its primitives too (one
-`os.mkdir`, one call each of `_write_temp` and `_publish`, two of `_drop_temp`); it is still one
-module with the same primitives. Any other primitive in that file, or any write primitive in any
+`os.mkdir`, one call each of `_write_temp` and `_publish`, two of `_drop_temp`). Since
+memory-curator (slice D2) it also writes, via `write_digest` and with no box, one digest note
+per closed session directly in that capture folder, never creating one: narrowed by hand the
+same way (no `os.mkdir`, one call each of `_write_temp` and `_publish`, two of `_drop_temp`,
+and one `_drop_temp` in `drop_digest_temp`, which removes only its own hidden temporary name
+after a pass that died); it is still one module with the same primitives. Any other primitive in that file, or any write primitive in any
 other file of the package, still fails. A second test keeps the exemption list to that one file, and a third runs a `memory`
 command in a fresh process and checks that the writer was never imported.
 
@@ -505,6 +509,13 @@ WRITER_CALLS = {
     ("write_capture", "_write_temp"): 1,
     ("write_capture", "_publish"): 1,
     ("write_capture", "_drop_temp"): 2,
+    # memory-curator D4, slice D2 (task 2.2, narrowed by hand): the session digest, the same
+    # publication in a capture folder that already exists (no `os.mkdir`: it is never
+    # created), and the removal of its own temporary file after a pass that died.
+    ("write_digest", "_write_temp"): 1,
+    ("write_digest", "_publish"): 1,
+    ("write_digest", "_drop_temp"): 2,
+    ("drop_digest_temp", "_drop_temp"): 1,
 }
 
 
@@ -587,6 +598,22 @@ MUTATIONS = {
     "a second exclusive write in the same function": (
         "    os.close(fd)\n    if not stat.S_ISREG",
         "    os.close(fd)\n    os.write(os.open(temp, flags), b'x')\n    if not stat.S_ISREG",
+    ),
+    # memory-curator, slice D2: the digest's write gets no primitive of its own.
+    "a mkdir while writing a digest": (
+        "    folder = _capture_dir(root, parts)  # DecisionRefused for a link, a case variant, a file\n",
+        "    folder = _capture_dir(root, parts)  # DecisionRefused for a link, a case variant, a file\n"
+        "    os.mkdir(root / 'otra')\n",
+    ),
+    "publish a digest twice": (
+        "        _publish(folder, temp, target, identity)\n    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises; the digest was not published\n",
+        "        _publish(folder, temp, target, identity)\n        _publish(folder, temp, folder / 'x.md', identity)\n"
+        "    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises; the digest was not published\n",
+    ),
+    "drop any file after a pass that died": (
+        "    if not isinstance(folder, Path):\n        return True\n    return _drop_temp(folder / temp_name)\n",
+        "    if not isinstance(folder, Path):\n        return True\n    _drop_temp(folder / 'x.md')\n"
+        "    return _drop_temp(folder / temp_name)\n",
     ),
     "take back any note": (
         "    if folder is None:\n        return \"absent\"\n",

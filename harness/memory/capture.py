@@ -73,6 +73,11 @@ DAY_MAX = 200  # captures of one local day, every session of this data directory
 ELLIPSIS = "…"
 
 _NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d{6}-harness-[0-9a-f]{8}\.md")
+# memory-curator D4: the name of a session digest, in the same capture folder. Never a
+# capture's name (`resumen-` stands where a capture has its eight hex) nor one of the owner's.
+DIGEST_NAME_RE = re.compile(r"\d{4}-\d{2}-\d{2}-\d{6}-harness-resumen-[0-9a-f]{8}\.md")
+ORIGIN_CURATED = "curated"
+DIGEST_MAX_BYTES = 12 * 1024  # memory-curator D4: the whole digest, as written
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -376,6 +381,23 @@ def is_capture(note: Note) -> bool:
     fields = note.frontmatter.fields
     return (note.frontmatter.syntax_ok and in_capture_folder(note.relative)
             and fields.get("source") == SOURCE and fields.get("origin") == ORIGIN
+            and fields.get("type") == NOTE_TYPE)
+
+
+def is_digest_name(name: str) -> bool:
+    """The exact form of a session digest's name (memory-curator D4)."""
+    return (bool(DIGEST_NAME_RE.fullmatch(name)) and is_safe_file_name(name)
+            and not is_capture_name(name))
+
+
+def is_digest(note: Note) -> bool:
+    """A note directly in a capture folder, with a digest's name, whose frontmatter says it is
+    the harness's session digest (memory-curator D13). Like `is_capture`, the fields can be
+    copied: this only labels a note (`resumen`); it never makes it anything but data."""
+    fields = note.frontmatter.fields
+    return (note.frontmatter.syntax_ok and in_capture_folder(note.relative)
+            and is_digest_name(note.relative.rpartition("/")[2])
+            and fields.get("source") == SOURCE and fields.get("origin") == ORIGIN_CURATED
             and fields.get("type") == NOTE_TYPE)
 
 
