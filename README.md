@@ -16,9 +16,9 @@ Un harness que da manos a un modelo web que solo sabe chatear: Microsoft 365 Cop
 | Aislado | El harness nunca dice que lo esté. Una escritura aprobada se escribe con tu cuenta. |
 | Privado frente al proveedor | Lo que el modelo lee (ficheros de la carpeta de trabajo, notas de la memoria, salida de las órdenes) **se envía al proveedor**. Con Copilot, sale de tu equipo. |
 
-Versión: **0.3.0** (`pyproject.toml`). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
+Versión: **0.3.1** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
 
-**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.3.0](#límites-conocidos-de-030) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
+**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.3.1](#límites-conocidos-de-031) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
 
 ## Requisitos
 
@@ -31,7 +31,7 @@ Versión: **0.3.0** (`pyproject.toml`). Seguridad y límites: [`SECURITY.md`](SE
 
 Después de instalar uv, **cierra la terminal y abre otra**, para que encuentre la orden `uv`.
 
-Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-030)) y Linux (solo los tests automáticos).
+Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-031)) y Linux (solo los tests automáticos).
 
 ## Instalar en un equipo nuevo
 
@@ -41,7 +41,7 @@ macOS o Linux (Terminal):
 
 ```sh
 cd ~
-git clone --branch v0.3.0 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git
 cd ~/ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -51,7 +51,7 @@ Windows (PowerShell):
 
 ```powershell
 cd $HOME
-git clone --branch v0.3.0 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git
 cd $HOME\ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -63,7 +63,7 @@ Qué ves: git avisa de `detached HEAD` (es normal con una versión fija), uv ins
 
 | Quieres | Orden de `git clone` |
 |---|---|
-| La versión publicada 0.3.0 (recomendado) | `git clone --branch v0.3.0 https://github.com/wilson-romero/ai-harness.git` |
+| La versión publicada 0.3.1 (recomendado) | `git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git` |
 | La última versión publicada, sea cual sea | `git clone https://github.com/wilson-romero/ai-harness.git` (la rama `main`) |
 | Lo que está en desarrollo, aún sin publicar | `git clone --branch develop https://github.com/wilson-romero/ai-harness.git` |
 
@@ -123,26 +123,36 @@ Dentro, escribe estas líneas **tal cual**, una cada vez (el Mock busca estas pa
 
 **Cómo se aprueba una caja:** al final de la caja hay una línea `hash:` con un código largo. Teclea sus **8 primeros caracteres** y pulsa Enter. Para rechazar: `n` y después la palabra `reject`.
 
-Lo que se vio al ejecutarlo con la versión 0.3.0 en macOS el 2026-12-02 (líneas recortadas; los códigos cambian cada vez):
+**Qué ves después de aprobar:** siempre una línea que dice qué pasó, y es lo último que se dice de esa aprobación. En la pantalla completa es un bloque propio que **nunca se pliega**: empieza con `done` (hecho), `not done` (no hecho) o `uncertain` (puede que sí, puede que no: dice qué mirar). Con una orden, su salida va antes y el resultado debajo. En un plan con varios resultados, el primero `uncertain` (o, si no hay, el primero `not done`) se queda a la vista.
+
+Lo que se vio al ejecutarlo con la versión 0.3.1 en macOS el 2026-12-02, en `--plain` (líneas recortadas; los códigos cambian cada vez):
 
 ```text
 provider: mock
 > lee calc.py y test_calc.py y dime en dos frases qué hacen
 | calc.py define add y average; average divide la suma entre 2 en lugar de entre el número de valores. …
 > corre las pruebas con python3 -m unittest
-Type the first 8 characters of the hash to approve, or n to reject: 134dd007
-ran: python3 -m unittest: exit 1 in 0.0 s; …
+Type the first 8 characters of the hash to approve, or n to reject: 82d32d6b
+run: approved; starting python3 -m unittest in ., 120 s at most (Ctrl+C stops it and ends its process group)
+| | FAILED (failures=1)
+ran: python3 -m unittest: exit 1 in 0.1 s; its process group was ended; a program that left the group is not tracked; its output is above (foreign text)
 > arregla average en calc.py
-Type the first 8 characters of the hash to approve, or n to reject: b2c4ef55
+Type the first 8 characters of the hash to approve, or n to reject: cbed5d4d
 written: step 1 of 1 (e): workspace.edit calc.py, sha256 c2fe9ab09324, 186 bytes
 > corre las pruebas otra vez
-ran: python3 -m unittest: exit 0 in 0.0 s; …
+Type the first 8 characters of the hash to approve, or n to reject: e5e067c0
+run: approved; starting python3 -m unittest in ., 120 s at most (Ctrl+C stops it and ends its process group)
+| | OK
+ran: python3 -m unittest: exit 0 in 0.1 s; its process group was ended; a program that left the group is not tracked; its output is above (foreign text)
 | Las tres pruebas pasan.
 > /undo
+Type the first 8 characters of the hash to approve, or n to reject: 970a2562
 undone: calc.py, back to sha256 f59839e2e826, 175 bytes
 > /exit
 leaving the conversation
 ```
+
+En `--plain` no hay etiqueta de color: la línea es la misma (`ran:`, `written:`, `undone:`). En la pantalla completa, esas mismas líneas llevan delante `done`.
 
 Para repetirla, usa nombres nuevos: el script no pisa una carpeta con ficheros ni un fichero de respuestas que ya existe (`~/demo-calc-2` y `~/demo-calc-2-mock.json`, también en `HARNESS_MOCK_RESPONSES`).
 
@@ -286,9 +296,9 @@ export HARNESS_MEMORY_MACHINE=equipo-demo
 
 Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `architecture-memory` (una nota de decisión). El harness nunca modifica ni borra una nota existente. Detalle: [Memoria del proyecto](#memoria-del-proyecto) y [`SECURITY.md`](SECURITY.md).
 
-## Límites conocidos de 0.3.0
+## Límites conocidos de 0.3.1
 
-- **Terminal pequeña:** en 0.3.0, en una ventana pequeña, el resultado de una aprobación puede quedar plegado y no verse. Usa una ventana grande. Está arreglado en `develop` (después de publicar 0.3.0) y llegará en 0.3.1. En la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
+- **Terminal pequeña:** en la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
 - **Windows:**
   - En un PC real con Windows 11, la tanda entera sin Edge pasó: 0 fallos de 5 628 tests, medido el 2026-12-02 sobre la rama que pasó a ser 0.3.0 (issue #22).
   - En el runner de Windows de GitHub, unos cuatro tests de la pantalla completa (TUI) aún fallan a veces. Por eso ese trabajo corre en cada PR pero todavía no cuenta para el resultado.
@@ -297,7 +307,14 @@ Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `arch
 - **Linux:** solo lo prueban los tests automáticos de GitHub Actions; nadie lo ha usado a mano.
 - **`scripts/demo_memory_remember.py`:** su última comprobación está desfasada y termina en `demo: FAIL - the next question did not count the note`. La función `/remember` no está rota; la demo no se ha puesto al día.
 - Copilot real se probó en macOS con una cuenta de prueba. Lo que propone y lo que tarda puede cambiar de una pregunta a otra.
-- Enterprise Architect está en pausa: 0.3.0 no lo usa.
+- Enterprise Architect está en pausa: esta versión no lo usa.
+
+## Cambios
+
+| Versión | Qué trae |
+|---|---|
+| 0.3.1 | El README al día (instalar, primera prueba, Copilot, comandos, memoria, límites). El resultado de cada aprobación siempre a la vista: un bloque propio con `done`, `not done` o `uncertain` que nunca se pliega; `run: approved; starting`; la salida de una orden antes de su resultado. |
+| 0.3.0 | El agente de código con aprobación (leer, buscar, escribir, editar, `/undo`, `/run`) y la segunda memoria (preferencias, búsqueda, captura de cada turno y resumen de sesiones). |
 
 ## Dónde está cada cosa
 
