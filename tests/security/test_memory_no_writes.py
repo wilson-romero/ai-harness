@@ -81,8 +81,8 @@ DYNAMIC = {"exec", "eval", "compile", "__import__", "setattr", "globals", "vars"
 READ_MODE_CHARS = set("rbt")
 
 
-def _module_allowed(name: str) -> bool:
-    return name in ALLOWED_MODULES or name.startswith(ALLOWED_PREFIXES)
+def _module_allowed(name: str, extra: frozenset[str] = frozenset()) -> bool:
+    return name in ALLOWED_MODULES or name in extra or name.startswith(ALLOWED_PREFIXES)
 
 
 def _mode_problem(call: ast.Call, position: int) -> str | None:
@@ -137,8 +137,10 @@ def _flags_problem(expr: ast.AST, assignments: dict[str, list[ast.AST]]) -> str 
     return f"flags from {ast.unparse(expr)}"
 
 
-def check_source(source: str) -> list[str]:
-    """Every use in `source` that the allowlist does not cover, as `line: reason`."""
+def check_source(source: str, extra_modules: frozenset[str] = frozenset()) -> list[str]:
+    """Every use in `source` that the allowlist does not cover, as `line: reason`.
+    `extra_modules`: modules a reader outside `harness/memory/` may also import (memory-curator:
+    `hmac` for the plan of a pass); they widen nothing else."""
     tree = ast.parse(source)
     assignments: dict[str, list[ast.AST]] = {}
     for node in ast.walk(tree):
@@ -154,11 +156,11 @@ def check_source(source: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if not _module_allowed(alias.name):
+                if not _module_allowed(alias.name, extra_modules):
                     flag(node, f"import {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            if node.level or not _module_allowed(module):
+            if node.level or not _module_allowed(module, extra_modules):
                 flag(node, f"from {module} import")
             elif module == "os":
                 for alias in node.names:
@@ -234,6 +236,96 @@ def test_the_exemption_list_is_the_decision_writer_and_only_it():
     # The writer really uses what it is allowed, so the list is not wider than needed.
     used = {_reason(p) for p in check_source((REPO_ROOT / WRITER).read_text(encoding="utf-8"))}
     assert used == WRITER_PRIMITIVES
+
+
+# -- memory-curator, slice D1: the plan of a pass and `memory curate --dry-run` are read-only --
+#
+# `harness/curation_plan.py` lives outside `harness/memory/` (it takes the database's rows and
+# the key, like `capture_flow`) but only reads: it is held to the same allowlist as the memory
+# package, with no exemption, plus the import of `hmac` (a computation, no I/O). Its SQL is
+# SELECT only, and it never imports the writer or the capture's flow. The CLI's command body
+# is held to the same allowlist, with the three imports it needs to open the database's key.
+CURATION_PLAN = "harness/curation_plan.py"
+CURATION_EXTRA = frozenset({"hmac"})
+CURATE_COMMAND_EXTRA = frozenset({"harness.curation_plan", "harness.mcp.audit"})
+
+
+def _source(relative: str) -> str:
+    return (REPO_ROOT / relative).read_text(encoding="utf-8")
+
+
+def test_the_plan_of_a_pass_has_no_write_path():
+    assert check_source(_source(CURATION_PLAN), CURATION_EXTRA) == []
+
+
+def test_the_plan_of_a_pass_only_selects():
+    tree = ast.parse(_source(CURATION_PLAN))
+    statements = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (
+                node.func.attr in ("execute", "executemany", "executescript")):
+            first = node.args[0] if node.args else None
+            assert isinstance(first, ast.Constant) and isinstance(first.value, str), (
+                ast.unparse(node))
+            statements.append(first.value)
+    assert statements and all(s.lstrip().upper().startswith("SELECT ") for s in statements)
+    assert ";" not in "".join(statements)
+
+
+def test_the_plan_of_a_pass_never_loads_the_writer():
+    tree = ast.parse(_source(CURATION_PLAN))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            imported |= {node.module or ""} | {f"{node.module}.{a.name}" for a in node.names}
+        elif isinstance(node, ast.Import):
+            imported |= {a.name for a in node.names}
+    for writer in ("harness.memory.decisions", "harness.capture_flow", "harness.remember_flow"):
+        assert not any(name == writer or name.startswith(writer + ".") for name in imported)
+
+
+def _curate_command_source() -> str:
+    import inspect
+
+    from harness import cli
+
+    return inspect.getsource(cli._curate_dry_run)
+
+
+def test_the_curate_command_has_no_write_path():
+    assert check_source(_curate_command_source(), CURATE_COMMAND_EXTRA) == []
+
+
+@pytest.mark.parametrize(("where", "old", "new"), [
+    # M8: an append in the command.
+    ("command", "    conn = open_database(settings.data_dir)\n",
+     "    open(root / 'Memoria' / 'contexto-reciente.md', 'a')\n"
+     "    conn = open_database(settings.data_dir)\n"),
+    ("plan", "    rows = capture_rows(conn)\n",
+     "    rows = capture_rows(conn)\n    open(root / 'Memoria' / 'contexto-reciente.md', 'ab')\n"),
+    ("plan", "    rows = capture_rows(conn)\n",
+     "    rows = capture_rows(conn)\n    conn.execute('UPDATE memory_captures SET archived = 1')\n"),
+    ("plan", "    rows = capture_rows(conn)\n",
+     "    rows = capture_rows(conn)\n    os.link(root / 'a', root / 'b')\n"),
+])
+def test_the_read_only_checks_say_no_to_a_write(where, old, new):
+    source = _curate_command_source() if where == "command" else _source(CURATION_PLAN)
+    assert source.count(old) == 1, "the mutation no longer applies: update it"
+    mutated = source.replace(old, new)
+    extra = CURATE_COMMAND_EXTRA if where == "command" else CURATION_EXTRA
+    said_no = bool(check_source(mutated, extra))
+    if not said_no:
+        try:
+            tree = ast.parse(mutated)
+        except SyntaxError:
+            said_no = True
+        else:
+            said_no = any(
+                isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "execute" and isinstance(n.args[0], ast.Constant)
+                and not str(n.args[0].value).lstrip().upper().startswith("SELECT ")
+                for n in ast.walk(tree))
+    assert said_no
 
 
 # -- 7.6 each write primitive pinned to its function and count (2026-11-25, independent review) --
@@ -417,15 +509,18 @@ def test_memory_commands_never_load_the_writer(vault, data_dir):
         "from harness.cli import main\n"
         "codes = [main(['memory', 'search', 'orquestador']),\n"
         "         main(['memory', 'context', 'demo-alpha']),\n"
-        "         main(['memory', 'maintain', '--dry-run'])]\n"
-        "print('codes', codes, 'loaded', 'harness.memory.decisions' in sys.modules)\n"
+        "         main(['memory', 'maintain', '--dry-run']),\n"
+        "         main(['memory', 'curate', '--dry-run'])]\n"  # memory-curator, slice D1
+        "print('codes', codes, 'loaded', 'harness.memory.decisions' in sys.modules\n"
+        "      or 'harness.capture_flow' in sys.modules)\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", script], cwd=REPO_ROOT, capture_output=True, text=True,
-        env=subprocess_env(data_dir, HARNESS_VAULT_ROOT=str(vault)), timeout=60,
+        env=subprocess_env(data_dir, HARNESS_VAULT_ROOT=str(vault),
+                           HARNESS_MEMORY_MACHINE="equipo-demo"), timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines()[-1] == "codes [0, 0, 0] loaded False"
+    assert result.stdout.strip().splitlines()[-1] == "codes [0, 0, 0, 0] loaded False"
 
 
 # One sample per primitive. The first ten are the ones the earlier grep did not catch.
@@ -499,6 +594,7 @@ def test_no_memory_command_writes_outside_the_data_dir(cli, vault, tmp_path, dat
         ("memory", "search", "latencia", "--project", "demo-alpha"),
         ("memory", "context", "demo-alpha"),
         ("memory", "maintain", "--dry-run"),
+        ("memory", "curate", "--dry-run"),  # memory-curator, slice D1
         ("ask", session_id, "Resume el contexto", "--project", "demo-alpha"),
     ]
     for command in commands:

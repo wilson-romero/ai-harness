@@ -105,6 +105,11 @@ def build_parser() -> argparse.ArgumentParser:
         "maintain", help="report what a maintenance pass would find, without changing anything"
     )
     maintain.add_argument("--dry-run", action="store_true", help="report only (required)")
+    # memory-curator, slice D1: what a pass of the curator would write; it writes nothing.
+    curate = memory_commands.add_parser(
+        "curate", help="report what a pass of the curator would summarise, add and archive, "
+        "without changing anything")
+    curate.add_argument("--dry-run", action="store_true", help="report only (required)")
     remember = memory_commands.add_parser(
         "remember", help="save TEXT as a new note of Memoria-CC/ after you approve it whole "
         "(the only memory command that writes in the vault)")
@@ -349,7 +354,7 @@ def _memory(args: argparse.Namespace) -> int:
     elif args.memory_command == "context":
         validate_project_slug(args.project)
     elif not args.dry_run:
-        raise UsageError("memory maintain only exists as --dry-run in this build")
+        raise UsageError(f"memory {args.memory_command} only exists as --dry-run in this build")
 
     # The memory commands only read the vault: they open no database and write nothing.
     # They still refuse a data directory inside the vault, like `ask --project`, so that
@@ -365,6 +370,10 @@ def _memory(args: argparse.Namespace) -> int:
         print(with_notice(settings.answer_notice, context.text))
         _context_summary(context)
         return EXIT_OK
+    if args.memory_command == "curate":
+        from harness.memory.remember import MACHINE_ENV
+
+        return _curate_dry_run(settings, memory.vault_root, os.environ.get(MACHINE_ENV))
     return _maintain(memory.vault_root)
 
 
@@ -448,6 +457,35 @@ def _context_summary(context: ProjectContext) -> None:
         f"{context.redactions} credential(s) redacted",
         file=sys.stderr,
     )
+
+
+def _curate_dry_run(settings: Settings, root: Path, machine_raw: str | None) -> int:
+    """`memory curate --dry-run` (memory-curator, slice D1): the plan of a pass of the curator,
+    read-only. Unlike the other memory commands it opens the database, because only the rows
+    of `memory_captures` and the local key say which captures are the harness's own and
+    intact; it reads them and never writes in the vault. There is no session open in this
+    process, so every session whose last capture is old enough and has no pending row counts
+    as closed."""
+    from datetime import UTC, date, datetime
+
+    from harness.curation_plan import dry_run_lines, plan_pass
+    from harness.mcp.audit import args_key
+    from harness.memory.remember import RememberRefused, check_machine
+
+    try:
+        machine: str | None = check_machine(machine_raw)
+    except RememberRefused:
+        machine = None
+    conn = open_database(settings.data_dir)
+    try:
+        plan = plan_pass(conn, root, args_key(settings.data_dir), machine=machine,
+                         open_session=None, now=datetime.now(UTC), today=date.today())
+    finally:
+        conn.close()
+    for line in dry_run_lines(plan):
+        print(line)
+    print("curate: dry run, nothing in the vault was changed", file=sys.stderr)
+    return EXIT_OK
 
 
 def _maintain(root: Path) -> int:
