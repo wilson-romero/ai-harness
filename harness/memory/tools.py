@@ -447,6 +447,9 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
     if walk.truncated:
         tail.append(f"[the vault walk stopped at {WALK_MAX_FILES} files: some notes were not "
                     "searched]")
+    if walk.captures_left_out:  # memory-capture, review of #75, M2
+        tail.append(f"[only the newest {walk.captures_bound} capture(s) were searched; "
+                    f"{walk.captures_left_out} older capture(s) left out]")
     if cut:
         tail.append(f"[output cut at {SEARCH_MAX_OUTPUT_BYTES} bytes; narrow the terms]")
     elif more:

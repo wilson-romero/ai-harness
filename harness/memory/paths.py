@@ -19,6 +19,12 @@ from harness.core.errors import InvalidProject, ProjectNotFound
 
 FILE_MAX_BYTES = 1024 * 1024
 WALK_MAX_FILES = 20_000
+# memory-capture (review of #75, M2): the harness's captures live in `daily/harness/` and
+# `projects/<p>/sessions/harness/`. The walk visits them LAST and keeps only the newest
+# CAPTURE_WALK_MAX of them (by name: date and time first), so they never use up the room of
+# the other notes; the older ones are counted (`WalkResult.captures_left_out`), never read.
+CAPTURE_DIR = "harness"
+CAPTURE_WALK_MAX = 2_000
 NOTE_SUFFIX = ".md"
 PROJECTS_DIR = "projects"
 ARCHIVE_DIR = "Memoria/Archivo"
@@ -232,10 +238,21 @@ class WalkResult:
     skipped: tuple[tuple[str, str], ...]  # (relative path, reason), in walk order
     truncated: bool = False
     skipped_counts: Mapping[str, int] = field(default_factory=dict)
+    # memory-capture: captures not read because only the newest CAPTURE_WALK_MAX are.
+    captures_left_out: int = 0
+    captures_bound: int = 0  # CAPTURE_WALK_MAX when this walk was made
 
     @property
     def skipped_total(self) -> int:
         return len(self.skipped)
+
+
+def is_capture_dir(relative: str) -> bool:
+    """`daily/harness` or `projects/<p>/sessions/harness`, exactly (memory-capture)."""
+    parts = relative.split("/")
+    return (parts == ["daily", CAPTURE_DIR]) or (
+        len(parts) == 4 and parts[0] == PROJECTS_DIR and parts[2] == "sessions"
+        and parts[3] == CAPTURE_DIR)
 
 
 def walk_vault(root: Path, max_files: int = WALK_MAX_FILES) -> WalkResult:
@@ -247,6 +264,7 @@ def walk_vault(root: Path, max_files: int = WALK_MAX_FILES) -> WalkResult:
     """
     files: list[VaultFile] = []
     skipped: list[tuple[str, str]] = []
+    deferred: list[Path] = []  # memory-capture: the capture folders, read last
     truncated = False
 
     def rel(path: Path) -> str:
@@ -267,6 +285,8 @@ def walk_vault(root: Path, max_files: int = WALK_MAX_FILES) -> WalkResult:
             reason = _dir_skip_reason(entry, name, rel(entry))
             if reason:
                 skipped.append((rel(entry), reason))
+            elif is_capture_dir(rel(entry)):
+                deferred.append(entry)  # memory-capture: read last, newest first
             else:
                 keep.append(name)
         dirnames[:] = keep
@@ -287,13 +307,55 @@ def walk_vault(root: Path, max_files: int = WALK_MAX_FILES) -> WalkResult:
             files.append(VaultFile(entry, rel(entry), info.st_size, info.st_dev, info.st_ino))
         if truncated:
             break
+    captures, left_out = _newest_captures(deferred, root, rel, skipped, unreadable)
+    files.extend(captures)
     counts = Counter(reason for _, reason in skipped)
     return WalkResult(
         files=tuple(files),
         skipped=tuple(skipped),
         truncated=truncated,
         skipped_counts={reason: counts[reason] for reason in SKIP_REASONS if counts[reason]},
+        captures_left_out=left_out,
+        captures_bound=CAPTURE_WALK_MAX,
     )
+
+
+def _newest_captures(folders: list[Path], root: Path, rel, skipped: list[tuple[str, str]],
+                     unreadable) -> tuple[list[VaultFile], int]:
+    """memory-capture (review of #75, M2): the notes directly inside the capture folders,
+    newest first by name (a capture's name starts with its date and time), at most
+    CAPTURE_WALK_MAX accepted; (accepted, how many names were left unread). A subfolder of a
+    capture folder is not read. No capture is ever deleted here: older ones are only counted.
+    """
+    names: list[tuple[str, Path]] = []
+    for folder in sorted(folders):
+        try:
+            listed = os.listdir(folder)
+        except OSError as error:
+            unreadable(error)
+            continue
+        names.extend((name, folder) for name in listed)
+    names.sort(key=lambda pair: (pair[0], str(pair[1])), reverse=True)
+    accepted: list[VaultFile] = []
+    examined = 0
+    for name, folder in names:
+        if len(accepted) >= CAPTURE_WALK_MAX:
+            break
+        examined += 1
+        entry = folder / name
+        if entry.is_dir() and not entry.is_symlink():
+            continue  # not read: a capture folder holds notes only
+        reason = _file_skip_reason(entry, name, root)
+        if reason:
+            skipped.append((rel(entry), reason))
+            continue
+        try:
+            info = entry.lstat()
+        except OSError:
+            skipped.append((rel(entry), SKIP_UNREADABLE))
+            continue
+        accepted.append(VaultFile(entry, rel(entry), info.st_size, info.st_dev, info.st_ino))
+    return accepted, len(names) - examined
 
 
 def _dir_skip_reason(entry: Path, name: str, relative: str) -> str | None:
