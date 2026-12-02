@@ -13,6 +13,7 @@ TABLES = {
     "memory_notes",  # memory-remember (migration 019)
     "memory_reads",  # memory-recall cut B (migration 022)
     "memory_captures",  # memory-capture (migration 023)
+    "memory_curations", "memory_curation_sources",  # memory-curator (migration 024)
 }
 
 

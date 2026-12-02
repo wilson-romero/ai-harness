@@ -97,6 +97,42 @@ def _read_key(path: Path) -> bytes | None:
         return None
 
 
+class KeyUnavailable(Exception):
+    """The key of this data folder cannot be used as it is; `reason` is `missing`,
+    `damaged` or `unreadable`."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"the key of this data folder is {reason}")
+        self.reason = reason
+
+
+def read_args_key(data_dir: Path) -> bytes:
+    """The installation's key, read only (memory-curator D1, review of #79): never created,
+    never set aside, no lock taken. For a command that must change nothing, such as
+    `memory curate --dry-run`; it raises KeyUnavailable where `args_key` would repair.
+
+    Without the lock, a read here can meet a concurrent recovery of a damaged key; then this
+    read says `damaged` or `missing` and the command stops, and on Windows the open handle can
+    make that recovery's rename fail once (it is retried by its next call). The handle is held
+    only for the read."""
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(data_dir / ARGS_KEY, flags)
+    except FileNotFoundError:
+        raise KeyUnavailable("missing") from None
+    except OSError:
+        raise KeyUnavailable("unreadable") from None
+    try:
+        key = os.read(descriptor, KEY_BYTES + 1)
+    except OSError:
+        raise KeyUnavailable("unreadable") from None
+    finally:
+        os.close(descriptor)
+    if len(key) != KEY_BYTES:
+        raise KeyUnavailable("damaged")
+    return key
+
+
 def _create_key(path: Path) -> None:
     temporary = path.with_name(f"{path.name}.{secrets.token_hex(8)}.tmp")
     # O_BINARY: in text mode Windows writes each b"\\n" of the key as b"\\r\\n".

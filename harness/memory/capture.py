@@ -235,6 +235,31 @@ def _part(text: str, max_bytes: int, empty: str) -> tuple[str, int, int]:
     return _bounded(escaped, max_bytes), withheld, redacted
 
 
+def _trace_item(shown: str) -> str:
+    """An item of a line of actions, escaped so that it cannot hold the separator of the
+    tools and the files (`, `) or a count of the rest (` y N más`): the curator reads the list
+    back item by item (memory-curator, review of #79, item 7). Applied after `_clean_line`, so
+    `&` is already escaped and these entities are the harness's own. Not applied to a program:
+    it has no blank (`program_name`), and the curator reads the commands one at a time."""
+    shown = shown.replace(",", "&#44;").replace(" y ", "&#32;y ")
+    return "&#121;" + shown[1:] if shown.startswith("y ") else shown  # `, y 3 más`
+
+
+ITEM_CUT = "&#8230;"
+
+
+def _trace_cut(shown: str, max_bytes: int) -> str:
+    """An item of the actions at most `max_bytes`, its `…` written as an entity and its own
+    cut marked with that entity: a bare `…` at the end of a line of actions is then only ever
+    the cut of the whole trace at TRACE_MAX_BYTES (second review of #79, item 2). An item that
+    is not cut and holds no `…` keeps its bytes."""
+    shown = shown.replace(ELLIPSIS, ITEM_CUT)
+    if _utf8(shown) <= max_bytes:
+        return shown
+    room = max_bytes - _utf8(ITEM_CUT) + _utf8(ELLIPSIS)
+    return _cut_inline(shown, room).removesuffix(ELLIPSIS) + ITEM_CUT
+
+
 def _trace(turn: Turn) -> tuple[str, int, int]:
     withheld = redacted = 0
     lines: list[str] = []
@@ -244,7 +269,7 @@ def _trace(turn: Turn) -> tuple[str, int, int]:
         for name, count in counts.most_common(TOOLS_MAX):
             shown, w, r = _clean_line(name)
             withheld, redacted = withheld + w, redacted + r
-            names.append(f"{_cut_inline(shown, 80)}×{count}")
+            names.append(f"{_trace_cut(_trace_item(shown), 80)}×{count}")
         more = len(counts) - TOOLS_MAX
         lines.append("- Herramientas: " + ", ".join(names) + (f" y {more} más" if more > 0
                                                               else ""))
@@ -253,7 +278,7 @@ def _trace(turn: Turn) -> tuple[str, int, int]:
         for path in turn.files[:FILES_MAX]:
             shown, w, r = _clean_line(path)
             withheld, redacted = withheld + w, redacted + r
-            paths.append(_cut_inline(shown, PATH_MAX_CHARS))
+            paths.append(_trace_cut(_trace_item(shown), PATH_MAX_CHARS))
         more = len(turn.files) - FILES_MAX
         lines.append("- Ficheros escritos: " + ", ".join(paths)
                      + (f" y {more} más" if more > 0 else ""))
@@ -264,7 +289,7 @@ def _trace(turn: Turn) -> tuple[str, int, int]:
             withheld, redacted = withheld + w, redacted + r
             code = (f"exit {command.exit_code}" if command.exit_code is not None
                     else "sin código de salida (parada)")
-            shown_commands.append(f"{_cut_inline(shown, COMMAND_MAX_CHARS)} → {code}")
+            shown_commands.append(f"{_trace_cut(shown, COMMAND_MAX_CHARS)} → {code}")
         more = len(turn.commands) - COMMANDS_MAX
         lines.append("- Órdenes: " + "; ".join(shown_commands)
                      + (f" y {more} más" if more > 0 else ""))
