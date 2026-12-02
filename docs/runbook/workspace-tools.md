@@ -317,8 +317,9 @@ Qué mirar:
 - si una palabra nombra un fichero que el harness nunca lee (`.env`, `id_rsa`, `.git/config`…), una línea `names:` lo dice: tecleada por ti, corre;
 - debajo, las primeras filas son `program:` (la ruta absoluta y el fichero real) y `cwd:` (la carpeta entera); la cabecera no lleva rutas, así que una ruta larga no la alarga;
 - si una palabra nombra un fichero de la carpeta (`t.py`), una línea `files:` avisa de que se lee al correr: su contenido no forma parte de la aprobación;
-- tras aprobar, `run: approved; running …` y después `ran: …: exit N in X s; its process group was ended; a program that left the group is not tracked`, y la salida de cada flujo (`stdout: N bytes, L lines`) con el prefijo `| `;
-- con un plazo vencido, `stopped at its timeout of N s`; con Ctrl+C, `interrupted (Ctrl+C)`; en los dos casos se termina su grupo de procesos (no lo que salió de él);
+- tras aprobar, `run: approved; starting …` (se dice antes de arrancar: todavía puede no arrancar), después la salida de cada flujo (`stdout: N bytes, L lines`) con el prefijo `| ` y, **al final**, lo que pasó: `ran: …: exit N in X s; its process group was ended; a program that left the group is not tracked; its output is above (foreign text)`. Ninguna salida, por larga que sea, va detrás de esa línea;
+- con un plazo vencido, `stopped at its timeout of N s`; con Ctrl+C, `interrupted (Ctrl+C)`; en los dos casos se termina su grupo de procesos (no lo que salió de él), y la línea añade `it may have done only part of its work: check the folder`;
+- lo que pasó se ve **siempre** sin desplegar nada (ver «El resultado de cada aprobación», abajo): `not run: …: rejected; nothing was run`, `refused: run: start_failed: …; nothing was run` o `uncertain: …; check the folder`;
 - los rechazos sin caja: `shell_syntax` (salvo el `;` de `find -exec`), `program_refused` (`bash`, `sudo`…: una comodidad, no un control), `command_not_found`, `cwd_outside` (`--cwd ..`), `argv_invalid_character` (un espacio que no es U+0020), `no_workspace`, `workspace_busy`;
 - la auditoría: `sqlite3 "$HARNESS_DATA_DIR/harness.sqlite3" "SELECT source, state, code, program, exit_code, stop_reason FROM workspace_runs"`; ninguna columna guarda una palabra, una ruta ni la salida.
 
@@ -345,6 +346,27 @@ Qué mirar:
 - la auditoría enlaza la orden con su plan: `SELECT r.source, r.approval, c.plan_id IS NOT NULL, c.plan_step FROM workspace_runs r JOIN tool_calls c USING (call_id)`.
 
 La demo completa, con los casos negativos, el plazo y el agente, es `uv run python scripts/demo_code_run.py` y termina en `demo: PASS`.
+
+## El resultado de cada aprobación (outcome-always-visible)
+
+Después de decidir una caja, el harness dice en una línea qué pasó. Vale para **todas** las aprobaciones: una orden (`/run` o del modelo), un fichero nuevo o una edición, `/undo`, una nota (`/remember`), un plan (`/plan`), el envío de los resultados de `/agent` y el paso de una Skill. Hay tres estados:
+
+| Estado | Qué significa | Ejemplos |
+|---|---|---|
+| `done` | se hizo | `ran: …: exit 0 …`, `written: …`, `undone: …`, `remembered: …`, `plan: … completed: …`, `applied: …` y `skill: run … is completed` |
+| `not done` | no se hizo: lo rechazaste, no contestaste o el harness lo rechazó, con su motivo | `not run: …: rejected; nothing was run`, `refused: run: start_failed: …; nothing was run`, `not written: …`, `refused: undo: created_file: …`, `plan: … was rejected; nothing was run`, `… the results were not approved to be sent …`, `skill: run … is cancelled` |
+| `uncertain` | puede haberse hecho o no: dice qué mirar | `uncertain: …; check the folder`, `… check the file`, `… check the vault`, `ran: …: stopped at its timeout …; it may have done only part of its work: check the folder`, `skill: run … is uncertain` |
+
+Qué mirar en la pantalla completa (`main.py chat`), a 80x24, 100x30 y 120x40:
+- la línea es **un bloque propio**, debajo del bloque de la caja: empieza con su estado en palabras sobre un fondo de color (`done` verde, `not done` amarillo, `uncertain` rojo) y lleva una barra del mismo color a la izquierda. **Nunca se pliega**: no hace falta pulsar Enter ni hacer clic para leerla, y no se puede seleccionar ni cerrar sola;
+- la pantalla baja hasta ella al llegar. Con una orden, la salida va **antes** y llega plegada si es larga (`… N more lines · enter/click to expand`): el resultado queda debajo, a la vista;
+- `run: approved; starting …` (antes `running`) se dice antes de arrancar y queda dentro del bloque de la caja; lo que pasó es la línea de después;
+- un turno con un resultado `not done` o `uncertain` no se pliega solo, y su línea plegada dice `not done` o `uncertain`;
+- si en un turno llegan varios resultados (un plan de varios ficheros, las vueltas de un bucle), la pantalla se queda en el **primero `uncertain`** o, si no hay, en el primero `not done`, aunque lleguen más bloques detrás; el pie cuenta lo que hay debajo. Los pasos de un plan que no se pidieron porque uno anterior lo paró son **una sola línea** (`plan: …: steps 2-8 of 8 not run (7 file change(s)): an earlier change was not written`);
+- una respuesta del modelo, un fichero o la salida de una orden que escriban `done  ran: …` o `not done  refused: …` se ven dentro de su marco de texto ajeno, sin fondo de color: el fondo de un estado solo lo pone el harness;
+- `/copy` y `/copy all` copian la línea sin la etiqueta del estado (los mismos caracteres que en el modo plano).
+
+En el modo plano (`chat --plain`) y en los subcomandos (`workspace write`, `memory remember`, `plan`, `skill run`) nada se pliega: la línea es la misma y es la última que se dice de esa aprobación.
 
 ## Windows
 

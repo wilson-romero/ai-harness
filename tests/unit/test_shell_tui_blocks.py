@@ -873,8 +873,9 @@ async def test_the_outcome_of_a_skill_run_is_on_the_screen(tmp_path):
         await pilot.press("tab", "enter")
         await tui.until(pilot, lambda: any("is completed" in t for t in tui.blocks("harness")))
         await pilot.pause(0.1)
-        assert any(line.strip().startswith("skill: run ") and line.rstrip().endswith(
-            "is completed") for line in tui.screen().split("\n"))
+        # outcome-always-visible D2: the run's end is an outcome block, with its state's bar.
+        assert any(line.strip().lstrip("█▌▐▎▍▊▋ ").startswith("skill: run ") and
+                   line.rstrip().endswith("is completed") for line in tui.screen().split("\n"))
         turn = _turns(tui)[-1]
         turn.set_closed(True, manual=True)
         assert "· completed " in str(turn.summary_line.render())

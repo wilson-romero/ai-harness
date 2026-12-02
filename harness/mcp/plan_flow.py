@@ -62,6 +62,7 @@ from harness.mcp.plan_run import (
 )
 from harness.memory.context import ProjectContext, new_nonce
 from harness.memory.recall import Recall
+from harness.outcome import DONE, NOT_DONE, Outcome
 from harness.providers.base import LLMProvider
 from harness.skills.approvals import Terminal, Verdict, decide
 from harness.text.safe_text import safe_line
@@ -378,7 +379,8 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
         # against the list as it is when it runs (A2).
         if record_rule(conn, plan_id=plan_id, plan=plan, now=setting.clock()) != "granted":
             # Its row was no longer pending: nothing is run on a rule that did not hold.
-            view.say(f"plan: {plan_id} could not be approved by rule; nothing was run")
+            view.say(Outcome(f"plan: {plan_id} could not be approved by rule; nothing was run",
+                             NOT_DONE))
             return PlanOutcome("not_approved")
         bounded = BOUNDED_RULE if setting.bounded_only is not None else ""
         view.result(RULE_HEADER.format(plan_id=plan_id, steps=len(plan.steps), bounded=bounded),
@@ -403,19 +405,21 @@ async def approve_and_run(plan: Plan, request: PlanRequest, request_id: UUID,
     state = record_verdict(conn, plan_id=plan_id, verdict=verdict,
                            identity=terminal.identity(), now=setting.clock())
     if interrupted:
-        view.say(f"interrupted: plan {plan_id} was not approved; nothing was run, and this "
-                 "approval cannot be used again")
+        view.say(Outcome(f"interrupted: plan {plan_id} was not approved; nothing was run, and "
+                         "this approval cannot be used again", NOT_DONE))
         return PlanOutcome("interrupted")
     if state != "granted":
-        view.say({
+        view.say(Outcome({
             "rejected": f"plan: {plan_id} was rejected; nothing was run",
             "expired": f"plan: {plan_id}: the approval expired before the answer; nothing "
                        "was run. Ask /plan again for a new one",
             "undecided": f"plan: {plan_id} was not approved; nothing was run, and this "
                          "approval cannot be used again",
-        }[state])
+        }[state], NOT_DONE))
         return PlanOutcome("not_approved")
-    view.say(f"plan: {plan_id} approved; running {len(plan.steps)} step(s) in order, "
+    # "starting", never "running": what became of the plan is its outcome line, after the
+    # steps (outcome-always-visible).
+    view.say(f"plan: {plan_id} approved; starting {len(plan.steps)} step(s) in order, "
              f"{deadline} s at most (Ctrl+C stops it)")
     return await _run(plan, plan_id, request, request_id, approval_hash, deadline, view,
                       setting)
@@ -502,24 +506,32 @@ def show_report(view: PlanView, report: PlanReport, total: int, deadline: int, *
         if result.cut:
             view.say(f"[the plan's results passed {SHOWN_MAX_BYTES} bytes; the rest is not "
                      "shown]")
+    view.say(report_line(report, total, deadline, loop_to=loop_to, loop_shown=loop_shown))
+
+
+def report_line(report: PlanReport, total: int, deadline: int, *, loop_to: str | None = None,
+                loop_shown: str = LOOP_SHOWN_WHOLE) -> Outcome:
+    """What became of an approved plan, after its steps (outcome-always-visible): completed
+    is done; stopped, out of time, not run or failed is not done, and the line says where."""
     where = f"plan {report.plan_id}"
     run = sum(r.status != "not_run" for r in report.steps)
     if report.status == "completed" and loop_to is not None:
-        view.say(f"plan: {report.plan_id} completed: {run} of {total} step(s); the results go "
-                 f"back to {loop_to} in the next turn; {loop_shown}")
-    elif report.status == "completed":
-        view.say(f"plan: {report.plan_id} completed: {run} of {total} step(s); the results "
-                 "are only on this screen, nothing was sent to the provider")
-    elif report.status == "interrupted":
-        view.say(f"interrupted: {where} stopped at step {report.stopped_at} of {total}; the "
-                 "steps after it were not called, and it is never run again with this "
-                 "approval")
-    elif report.status == "timeout":
-        view.say(f"error: {where} ran out of its {deadline} s deadline at step "
-                 f"{report.stopped_at} of {total}; the steps after it were not called")
-    elif report.status == "not_run":
-        view.say(f"error: {where} was not run: {report.detail}")
-    else:
-        stopped = f" at step {report.stopped_at} of {total}" if report.stopped_at else ""
-        view.say(f"error: {where} failed{stopped}: {report.detail or report.error_code}; the "
-                 "steps after it were not called, and nothing is retried")
+        return Outcome(f"plan: {report.plan_id} completed: {run} of {total} step(s); the "
+                       f"results go back to {loop_to} in the next turn; {loop_shown}", DONE)
+    if report.status == "completed":
+        return Outcome(f"plan: {report.plan_id} completed: {run} of {total} step(s); the "
+                       "results are only on this screen, nothing was sent to the provider",
+                       DONE)
+    if report.status == "interrupted":
+        return Outcome(f"interrupted: {where} stopped at step {report.stopped_at} of {total}; "
+                       "the steps after it were not called, and it is never run again with "
+                       "this approval", NOT_DONE)
+    if report.status == "timeout":
+        return Outcome(f"error: {where} ran out of its {deadline} s deadline at step "
+                       f"{report.stopped_at} of {total}; the steps after it were not called",
+                       NOT_DONE)
+    if report.status == "not_run":
+        return Outcome(f"error: {where} was not run: {report.detail}", NOT_DONE)
+    stopped = f" at step {report.stopped_at} of {total}" if report.stopped_at else ""
+    return Outcome(f"error: {where} failed{stopped}: {report.detail or report.error_code}; the "
+                   "steps after it were not called, and nothing is retried", NOT_DONE)

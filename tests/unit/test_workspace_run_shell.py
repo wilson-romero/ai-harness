@@ -19,6 +19,7 @@ from harness.shell.commands import BY_NAME, help_text, resolve_name
 from harness.workspace import session as workspace
 from harness.workspace.paths import Root
 from harness.workspace.server import TOOLS, Folder
+from tests.outcome_support import outcome_shown, pane, squash
 from tests.plan_support import plan_reply, rows
 from tests.shell_support import CODE, ScriptedTerminal, make_conversation
 from tests.tui_support import SIZE, Tui
@@ -240,21 +241,13 @@ async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
         await tui.send(pilot, "/exit")
 
 
-def _rows_said(tui) -> str:
-    """Every row of every block of the conversation, folded or not: what expanding shows."""
-    from harness.shell.render import row_text
-    from harness.shell.tui import FoldBlock
-
-    return "\n".join(row_text(row) for block in tui.app.query(FoldBlock) for row in block.rows)
-
-
 async def test_an_approved_run_that_cannot_start_says_so_on_the_full_screen(tmp_path,
                                                                             monkeypatch):
     """Windows run 15: a program the system cannot start (there, a path past MAX_PATH) is
     not a silent wait. Once approved, the screen says it was refused at the start and that
     nothing was run, and the conversation takes the next line. The start failure is the
-    system's error, simulated here on any platform. (The line joins the box's own notice
-    block, folded: it is there once the block is expanded, not in its preview.)"""
+    system's error, simulated here on any platform. Read on the screen, cut to the pane
+    (outcome-always-visible): the outcome is its own block, after the words `not done`."""
     from harness.workspace import run
 
     async def cannot_start(**_kwargs):
@@ -276,9 +269,9 @@ async def test_an_approved_run_that_cannot_start_says_so_on_the_full_screen(tmp_
         await tui.read_box(pilot)
         await _enabled(tui, pilot, "approve")
         await pilot.click("#approve")
-        await tui.until(pilot, lambda: "start_failed" in _rows_said(tui))
-        await tui.ready(pilot)
-        assert ("refused: run: start_failed: the program could not be started (OSError); "
-                "nothing was run") in _rows_said(tui).splitlines()
+        line = await outcome_shown(tui, pilot, "refused: run: start_failed", "not_done")
+        assert line.startswith("refused: run: start_failed: the program could not be started "
+                               "(OSError)")
+        assert squash("not done refused: run: start_failed") in squash(pane(tui))
         assert runs(work) == 0
         await tui.send(pilot, "/exit")
