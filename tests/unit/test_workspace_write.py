@@ -296,6 +296,18 @@ def test_the_file_s_bytes_say_which_line_ends_and_bom_it_has(name):
         assert words not in detail, (name, detail)
 
 
+@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf\xef\xbb\xbfa\r\n", b"\xef\xbb\xbfa\xef\xbb\xbf\r\n"],
+                         ids=["two-boms", "bom-inside"])
+def test_a_second_bom_is_never_hidden_under_the_line_ends_message(raw):
+    """Second review of #80 (R9): only one BOM at the very start is a line-end fact; any
+    other U+FEFF keeps the plain message, from the lines and from the file's bytes."""
+    lines = w.view_lines(raw.decode("utf-8"))
+    refused = _refusal(lambda: w.check_lines(lines))
+    assert refused.code == "invisible_in_content"
+    assert refused.detail == "line 1 of the new content cannot be shown as it would be written"
+    assert w.line_end_detail(lines, raw) is None
+
+
 def _develop_code(lines) -> str | None:
     """The refusal code `check_lines` gave before #80 (the first refused line's), or None."""
     from harness.mcp.plan import string_refusal

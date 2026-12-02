@@ -190,7 +190,7 @@ def _area_rows(tui, area) -> list[str]:
 SETTLE_TRIES = 50
 
 
-async def _settled(pilot, area, rows_of) -> tuple[int, list[str]]:
+async def _settled(pilot, area, rows_of, key=lambda reading: reading) -> tuple[int, list[str]]:
     """The region's offset and rows once two reads in a row agree. The offset changes at
     once with a scroll, but the composed screen only at the next refresh: on a slow machine
     one read could take the rows of the old composition at the new offset, and the next
@@ -200,23 +200,24 @@ async def _settled(pilot, area, rows_of) -> tuple[int, list[str]]:
     for _ in range(SETTLE_TRIES):
         await pilot.pause(0.02)
         current = (area.scroll_offset.y, rows_of(area))
-        if current == previous:
+        if previous is not None and key(current) == key(previous):
             return current
         previous = current
     raise AssertionError(f"the region never showed the same rows twice in {SETTLE_TRIES} reads")
 
 
-async def _read_row_by_row(tui, pilot, box, rows_of=None) -> str:
+async def _read_row_by_row(tui, pilot, box, rows_of=None, key=lambda reading: reading) -> str:
     """Scroll the region one row at a time from its top, keeping each drawn row at its place
     in the region: the whole region as it is drawn, in order (its height may change as the
-    line under it does). `rows_of` reads the region's rows (a test simulates a stale one)."""
+    line under it does). `rows_of` reads the region's rows (a test simulates a stale one);
+    `key`, what two reads must share to count as settled (a test's control changes it)."""
     rows_of = rows_of or (lambda area: _area_rows(tui, area))
     area = box.query_one(ProposalArea)
     drawn: dict[int, str] = {}
     y = 0
     while True:
         area.scroll_to(y=y, animate=False)
-        top, rows = await _settled(pilot, area, rows_of)
+        top, rows = await _settled(pilot, area, rows_of, key)
         for n, row in enumerate(rows):
             drawn[top + n] = row
         if top >= area.max_scroll_y:
@@ -241,6 +242,30 @@ class StaleOnce:
         self.stale += moved
         self.offset, self.rows = offset, rows
         return result
+
+
+class TornTwice:
+    """After the offset moves, two stale reads that differ: first the rows composed before
+    the move, then those rows with only the bottom one redrawn (a refresh half done); from
+    the third read on, the rows of now. The offset is already the new one in all three, so
+    only comparing the rows tells a settled screen (second review of #80, R14)."""
+
+    def __init__(self, tui) -> None:
+        self.tui, self.offset, self.old, self.reads, self.stale = tui, None, None, 0, 0
+
+    def __call__(self, area) -> list[str]:
+        rows = _area_rows(self.tui, area)
+        offset = area.scroll_offset.y
+        if offset != self.offset:
+            if self.offset is not None:
+                self.reads = 0
+            self.offset, self.old = offset, (self.old if self.offset is not None else rows)
+        if self.old is not None and self.reads < 2 and self.old != rows:
+            self.reads += 1
+            self.stale += 1
+            return self.old if self.reads == 1 else [*self.old[:-1], rows[-1]]
+        self.old = rows
+        return rows
 
 
 async def _read_once(tui, pilot, box, rows_of) -> str:
@@ -276,6 +301,18 @@ async def test_the_row_reader_survives_a_read_of_the_old_composition(tmp_path, b
         stale = StaleOnce(tui)
         drawn = _flat(await _read_row_by_row(tui, pilot, box, rows_of=stale))
         assert stale.stale > 0
+        for line in expected:
+            assert _flat(line) in drawn, line
+        # R14: two stale reads that differ, the offset already new. Settling on the offset
+        # alone keeps the second (the control fails); comparing the rows waits them out.
+        torn = TornTwice(tui)
+        lost = _flat(await _read_row_by_row(tui, pilot, box, rows_of=torn,
+                                            key=lambda reading: reading[0]))
+        assert torn.stale > 0
+        assert any(_flat(line) not in lost for line in expected)  # the control fails
+        torn = TornTwice(tui)
+        drawn = _flat(await _read_row_by_row(tui, pilot, box, rows_of=torn))
+        assert torn.stale > 0
         for line in expected:
             assert _flat(line) in drawn, line
         await _close(tui, pilot)
