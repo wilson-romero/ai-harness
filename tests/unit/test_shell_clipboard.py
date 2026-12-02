@@ -158,7 +158,8 @@ def test_a_batch_file_is_never_a_tool(tmp_path):
     assert locate(BY_NAME["xclip"], search) is None
 
 
-def test_pbcopy_and_clip_come_only_from_their_system_folder(tmp_path):
+def test_pbcopy_and_clip_come_only_from_their_system_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(clipboard, "SYSTEM_ROOT_DIR", None)  # its own planted SYSTEMROOT
     folder = tmp_path / "bin"
     _program(folder, "pbcopy")
     _program(folder, "clip")
@@ -210,6 +211,63 @@ def test_no_test_reaches_the_system_pbcopy():
     assert Search().usr_bin == clipboard.USR_BIN_DIR != "/usr/bin"
     assert search_at_start().usr_bin == clipboard.USR_BIN_DIR
     assert locate(BY_NAME["pbcopy"], Search()) is None
+
+
+def _windows_root(tmp_path: Path) -> Path:
+    """A Windows-shaped system folder with a `clip.exe` that runs: the real lookup's target,
+    simulated on any system."""
+    root = tmp_path / "Windows"
+    _program(root / "System32", "clip.exe")
+    return root
+
+
+def test_no_test_reaches_the_system_clip_even_with_systemroot_set(tmp_path, monkeypatch):
+    """Windows run 15: the guard used to delete SYSTEMROOT. It now points the lookup of
+    `clip` at an empty folder of the suite, so a search from the real environment, which on
+    Windows holds SYSTEMROOT, never finds the real `clip.exe`; the variable stays set."""
+    root = _windows_root(tmp_path)
+    monkeypatch.setenv("SYSTEMROOT", str(root))
+    assert clipboard.SYSTEM_ROOT_DIR is not None and Path(clipboard.SYSTEM_ROOT_DIR) != root
+    search = search_at_start()  # the real environment, as the screen takes it
+    assert search.system_root == clipboard.SYSTEM_ROOT_DIR
+    assert locate(BY_NAME["clip"], search) is None
+    assert search.env["SYSTEMROOT"] == str(root)  # still handed to a tool it might start
+    seen: list[str] = []
+    board = Clipboard(search=search, run=lambda tool, data, s, refused: (
+        seen.append(tool.name), clipboard._run(tool, data, s, refused))[1])
+    assert to_clipboard("x", board) is not None and "clip" in seen  # tried, found nothing
+    # control: without the guard the same search finds the planted `clip.exe`
+    monkeypatch.setattr(clipboard, "SYSTEM_ROOT_DIR", None)
+    assert locate(BY_NAME["clip"], search_at_start()) == root / "System32" / "clip.exe"
+
+
+INNER = """
+import os, subprocess, sys
+
+def test_inner():
+    assert os.environ.get("SYSTEMROOT") == "C:\\\\Windows-synthetic"
+    done = subprocess.run([sys.executable, "-c",
+                           "import os; print(os.environ.get('SYSTEMROOT', 'MISSING'))"],
+                          capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "C:\\\\Windows-synthetic"
+"""
+
+
+def test_the_guard_leaves_systemroot_for_the_children(tmp_path):
+    """Windows run 15: the guard deleted SYSTEMROOT, and on Windows every child started from
+    `os.environ` died (WinError 10106; Node's `entropy source strength too weak`). A pytest of
+    its own, with SYSTEMROOT set from its start as on Windows and this suite's conftest (so
+    the autouse guard runs), checks that a test and a child it starts still see it."""
+    from tests.conftest import REPO_ROOT
+
+    test = tmp_path / "test_inner_systemroot.py"
+    test.write_text(INNER, encoding="utf-8", newline="\n")
+    env = {**os.environ, "SYSTEMROOT": "C:\\Windows-synthetic"}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           "-p", "tests.conftest", "--rootdir", str(tmp_path), str(test)],
+                          cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "1 passed" in done.stdout
 
 
 # -- the runner, with the test's own program -------------------------------------------------------
