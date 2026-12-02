@@ -235,6 +235,16 @@ def _part(text: str, max_bytes: int, empty: str) -> tuple[str, int, int]:
     return _bounded(escaped, max_bytes), withheld, redacted
 
 
+def _trace_item(shown: str) -> str:
+    """An item of a line of actions, escaped so that it cannot hold the separator of the
+    tools and the files (`, `) or a count of the rest (` y N más`): the curator reads the list
+    back item by item (memory-curator, review of #79, item 7). Applied after `_clean_line`, so
+    `&` is already escaped and these entities are the harness's own. Not applied to a program:
+    it has no blank (`program_name`), and the curator reads the commands one at a time."""
+    shown = shown.replace(",", "&#44;").replace(" y ", "&#32;y ")
+    return "&#121;" + shown[1:] if shown.startswith("y ") else shown  # `, y 3 más`
+
+
 def _trace(turn: Turn) -> tuple[str, int, int]:
     withheld = redacted = 0
     lines: list[str] = []
@@ -244,7 +254,7 @@ def _trace(turn: Turn) -> tuple[str, int, int]:
         for name, count in counts.most_common(TOOLS_MAX):
             shown, w, r = _clean_line(name)
             withheld, redacted = withheld + w, redacted + r
-            names.append(f"{_cut_inline(shown, 80)}×{count}")
+            names.append(f"{_cut_inline(_trace_item(shown), 80)}×{count}")
         more = len(counts) - TOOLS_MAX
         lines.append("- Herramientas: " + ", ".join(names) + (f" y {more} más" if more > 0
                                                               else ""))
@@ -253,7 +263,7 @@ def _trace(turn: Turn) -> tuple[str, int, int]:
         for path in turn.files[:FILES_MAX]:
             shown, w, r = _clean_line(path)
             withheld, redacted = withheld + w, redacted + r
-            paths.append(_cut_inline(shown, PATH_MAX_CHARS))
+            paths.append(_cut_inline(_trace_item(shown), PATH_MAX_CHARS))
         more = len(turn.files) - FILES_MAX
         lines.append("- Ficheros escritos: " + ", ".join(paths)
                      + (f" y {more} más" if more > 0 else ""))

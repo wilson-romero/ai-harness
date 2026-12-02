@@ -31,14 +31,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from harness.memory.capture import (
-    ID_PREFIX,
-    ORIGIN,
-    SOURCE,
-    _cut_inline,
-    is_capture_id,
-    is_capture_name,
-)
+from harness.memory.capture import COMMANDS_MAX as CAPTURE_COMMANDS_MAX
+from harness.memory.capture import ELLIPSIS, ID_PREFIX, ORIGIN, SOURCE, _cut_inline
+from harness.memory.capture import FILES_MAX as CAPTURE_FILES_MAX
+from harness.memory.capture import TOOLS_MAX as CAPTURE_TOOLS_MAX
+from harness.memory.capture import is_capture_id, is_capture_name
 from harness.memory.note_text import inline, make_note_inert
 from harness.memory.notes import parse_frontmatter
 from harness.memory.paths import is_capture_dir, is_safe_file_name
@@ -67,7 +64,6 @@ TOOLS_MAX = 20
 # D5: the line of recent context.
 BULLET_MAX_BYTES = 400
 BULLET_MESSAGE_MAX_BYTES = 160
-BULLET_COMMANDS_MAX = 3
 BULLET_PROJECT_MIN_CHARS = 40
 # Risks: a session of one turn whose message is shorter than this and that did nothing leaves
 # a digest but no line of context.
@@ -83,11 +79,23 @@ _SECTIONS = ("## Mensaje de la persona", "## Respuesta (fragmento)", "## Accione
              "## Metadatos")
 _EMPTY_MESSAGE = "*(vacío)*"
 _EMPTY_ANSWER = "*(sin texto)*"
-# Exactly the entities `make_note_inert` writes; `&` first there, so one pass back is exact.
+# Exactly the entities `make_note_inert` writes, and those `capture._trace_item` adds to an
+# item of the actions; `&` is escaped first there, so one pass back is exact.
 _ENTITIES = {"&amp;": "&", "&#35;": "#", "&lt;": "<", "&#96;": "`", "&#126;": "~",
-             "&#37;": "%", "&#91;": "[", "&#58;": ":", "&#40;": "("}
+             "&#37;": "%", "&#91;": "[", "&#58;": ":", "&#40;": "(", "&#44;": ",",
+             "&#32;": " ", "&#121;": "y"}
 _ENTITY_RE = re.compile("|".join(re.escape(entity) for entity in _ENTITIES))
-_MORE_RE = re.compile(r" y (\d+) más$")
+# The writer's grammar of `## Acciones` (capture._trace), exactly (review of #79, item 7).
+_MORE_RE = re.compile(r" y ([1-9]\d*) más$")
+_TOOL_RE = re.compile(r"(.+)×([1-9]\d*)")
+_COMMAND_RE = re.compile(r"(\S*|" + re.escape(WITHHELD_LINE)
+                         + r") → (exit -?\d+|sin código de salida \(parada\))")
+_NO_ACTIONS = "- Ninguna: el turno no usó herramientas"
+_ACTION_HEADS = ("- Herramientas", "- Ficheros escritos", "- Órdenes")
+# Text that would make a link live, or forge a quote or a separator of the line of context
+# (review of #79, item 2): written as entities, after `make_note_inert`.
+_WEB_COLON = re.compile(r"(?<![A-Za-z0-9+.\-])(https?):", re.IGNORECASE)
+_QUOTE_ENTITIES = (("«", "&laquo;"), ("»", "&raquo;"), ("·", "&middot;"))
 _MARKER = "<!-- {} -->"
 
 
@@ -117,6 +125,13 @@ class CapturedTurn:
     tools: tuple[tuple[str, int], ...]
     files: tuple[str, ...]
     commands: tuple[tuple[str, str], ...]  # (program, "exit n" or why there is none)
+    # The capture lists at most capture.FILES_MAX files and capture.COMMANDS_MAX commands and
+    # says how many more; those are counted here.
+    files_more: int = 0
+    commands_more: int = 0
+    # False: the `## Acciones` is off the writer's grammar (an older writer, or a trace cut at
+    # its bound), and tools, files and commands are empty because they are unknown.
+    trace_ok: bool = True
 
     @property
     def relative(self) -> str:
@@ -124,7 +139,7 @@ class CapturedTurn:
 
     @property
     def acted(self) -> bool:
-        return bool(self.tools or self.files or self.commands)
+        return bool(self.tools or self.files or self.commands) or not self.trace_ok
 
 
 @dataclass(frozen=True)
@@ -215,31 +230,83 @@ def _unescape(text: str) -> str:
     return _ENTITY_RE.sub(lambda match: _ENTITIES[match.group(0)], text)
 
 
-def _without_more(text: str) -> str:
-    return _MORE_RE.sub("", text)
+class _OffGrammar(ValueError):
+    pass
+
+
+def _items(rest: str, separator: str, most: int) -> tuple[list[str], int]:
+    """The items of a line of actions and how many more it says there are. The count of the
+    rest is written only after exactly `most` items."""
+    more = 0
+    found = _MORE_RE.search(rest)
+    if found is not None and found.end() == len(rest):
+        rest, more = rest[:found.start()], int(found.group(1))
+    items = rest.split(separator)
+    if not all(items) or len(items) > most or (more and len(items) != most):
+        raise _OffGrammar(rest)
+    return items, more
+
+
+def _commands_of(rest: str) -> tuple[list[tuple[str, str]], int]:
+    """The commands' line, read one command at a time: a program has no blank, so it is the
+    token before ` → `, and an entity's `;` before that arrow is never taken for the `; `
+    between two commands."""
+    commands: list[tuple[str, str]] = []
+    at = 0
+    while True:
+        command = _COMMAND_RE.match(rest, at)
+        if command is None:
+            raise _OffGrammar(rest[at:])
+        commands.append((_unescape(command.group(1)), command.group(2)))
+        at = command.end()
+        if at == len(rest):
+            more = 0
+            break
+        if rest.startswith("; ", at):
+            at += 2
+            continue
+        more_found = _MORE_RE.fullmatch(rest, at)
+        if more_found is None:
+            raise _OffGrammar(rest[at:])
+        more = int(more_found.group(1))
+        break
+    if len(commands) > CAPTURE_COMMANDS_MAX or (more and len(commands) != CAPTURE_COMMANDS_MAX):
+        raise _OffGrammar(rest)
+    return commands, more
 
 
 def _actions(lines: list[str]) -> tuple[tuple[tuple[str, int], ...], tuple[str, ...],
-                                        tuple[tuple[str, str], ...]]:
+                                        tuple[tuple[str, str], ...], int, int]:
+    """`## Acciones` read by the writer's exact grammar: at most one line of each kind, in the
+    writer's order, or the line that says there were none. Raises _OffGrammar otherwise, and
+    for a trace that ends cut (`…`): a line after it may be missing."""
     tools: list[tuple[str, int]] = []
     files: list[str] = []
     commands: list[tuple[str, str]] = []
+    files_more = commands_more = 0
+    if lines == [_NO_ACTIONS]:
+        return (), (), (), 0, 0
+    heads = [line.partition(": ")[0] for line in lines]
+    if (not lines or lines[-1].endswith(ELLIPSIS) or len(set(heads)) != len(heads)
+            or not set(heads) <= set(_ACTION_HEADS)
+            or heads != sorted(heads, key=_ACTION_HEADS.index)):
+        raise _OffGrammar("not the writer's lines")
     for line in lines:
         head, _, rest = line.partition(": ")
-        rest = _without_more(rest)
         if head == "- Herramientas":
-            for item in rest.split(", "):
-                name, times, count = item.rpartition("×")
-                if times and count.isdigit() and name:
-                    tools.append((_unescape(name), int(count)))
+            names, _ = _items(rest, ", ", CAPTURE_TOOLS_MAX)
+            for item in names:
+                tool = _TOOL_RE.fullmatch(item)
+                if tool is None:
+                    raise _OffGrammar(item)
+                tools.append((_unescape(tool.group(1)), int(tool.group(2))))
         elif head == "- Ficheros escritos":
-            files.extend(_unescape(item) for item in rest.split(", ") if item)
-        elif head == "- Órdenes":
-            for item in rest.split("; "):
-                program, arrow, code = item.rpartition(" → ")
-                if arrow and program:
-                    commands.append((_unescape(program), _unescape(code)))
-    return tuple(tools), tuple(files), tuple(commands)
+            paths, files_more = _items(rest, ", ", CAPTURE_FILES_MAX)
+            files.extend(_unescape(path) for path in paths)
+        else:
+            found_commands, commands_more = _commands_of(rest)
+            commands.extend(found_commands)
+    return tuple(tools), tuple(files), tuple(commands), files_more, commands_more
 
 
 def parse_capture(relative: str, text: str) -> CapturedTurn:
@@ -295,13 +362,18 @@ def parse_capture(relative: str, text: str) -> CapturedTurn:
 
     message = _unescape("\n".join(section(0)))
     answer = _unescape("\n".join(section(1)))
-    tools, files, commands = _actions(section(2))
+    try:
+        tools, files, commands, files_more, commands_more = _actions(section(2))
+        trace_ok = True
+    except _OffGrammar:
+        tools, files, commands, files_more, commands_more, trace_ok = (), (), (), 0, 0, False
     return CapturedTurn(
         capture_id=ident, session_id=session, turn=int(turn),
         project=project if isinstance(project, str) else None, folder=folder, name=name,
         moment=moment, message="" if message == _EMPTY_MESSAGE else message,
         answer="" if answer == _EMPTY_ANSWER else answer, tools=tools, files=files,
-        commands=commands)
+        commands=commands, files_more=files_more, commands_more=commands_more,
+        trace_ok=trace_ok)
 
 
 # -- sessions (D3) ------------------------------------------------------------------------------
@@ -339,6 +411,16 @@ def _cut(text: str, max_bytes: int) -> str:
     return cut if _utf8(cut) <= max_bytes else ""
 
 
+def _inert(text: str) -> str:
+    """`inline` with `make_note_inert`, then no live web link and no `«`, `»` or `·`: a text
+    of the person or the model cannot close the quote it is in or write the separator of the
+    facts of the line of context (review of #79, item 2)."""
+    text = _WEB_COLON.sub(lambda match: match.group(1) + "&#58;", inline(text, make_note_inert))
+    for active, inert in _QUOTE_ENTITIES:
+        text = text.replace(active, inert)
+    return text
+
+
 def _words(text: str, max_bytes: int) -> str:
     """A text of the person or the model, on one line: cleaned, redacted, every line that
     looks like a credential withheld whole, inert, then cut to `max_bytes` (after escaping)."""
@@ -348,7 +430,7 @@ def _words(text: str, max_bytes: int) -> str:
     joined = " ".join(" ".join(lines).split())
     if credential_line(joined):  # a credential split over two lines meets again here
         joined = WITHHELD_LINE
-    return _cut(inline(joined, make_note_inert), max_bytes)
+    return _cut(_inert(joined), max_bytes)
 
 
 def _fact(text: str, parts: tuple[str, ...], max_bytes: int) -> str | None:
@@ -359,7 +441,7 @@ def _fact(text: str, parts: tuple[str, ...], max_bytes: int) -> str | None:
     cleaned = safe_line(" ".join(text.split()))
     if cleaned.count or credential_line(cleaned.text) or not cleaned.text:
         return None
-    return _cut(inline(cleaned.text, make_note_inert), max_bytes)
+    return _cut(_inert(cleaned.text), max_bytes)
 
 
 def _path_parts(path: str) -> tuple[str, ...]:
@@ -367,13 +449,38 @@ def _path_parts(path: str) -> tuple[str, ...]:
 
 
 def _files(group: SessionGroup) -> list[str]:
-    seen: list[str] = []
+    seen: set[str] = set()
+    out: list[str] = []
     for turn in group.turns:
         for path in turn.files:
             shown = _fact(path, _path_parts(path), 170)
             if shown is not None and shown not in seen:
-                seen.append(shown)
-    return seen
+                seen.add(shown)
+                out.append(shown)
+    return out
+
+
+def _unread(group: SessionGroup) -> int:
+    """Turns whose actions are off the writer's grammar (review of #79, item 7)."""
+    return sum(1 for turn in group.turns if not turn.trace_ok)
+
+
+def _counts(group: SessionGroup) -> tuple[int, int, int, bool] | None:
+    """(files written, commands run, commands that failed, whether some outcome is unseen),
+    from the captures; None when a turn's actions could not be read. Files are counted once
+    by their path as the capture wrote it, plus those the capture only counted."""
+    if _unread(group):
+        return None
+    paths: set[str] = set()
+    files = run = failed = 0
+    unseen = False
+    for turn in group.turns:
+        paths.update(turn.files)
+        files += turn.files_more
+        run += len(turn.commands) + turn.commands_more
+        failed += sum(1 for _, code in turn.commands if code != "exit 0")
+        unseen = unseen or turn.commands_more > 0
+    return len(paths) + files, run, failed, unseen
 
 
 def _commands(group: SessionGroup) -> list[str]:
@@ -398,13 +505,13 @@ def _tools(group: SessionGroup) -> list[str]:
                                                         key=lambda kv: (-kv[1], kv[0]))]
 
 
-def _listed(items: list[str], most: int, empty: str) -> list[str]:
-    if not items:
-        return [f"- {empty}"]
+def _listed(items: list[str], most: int, empty: str, unread: int = 0) -> list[str]:
     lines = [f"- {item}" for item in items[:most]]
     if len(items) > most:
         lines.append(f"- … y {len(items) - most} más")
-    return lines
+    if unread:
+        lines.append(f"- … y las acciones de {unread} turno(s) que no se pudieron leer")
+    return lines or [f"- {empty}"]
 
 
 # -- the digest (D4) ----------------------------------------------------------------------------
@@ -444,9 +551,10 @@ def render_digest(group: SessionGroup, *, machine: str, curation_id: str) -> Dig
              f"# Sesión {_span(first.moment, last.moment)}", ""]
     if project is not None:
         head += [f"**Proyecto:** {project}", ""]
-    facts = ["## Ficheros escritos", *_listed(_files(group), FILES_MAX, "Ninguno"), "",
-             "## Órdenes", *_listed(_commands(group), COMMANDS_MAX, "Ninguna"), "",
-             "## Herramientas", *_listed(_tools(group), TOOLS_MAX, "Ninguna"), ""]
+    unread = _unread(group)
+    facts = ["## Ficheros escritos", *_listed(_files(group), FILES_MAX, "Ninguno", unread), "",
+             "## Órdenes", *_listed(_commands(group), COMMANDS_MAX, "Ninguna", unread), "",
+             "## Herramientas", *_listed(_tools(group), TOOLS_MAX, "Ninguna", unread), ""]
     sources = ["## Fuentes", *(f"- {t.capture_id}" for t in turns),
                *(f"- archivo: {month}/" for month in months), ""]
 
@@ -490,29 +598,32 @@ def wants_bullet(group: SessionGroup) -> bool:
 def render_bullet(group: SessionGroup, *, digest_relative: str, curation_id: str,
                   today: date) -> str:
     """The one line added under `## <today>` of `Memoria/contexto-reciente.md`, at most
-    BULLET_MAX_BYTES: only what the person typed and facts of the harness, never the model's
-    words (D5, D9). The first message is cut first, then the programs, then the project's
-    name; the digest's path and the marker always stay whole."""
+    BULLET_MAX_BYTES: what the person typed, quoted and inert, and facts of the harness as
+    counts and its own identifiers (D5, D9). Never the model's words, and never a program's
+    name or a path, which the model chose (review of #79, item 3): those stay in the digest.
+    The first message is cut first, then the project's name; the digest's path and the
+    marker always stay whole."""
     if not all(is_safe_file_name(part) for part in digest_relative.split("/")):
         raise ValueError("not a path of the harness")
     end = marker(curation_id)
     first = group.turns[0]
     when = "" if first.moment.date() == today else f", sesión del {first.moment:%Y-%m-%d}"
-    files = len(_files(group))
-    commands = _commands(group)
+    counts = _counts(group)
+    if counts is None:
+        facts = "ficheros: ? · órdenes: ?"
+    else:
+        files, run, failed, unseen = counts
+        facts = f"ficheros: {files} · órdenes: {run}"
+        if run:
+            facts += f" ({'al menos ' if unseen else ''}{failed} fallida(s))"
     project = group.project or NO_PROJECT
-    for shown in range(min(len(commands), BULLET_COMMANDS_MAX), -1, -1):
-        listed = ", ".join(commands[:shown]) or ("ninguna" if not commands else "")
-        if len(commands) > shown:
-            listed = (listed + " y " if listed else "") + f"{len(commands) - shown} más"
-        for label in (project, _cut(project, BULLET_PROJECT_MIN_CHARS)):
+    for label in (project, _cut(project, BULLET_PROJECT_MIN_CHARS)):
 
-            def line(message: str) -> str:
-                return (f"- (ai-harness) {label} · {len(group.turns)} turno(s){when}: "
-                        f"«{message}» · ficheros: {files} · órdenes: {listed} · "
-                        f"resumen: {digest_relative} {end}")
+        def line(message: str) -> str:
+            return (f"- (ai-harness) {label} · {len(group.turns)} turno(s){when}: "
+                    f"«{message}» · {facts} · resumen: {digest_relative} {end}")
 
-            room = BULLET_MAX_BYTES - _utf8(line(""))
-            if room >= _utf8("…"):
-                return line(_words(first.message, min(room, BULLET_MESSAGE_MAX_BYTES)))
+        room = BULLET_MAX_BYTES - _utf8(line(""))
+        if room >= _utf8("…"):
+            return line(_words(first.message, min(room, BULLET_MESSAGE_MAX_BYTES)))
     raise ValueError("the line of context is larger than its bound")
