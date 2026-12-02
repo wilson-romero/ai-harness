@@ -24,9 +24,11 @@ nothing here interprets what a note says.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +57,8 @@ from harness.memory.recall import (
     Provenance,
     _withheld,
 )
-from harness.memory.search import QUERY_MAX_TERMS, _snippet
+from harness.memory.search import _snippet
+from harness.text.fold import FoldTable, fold
 from harness.text.safe_text import neutralise_delimiters, safe_line, safe_text, terminal_safe
 
 OK = "ok"
@@ -76,7 +79,9 @@ CODES = (
 )
 
 # The arguments (D9, revised: every one bounded, so that both run by rule, code-mode A3-12).
-TERMS_MAX_CHARS = 64
+TERMS_MAX_CHARS = 64  # each of `terms`, `synonyms` and `translation` (BOUNDED_STRING_MAX_LENGTH)
+# memory-search-ranking D2: the words of the three fields together, after folding.
+SEARCH_MAX_TERMS = 24
 SEARCH_DEFAULT_LIMIT = 10
 SEARCH_MAX_LIMIT = 20
 SEARCH_MAX_OUTPUT_BYTES = 4096
@@ -141,6 +146,29 @@ HANDLE_DOMAIN = "ai-harness/memory-note/v1\n"
 # control character. `.`, `..` and hidden names are refused apart (`unsafe_path`).
 PATH_PATTERN = r"[^/\\:\x00-\x1f\x7f]+(/[^/\\:\x00-\x1f\x7f]+)*"
 TERMS_PATTERN = r"[^\x00-\x1f\x7f]+"
+# memory-search-ranking D1: BM25 with its usual constants, computed on each call over the
+# notes the search may show, and nothing else.
+BM25_K1 = 1.2
+BM25_B = 0.75
+# memory-search-ranking D3: a capture of a turn is raw material of a conversation; its score
+# counts this much, so a curated note goes first unless the capture is clearly more relevant.
+CAPTURE_WEIGHT = 0.75
+# memory-search-ranking D1: the words of a note's path (its name says what it is about) are
+# counted this many more times, so a name word weighs three times one of the text.
+PATH_EXTRA = 2
+# Words that say nothing about a note, left out of a query unless it holds nothing else.
+STOP_WORDS = frozenset("""
+a al algo como con cual de del donde el ella en entre es esta este esto la las le lo los me mi
+mas muy no o para pero por que se si sin sobre su sus te tu un una uno unos unas y ya yo hay
+the an of to in on for is are be with from by at as or and how what why do does it this that
+""".split())
+# A word: letters and digits. A searched term may also be an identifier: words joined by
+# `-`, `.` or `_` (`uv.lock`, `journal_mode`, `texto-del-sueño-8812`), found whole in the note.
+# The look-behind starts a term only where a word starts and the possessive runs never give
+# back: linear in the text, never a backtracking scan of a long run (the credential
+# detector's old trap).
+_WORD_RE = re.compile(r"[^\W_]+")
+_QUERY_RE = re.compile(r"(?<![^\W_])[^\W_]++(?:[-._][^\W_]++)*")
 
 _PATH_RE = re.compile(PATH_PATTERN)
 _ID_RE = re.compile(ID_PATTERN)
@@ -357,39 +385,160 @@ def _bytes(text: str) -> int:
 # -- memory.search --------------------------------------------------------------------------------
 
 
-def _terms(raw: str) -> tuple[str, ...]:
-    if not isinstance(raw, str) or len(raw) > TERMS_MAX_CHARS:
-        raise _Refused("bad_arguments", f"terms takes at most {TERMS_MAX_CHARS} characters")
-    terms = tuple(dict.fromkeys(term.casefold() for term in raw.split()))
-    if not terms:
-        raise _Refused("bad_arguments", "terms must not be empty")
-    if len(terms) > QUERY_MAX_TERMS:
-        raise _Refused("bad_arguments", f"terms takes at most {QUERY_MAX_TERMS} words")
-    return terms
+_FoldTable = FoldTable  # built anew on every call: no state is kept between searches
+
+
+def _fold(text: str, table: FoldTable) -> str:
+    """A text as the search compares it (D1, `harness.text.fold`): NFKC, case folded, then
+    each character in NFKD without its marks or format characters, so `Configuración`,
+    `configuracion` and the NFD spelling are one word. The same on the note and on the terms;
+    never what is shown. The credential line detector looks at a line folded the same way
+    (review of #81, item 1)."""
+    return fold(text, table)
+
+
+def _identifier(word: str) -> re.Pattern[str] | None:
+    """For a searched identifier, how to find it whole in a folded note: the literal text,
+    not inside a longer word. None for a plain word, which the word count finds."""
+    if _WORD_RE.fullmatch(word):
+        return None
+    return re.compile(r"(?<![^\W_])" + re.escape(word) + r"(?![^\W_])")
+
+
+def _held(folded: str, words: tuple[str, ...],
+          finders: dict[str, re.Pattern[str]]) -> tuple[int, dict[str, int]]:
+    """(How many words a folded text has, how often it holds each searched term). Linear in
+    the text for each term."""
+    found = _WORD_RE.findall(folded)
+    counts = Counter(found)
+    held = {}
+    for word in words:
+        finder = finders.get(word)
+        count = len(finder.findall(folded)) if finder is not None else counts.get(word, 0)
+        if count:
+            held[word] = count
+    return len(found), held
+
+
+def _query(fields: tuple[tuple[str, object], ...], table: _FoldTable) -> tuple[str, ...]:
+    """The searched words of `terms`, `synonyms` and `translation`, in their order, without
+    repeats or stop words (unless nothing else is left), or `_Refused` before anything is
+    read."""
+    found: list[str] = []
+    for name, raw in fields:
+        if raw is None and name != "terms":
+            continue
+        if not isinstance(raw, str) or len(raw) > TERMS_MAX_CHARS:
+            raise _Refused("bad_arguments", f"{name} takes at most {TERMS_MAX_CHARS} characters")
+        if name == "terms" and not raw.strip():
+            raise _Refused("bad_arguments", "terms must not be empty")
+        found += _QUERY_RE.findall(_fold(raw, table))
+    words = tuple(dict.fromkeys(found))
+    if not words:
+        raise _Refused("bad_arguments", "terms must hold at least one word")
+    if len(words) > SEARCH_MAX_TERMS:
+        raise _Refused("bad_arguments", f"terms, synonyms and translation take at most "
+                       f"{SEARCH_MAX_TERMS} words together")
+    meaningful = tuple(word for word in words if word not in STOP_WORDS)
+    return meaningful or words
+
+
+@dataclass(frozen=True)
+class _Visible:
+    """A note the search may show, as BM25 needs it: its length in words and how often it
+    holds each searched word. Only these feed the corpus figures (D4)."""
+
+    note: Note
+    preference: bool
+    captured: bool
+    length: int
+    counts: dict[str, int]  # the name's words counted PATH_EXTRA more times (D1)
+    matches: int  # what the row shows: how often the note holds the searched terms
+
+
+def _weights(visible: list[_Visible], words: tuple[str, ...]) -> dict[str, float]:
+    """BM25's weight of each searched word that some visible note holds: it falls with the
+    number of visible notes that hold it (D1). Hidden notes never count (D4)."""
+    total = len(visible)
+    holding = {word: sum(1 for item in visible if word in item.counts) for word in words}
+    return {word: math.log(1 + (total - count + 0.5) / (count + 0.5))
+            for word, count in holding.items() if count}
+
+
+def _rank(visible: list[_Visible], words: tuple[str, ...],
+          weight: dict[str, float]) -> list[tuple[float, _Visible]]:
+    """BM25 over the visible notes only (D1, D4): a note's score falls with its length
+    against the visible average; a capture's counts CAPTURE_WEIGHT (D3). Only notes with a
+    searched word."""
+    if not visible:
+        return []
+    average = sum(item.length for item in visible) / len(visible) or 1.0
+    ranked = []
+    for item in visible:
+        if not item.counts:
+            continue
+        norm = BM25_K1 * (1 - BM25_B + BM25_B * item.length / average)
+        score = 0.0
+        for word in words:  # always in the query's order: the same sum on every platform
+            freq = item.counts.get(word, 0)
+            if freq:
+                score += weight[word] * freq * (BM25_K1 + 1) / (freq + norm)
+        if item.captured:
+            score *= CAPTURE_WEIGHT
+        ranked.append((score, item))
+    # D5: score desc (rounded, so that the last bit of a logarithm never decides), a capture
+    # after a note that is not one, `updated` desc, path asc. Stable sorts, least key first.
+    ranked.sort(key=lambda hit: hit[1].note.relative)
+    ranked.sort(key=lambda hit: hit[1].note.updated or "", reverse=True)
+    ranked.sort(key=lambda hit: hit[1].captured)
+    ranked.sort(key=lambda hit: round(hit[0], 9), reverse=True)
+    return ranked
+
+
+def _line_weight(words: tuple[str, ...], finders: dict[str, re.Pattern[str]],
+                 weight: dict[str, float], table: _FoldTable):
+    """How a line of a note answers the search, for its snippet: the weight of the searched
+    terms it holds."""
+
+    def score(line: str) -> float:
+        folded = _fold(line, table)
+        if not any(word in folded for word in words):  # a plain substring test first: cheap
+            return 0.0
+        _, held = _held(folded, words, finders)
+        return sum(weight.get(word, 0.0) for word in held)  # in the query's order, always
+
+    return score
 
 
 def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
+                 synonyms: str | None = None, translation: str | None = None,
                  provenance: Provenance | None = None,
                  denied: Denied | None = None, prefs_off: bool = False,
                  session_id: str | None = None) -> ToolAnswer:
-    """The notes that hold every term in their path, frontmatter or body, ordered as `memory
-    search` orders them (matches desc, `updated` desc, path asc), one line each:
+    """The notes that hold any of the words of `terms`, `synonyms` and `translation` in their
+    path, frontmatter or body, best first (memory-search-ranking: BM25 over the notes the
+    search may show, case and accents folded, a capture weighing CAPTURE_WEIGHT; ties by
+    `updated` desc, then path asc), one line each:
     `| <layer> <path> <handle> (<type>, <updated>) <matches>: <snippet>`, bounded by `limit`
     and by SEARCH_MAX_OUTPUT_BYTES. `root` is the real vault root. `prefs_off`: `/recall
     prefs off` holds, so the owner's checked preferences are left out and counted.
     `session_id`: the captures of that session (memory-capture D9: the conversation in
-    course, an echo of what the provider already has) are left out and counted."""
+    course, an echo of what the provider already has) are left out and counted. What is
+    left out is left out before any figure of the ranking is counted (D4)."""
+    table = _FoldTable()
     try:
-        words = _terms(terms)
+        words = _query((("terms", terms), ("synonyms", synonyms),
+                        ("translation", translation)), table)
         if not isinstance(limit, int) or not 1 <= limit <= SEARCH_MAX_LIMIT:
             raise _Refused("bad_arguments", f"limit goes from 1 to {SEARCH_MAX_LIMIT}")
     except _Refused as refused:
         return _refusal(refused)
+    finders = {word: finder for word in words if (finder := _identifier(word)) is not None}
     walk = walk_vault(root)
     skipped = len(walk.skipped)
     omitted = 0
     echoes = 0
-    found: list[tuple[int, str, str, Note, bool]] = []
+    visible: list[_Visible] = []
     for file in walk.files:
         if _refused_name(tuple(file.relative.split("/")), denied):
             skipped += 1
@@ -408,27 +557,36 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         if session_id is not None and capture_session(note) == session_id:
             echoes += 1  # before the terms too: the count says nothing of what one holds
             continue
-        folded = f"{note.relative}\n{note.text}".casefold()
-        if not all(term in folded for term in words):
-            continue
-        matches = sum(folded.count(term) for term in words)
-        found.append((matches, note.updated or "", note.relative, note, preference))
-    found.sort(key=lambda hit: hit[2])
-    found.sort(key=lambda hit: hit[1], reverse=True)
-    found.sort(key=lambda hit: hit[0], reverse=True)
+        length, held = _held(_fold(f"{note.relative}\n{note.text}", table), words, finders)
+        matches = sum(held.values())
+        if PATH_EXTRA:
+            name = note.relative.removesuffix(NOTE_SUFFIX)
+            name_length, in_name = _held(_fold(name, table), words, finders)
+            length += PATH_EXTRA * name_length
+            for word, count in in_name.items():
+                held[word] = held.get(word, 0) + PATH_EXTRA * count
+        visible.append(_Visible(note, preference, is_capture(note), length, held, matches))
+    weight = _weights(visible, words)
+    found = _rank(visible, words, weight)
+    line_weight = _line_weight(words, finders, weight, table)
     rows: list[str] = []
     redactions = 0
     used = 0
     cut = False
-    for matches, _updated, relative, note, preference in found[:limit]:
-        snippet, replaced = _snippet(note.text, words)
+    for _score, item in found[:limit]:
+        note, relative = item.note, item.note.relative
+        # No line weighs more than every term the note holds (path included, so a term only
+        # in the path makes it unreachable and the line bound decides): summed in the query's
+        # order, as each line is.
+        most = sum(weight[word] for word in words if word in item.counts)
+        snippet, replaced = _snippet(note.text, words, line_weight, most)
         # Withheld on the whole line, then cut: a cut never shows the start of a value.
         snippet, withheld = _shown(snippet)
         snippet = _cut(snippet, SNIPPET_MAX_CHARS)
         path, path_count = _shown_path(relative)
         kind, kind_count = _meta(note, "type")
-        row = (f"| {layer(relative, preference, is_capture(note))} {path} {handle(relative)} "
-               f"({kind}, {note.updated or '-'}) {matches}: {snippet}")
+        row = (f"| {layer(relative, item.preference, item.captured)} {path} {handle(relative)} "
+               f"({kind}, {note.updated or '-'}) {item.matches}: {snippet}")
         if used + _bytes(row) + 1 > SEARCH_MAX_OUTPUT_BYTES - 384:  # room for the other lines
             cut = True
             continue  # a row that does not fit is left out; a shorter one may still fit

@@ -9,7 +9,8 @@ as `server_not_allowed`. Its name is reserved: a local MCP list that declares `m
 refused when it is read.
 
 Both tools are reads with every argument bounded (a pattern and at most 64 characters, or an
-integer range), so inside the agent they run by rule, without a box (code-mode A3-12), and
+integer range; memory-search-ranking gives the search two more such strings, `synonyms` and
+`translation`, rather than one longer `terms`), so inside the agent they run by rule, without a box (code-mode A3-12), and
 their results go to the provider without the send box (`unboxed_servers`, as the work folder:
 the owner's decision of 2026-11-29, D11). What they return is foreign text, built by the pure
 functions of `harness/memory/tools.py`; the loop puts it inside its results block, marked as
@@ -54,11 +55,15 @@ TOOLS: dict[str, ToolEntry] = {
         "operation": "read",
         "auto_read": True,
         "max_result_bytes": tools.SEARCH_MAX_OUTPUT_BYTES + 1024,
-        "description": "notes of the second memory holding every term (name, frontmatter or "
-                       "text): layer, path and id of each",
+        "description": "notes of the second memory with any of the words, best first: layer, "
+                       "path and id of each",
         "arguments": {
             "terms": {"type": "string", "max_length": tools.TERMS_MAX_CHARS,
                       "pattern": tools.TERMS_PATTERN, "required": True},
+            "synonyms": {"type": "string", "max_length": tools.TERMS_MAX_CHARS,
+                         "pattern": tools.TERMS_PATTERN, "required": False},
+            "translation": {"type": "string", "max_length": tools.TERMS_MAX_CHARS,
+                            "pattern": tools.TERMS_PATTERN, "required": False},
             "limit": {"type": "integer", "minimum": 1, "maximum": tools.SEARCH_MAX_LIMIT},
         },
     }),
@@ -101,6 +106,8 @@ def run_tool(root: Path, tool: str, arguments: Mapping[str, Any],
     if tool == "search":
         return tools.search_notes(root, arguments["terms"],
                                   arguments.get("limit", tools.SEARCH_DEFAULT_LIMIT),
+                                  synonyms=arguments.get("synonyms"),
+                                  translation=arguments.get("translation"),
                                   provenance=provenance, denied=denied, prefs_off=prefs_off,
                                   session_id=session_id)
     if tool == "read":

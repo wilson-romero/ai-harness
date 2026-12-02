@@ -2,7 +2,7 @@
 name with a value that looks like a secret, or a form that is one by itself. Written for the
 output of `/run` (code-run, ALTA-1 b) and used also for what memory-recall sends of the vault
 (preferences and the start block), so that both withhold the same lines. Pure functions: only
-`re` and the redactor's known forms.
+`re`, the redactor's known forms and the search's folding (`harness.text.fold`).
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
+from harness.text.fold import FoldTable, fold
 from harness.text.redaction import secret_kinds
 
 # ALTA-1 b, revised after the third review of #63 (MEDIA-1, MEDIA-2): what makes a line of an
@@ -360,7 +361,33 @@ def _assignments(line: str) -> Iterator[re.Match[str]]:
 
 
 def credential_line(line: str) -> bool:
-    """Whether one line of an output looks like it holds a credential (best-effort)."""
+    """Whether one line of an output looks like it holds a credential (best-effort): as
+    written, or once folded the way `memory.search` folds it (review of #81, item 1).
+
+    The search finds `contraseña` written with its `ñ` in two code points, `ｐａｓｓｗｏｒｄ` in
+    full width or `pa\u0301ssword` with a combining accent; the rules below read names as
+    written, so those lines are looked at again folded (NFKC, then without marks or format
+    characters; with the case kept, and case folded when that makes new letters, as `ß`
+    does). Folding only ever adds a check: a line withheld as written is withheld. An ASCII
+    line is never folded, so its verdict is the one it always had. Linear: each form is one
+    pass of `unicodedata` and one of the rules."""
+    if _credential_as_written(line):
+        return True
+    if line.isascii():
+        return False
+    table = FoldTable()
+    kept_case = fold(line, table, case=False)
+    if kept_case != line and _credential_as_written(kept_case):
+        return True
+    # The case fold makes new letters only from a few characters (`ß` to `ss`): only then is
+    # the case-folded form a different line for the rules, which read most names in any case.
+    if any(char.casefold() != char.lower() for char in set(kept_case)):
+        return _credential_as_written(fold(line, table))
+    return False
+
+
+def _credential_as_written(line: str) -> bool:
+    """Whether one line, as written, looks like it holds a credential (best-effort)."""
     line = _drop_escapes(re.sub(r"^\|\s?", "", line))  # foreign text's prefix, colours
     if "[REDACTED:" in line or secret_kinds(line):
         return True

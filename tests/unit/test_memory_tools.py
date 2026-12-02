@@ -55,8 +55,10 @@ def test_search_finds_by_frontmatter_and_by_name(vault):
     assert "beta-almacen" not in (vault / "Decisiones/beta-almacen.md").read_text("utf-8")
 
 
-def test_every_term_must_be_there(vault):
-    answer = search(vault, "reintentos inexistente-xyz")
+def test_no_term_in_the_vault_finds_nothing(vault):
+    """memory-search-ranking: any term counts (`test_memory_search_ranking.py`); a search
+    where no term is in the vault is still empty."""
+    answer = search(vault, "inexistente-xyz otro-inexistente-9")
     assert answer.code == tools.OK and rows(answer) == [] and answer.results == 0
     assert answer.text.startswith("search: 0 result(s)")
 
@@ -99,7 +101,9 @@ def test_the_results_are_bounded(vault):
 
 
 @pytest.mark.parametrize("terms", [
-    " ".join(f"t{n}" for n in range(11)),  # scenario «Términos de más»
+    # scenario «Términos de más» (memory-search-ranking: the limit is SEARCH_MAX_TERMS words
+    # in the three fields together; 32 one-letter words fit in 64 characters)
+    " ".join("abcdefghijklmnopqrstuvwxyz0123456789"[:tools.SEARCH_MAX_TERMS + 1]),
     "",
     "x" * (tools.TERMS_MAX_CHARS + 1),
 ])

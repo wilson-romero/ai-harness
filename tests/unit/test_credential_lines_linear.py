@@ -66,6 +66,15 @@ HOSTILE = {
     "redactor-pem-headers": "-----BEGIN " + "A " * (SIZE // 2),
     "redactor-key-prefixes": "sk-ant-" + "a" * SIZE,
     "redactor-gitlab-prefixes": "glpat-" * (SIZE // 6),  # each tries 300 characters: the slowest
+    # Review of #81, item 1: a line that is not ASCII is looked at again folded (NFKC, marks
+    # and format characters dropped, case folded when that makes new letters).
+    "fold-dense-marks": "pa" + "\u0301" * SIZE + "ssword: x",
+    "fold-full-width": "ｐａｓｓｗｏｒｄ: " + "ｘ" * SIZE,
+    "fold-nfd-blanks": "contrasen\u0303a: a" + " " * SIZE + "b",
+    "fold-eszett": "paßword: " + "ß" * SIZE,
+    "fold-soft-hyphens": "pass" + "\u00ad" * SIZE + "word: x",
+    "fold-expanding": "clave: " + "\ufdfa" * (SIZE // 18),  # NFKC makes each one 18 characters
+    "fold-marks-on-blanks": "clave: a" + " \u0301" * (SIZE // 2) + "b",
 }
 # Through the detector only: a capture or a note splits it into its many short lines.
 MULTILINE = {
