@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 
 from harness.providers.mock import MockProvider, _with_plan_nonce
 from harness.shell.render import row_text
@@ -100,11 +101,24 @@ FILL_OF = {"done": "success", "not_done": "warning", "uncertain": "error"}
 
 async def refreshed(tui, pilot, times: int = 2) -> None:
     """Once the screen has refreshed `times` times after now: what was laid out or scrolled
-    before is in the composed screen when it returns (bounded by `until`)."""
+    before is in the composed screen when it returns (bounded by `until`).
+
+    Textual hands the callback to whichever screen is on top when it is handled; a screen
+    that is closed before its next refresh drops it. So it is asked again every half second
+    until one comes back, within the same bound: never a longer wait (review of #87)."""
     for _ in range(times):
         done = asyncio.Event()
-        tui.app.call_after_refresh(done.set)
-        await tui.until(pilot, done.is_set)
+        asked = [0.0]
+
+        def came() -> bool:
+            if done.is_set():
+                return True
+            if time.monotonic() - asked[0] >= 0.5:
+                asked[0] = time.monotonic()
+                tui.app.call_after_refresh(done.set)
+            return False
+
+        await tui.until(pilot, came)
 
 
 async def decide(tui, pilot, choice: str) -> None:
