@@ -8,6 +8,7 @@ output of `/run` (code-run, ALTA-1 b) and used also for what memory-recall sends
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 from harness.text.redaction import secret_kinds
 
@@ -40,19 +41,31 @@ _STATUS_WORDS = frozenset({"invalid", "incorrect", "expired", "missing", "wrong"
 _CAMEL = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 # A name, its separator and its value: `NAME=value`, `name: value`, `"name": "value"`,
 # `--name=value`. The name may be quoted; a `::` or `==` after it is not an assignment.
-_ASSIGNMENT = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?:--?)?[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?\s*(=|:)(?![=:])\s*"
-    r"(\"[^\"]*\"|'[^']*'|<[^>]*>|[^\s,;]*)")
+_ASSIGNMENT_HEAD = (r"(?<![A-Za-z0-9_.-])(?:--?)?[\"']?([A-Za-z_][A-Za-z0-9_.-]*)[\"']?\s*(=|:)"
+                    r"(?![=:])\s*")
+_ASSIGNMENT = re.compile(_ASSIGNMENT_HEAD + r"(\"[^\"]*\"|'[^']*'|<[^>]*>|[^\s,;]*)")
+# The same without the `<…>` value, for the part of a line with no `>` left, where `<[^>]*>`
+# can only fail: tried on each `<` of `a=<;a=<;…`, it scanned to the end of the line every
+# time (quadratic). `_assignments` switches to it.
+_ASSIGNMENT_NO_ANGLE = re.compile(_ASSIGNMENT_HEAD + r"(\"[^\"]*\"|'[^']*'|[^\s,;]*)")
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*=\S")
 # Review of #65, ALTA-1: a colour or a link (CSI `ESC [ … m`, OSC `ESC ] … BEL`), raw or as an
 # output shows it (`<U+001B>[31m`), sits between a name and its line start or its `=`.
 _ESC = r"(?:\x1b|<U\+001B>)"
-_ESCAPES = re.compile(
-    _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*?(?:\x07|<U\+0007>|" + _ESC + r"\\))"
-    r"|" + _ESC + r"|\x07|<U\+0007>")
+# What goes: `ESC(?:CSI|OSC)|ESC|BEL`, BEL being `\x07` or `<U+0007>`, a CSI
+# `\[[0-?]*[ -/]*[@-~]` and an OSC `\][^\x07\x1b]*?(?:BEL|ESC\\)`. Taken by `_drop_escapes`, not
+# by one pattern: the lazy OSC body, tried on each `<U+001B>]` of a line, scanned up to the next
+# raw BEL or ESC every time (quadratic). The CSI stays a pattern: its classes do not overlap.
+_ESCAPE_HEAD = re.compile(_ESC + r"|\x07|<U\+0007>")
+_CSI = re.compile(r"\[[0-?]*[ -/]*[@-~]")
 # Where `grep -n` says a line comes from: `./.env:3:` before the line itself.
 _GREP_PLACE = re.compile(r"^[^\s:]+:\d+:")
-_USERINFO = re.compile(r"\b[a-z][a-z0-9+.-]*://([^/\s:@]+)(:[^/\s@]+)?@", re.IGNORECASE)
+# `\b[a-z][a-z0-9+.-]*://([^/\s:@]+)(:[^/\s@]+)?@`, in three steps (`_userinfo`): each `\b` of
+# `a.a.a.…` started a scan to the end of the run (quadratic). A run of scheme characters that
+# ends at `://`, scanned once from its first character; its first `\b[a-z]`; what follows `://`.
+_SCHEME_RUN = re.compile(r"(?<![a-z0-9+.-])[a-z0-9+.-]*+(?=://)", re.IGNORECASE)
+_SCHEME_START = re.compile(r"\b[a-z]", re.IGNORECASE)
+_USERINFO_TAIL = re.compile(r"://([^/\s:@]+)(:[^/\s@]+)?@", re.IGNORECASE)
 _AUTHORIZATION = re.compile(r"\b(?:Authorization|Proxy-Authorization)\s*:\s*(\S+(?:\s+\S+)?)",
                             re.IGNORECASE)
 # Review of #65, MEDIA-2: the value of `Authorization: <scheme> <token>` is the token.
@@ -66,16 +79,27 @@ _COOKIE_ATTRIBUTES = frozenset({"path", "domain", "expires", "max-age", "samesit
 _OPTION = re.compile(r"(?<![\w-])--([A-Za-z][\w-]*)[ \t]+([^\s-]\S*)")
 _OPTION_NOT_VALUE = re.compile(r"[-_](?:file|path|dir|env|cmd|command|stdin|prompt|length|"
                                r"policy|store|helper|manager|url|name|id)$", re.IGNORECASE)
-# `mysql -phunter2`: the value glued to `-p`, only after a MySQL client (`gcc -pthread`).
-_MYSQL_P = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mariadb)\b"
-                      r".*(?<![\w-])-p(\S{3,})")
+# `mysql -phunter2`: the value glued to `-p`, only after a MySQL client (`gcc -pthread`). It
+# was `\b(?:CLIENTS)\b.*(?<![\w-])-p(\S{3,})`, whose `.*` rescanned the rest of the line from
+# each client name (quadratic on `mysql mysql …`); `_mysql_password` gives the same value from
+# one pass over the names and one over the `-p`.
+_MYSQL_CLIENT = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mysqlimport|mysqlshow|mariadb)\b")
+_MYSQL_FLAG = re.compile(r"(?<![\w-])-p(?=\S{3})")
+_NON_BLANKS = re.compile(r"\S*")
 _BEARER = re.compile(r"\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{12,})")
-_NETRC = re.compile(r"^\s*(?:machine\s+\S+|default)\b.*\b(?:password|login|account)\s+\S",
-                    re.IGNORECASE)
+# A `.netrc` line, `^\s*(?:machine\s+\S+|default)\b.*\b(?:password|login|account)\s+\S`, in two
+# steps (`_netrc`): its `.*` ran to the end of the line from each `\b` in the machine's name
+# (`machine a.a.a.…`: quadratic). The head ends at its first `\b`, the earliest the `.*` can
+# start; then the first keyword after it, with no line break in between (`.`).
+_NETRC_HEAD = re.compile(r"\s*(?:machine\s+\S+?|default)\b", re.IGNORECASE)
+_NETRC_KEY = re.compile(r"\b(?:password|login|account)\s+\S", re.IGNORECASE)
 _NETRC_PASSWORD = re.compile(r"^\s*password\s+\S+\s*$", re.IGNORECASE)
 _LONE_B64 = re.compile(r"^\s*([A-Za-z0-9+/]{40,}={0,2})\s*$")  # a key's body line, alone
 _LONG_RUN = re.compile(r"[A-Za-z0-9+/_-]{32,}={0,2}")
 _DIGEST = re.compile(r"^(?:sha1|sha256|sha384|sha512|md5)[-:]", re.IGNORECASE)
+# A digest's name right before a run (`sha512-…`, `md5:…`), searched once per line: searching
+# the whole text before each run (`(?:sha\d+|md5)[-:]$` on `line[:start]`) was quadratic.
+_DIGEST_MARK = re.compile(r"(?:sha\d+|md5)[-:]", re.IGNORECASE)
 _PLACEHOLDERS = frozenset({"", "none", "null", "nil", "true", "false", "undefined", "expected",
                            "required", "optional", "changeme", "example", "xxx", "redacted",
                            "secret", "password", "token", "value", "string", "str", "bytes"})
@@ -222,9 +246,16 @@ def _long_token(line: str) -> bool:
     """A run of at least 32 hex characters with letters and digits, or of base64 with
     capitals, small letters and digits and few slashes; never a digest (`sha512-…`) or a git
     object id (40 hex). A snake_case name has no capitals and is not hex."""
+    marks: set[int] | None = None  # where a digest's name ends; found at the first run
     for match in _LONG_RUN.finditer(line):
         run = match.group(0)
-        if _DIGEST.match(run) or re.search(r"(?:sha\d+|md5)[-:]$", line[:match.start()], re.I):
+        if _DIGEST.match(run):
+            continue
+        if marks is None:
+            marks = {mark.end() for mark in _DIGEST_MARK.finditer(line)}
+        start = match.start()
+        # The text before the run ends with the name, or with the name and a line break (`$`).
+        if start in marks or (start - 1 in marks and line[start - 1] == "\n"):
             continue
         hexed = re.fullmatch(r"[0-9a-fA-F]+", run)
         if hexed and len(run) == 40:
@@ -238,15 +269,105 @@ def _long_token(line: str) -> bool:
     return False
 
 
+def _drop_escapes(line: str) -> str:
+    r"""`line` without its colours and links: `ESC(?:CSI|OSC)|ESC|BEL` removed left to right as
+    `re.sub` would, an OSC being `]` and the shortest text up to a BEL or `ESC\` with no raw BEL
+    or ESC in it. Linear: where the next raw BEL, raw ESC, textual BEL and textual `ESC\` are is
+    looked up once and kept while it is still ahead."""
+    ahead: dict[str, int] = {}  # each of those four: where it next is (-1: none left)
+
+    def next_at(needle: str, at: int) -> int:
+        found = ahead.get(needle, -2)
+        if found != -1 and found < at:
+            found = ahead[needle] = line.find(needle, at)
+        return found
+
+    out: list[str] = []
+    pos = 0
+    while head := _ESCAPE_HEAD.search(line, pos):
+        start, end = head.span()
+        out.append(line[pos:start])
+        pos = end  # a BEL, or a lone ESC
+        if head.group() in ("\x07", "<U+0007>"):
+            continue
+        if csi := _CSI.match(line, end):
+            pos = csi.end()
+            continue
+        if not line.startswith("]", end):
+            continue
+        body = end + 1
+        raw = min((at for at in (next_at("\x07", body), next_at("\x1b", body)) if at != -1),
+                  default=len(line))
+        ends = [at + len(needle) for needle in ("<U+0007>", "<U+001B>\\")
+                if -1 < (at := next_at(needle, body)) < raw]
+        if ends:
+            pos = min(ends)
+        elif line.startswith("\x07", raw):
+            pos = raw + 1
+        elif line.startswith("\x1b\\", raw):
+            pos = raw + 2
+    out.append(line[pos:])
+    return "".join(out)
+
+
+def _userinfo(line: str) -> Iterator[tuple[str, str | None]]:
+    r"""The user and the `:password` of each URL of the line that has them before its `@`, as
+    `\b[a-z][a-z0-9+.-]*://([^/\s:@]+)(:[^/\s@]+)?@` finds them: left to right, no overlap."""
+    done = 0  # where the last one ended
+    for run in _SCHEME_RUN.finditer(line):
+        first, colon = run.span()
+        if colon <= done:
+            continue
+        start = _SCHEME_START.search(line, max(first, done), colon)
+        tail = _USERINFO_TAIL.match(line, colon) if start else None
+        if tail:
+            done = tail.end()
+            yield tail.group(1), tail.group(2)
+
+
+def _mysql_password(line: str) -> str | None:
+    r"""What `\b(?:CLIENTS)\b.*(?<![\w-])-p(\S{3,})` takes as the password: after the first client
+    name with a `-p` after it on its line (`.` stops at a line break), the last such `-p`."""
+    flags = [flag.start() for flag in _MYSQL_FLAG.finditer(line)]
+    if not flags:
+        return None
+    pos = after = 0  # `flags[after]`: the first `-p` at or past the line end (lines go forward)
+    while name := _MYSQL_CLIENT.search(line, pos):
+        line_end = line.find("\n", name.end())
+        if line_end == -1:
+            line_end = len(line)
+        while after < len(flags) and flags[after] < line_end:
+            after += 1
+        if after and flags[after - 1] >= name.end():
+            return _NON_BLANKS.match(line, flags[after - 1] + 2).group()
+        pos = line_end + 1
+    return None
+
+
+def _netrc(line: str) -> bool:
+    head = _NETRC_HEAD.match(line)
+    key = _NETRC_KEY.search(line, head.end()) if head else None
+    return bool(key) and "\n" not in line[head.end():key.start()]
+
+
+def _assignments(line: str) -> Iterator[re.Match[str]]:
+    """`_ASSIGNMENT.finditer(line)`, with `_ASSIGNMENT_NO_ANGLE` from past the last `>`."""
+    last_angle = line.rfind(">")
+    pos = 0
+    while match := (_ASSIGNMENT if pos <= last_angle else _ASSIGNMENT_NO_ANGLE).search(line, pos):
+        yield match
+        pos = match.end()
+
+
 def credential_line(line: str) -> bool:
     """Whether one line of an output looks like it holds a credential (best-effort)."""
-    line = _ESCAPES.sub("", re.sub(r"^\|\s?", "", line))  # foreign text's prefix, colours
+    line = _drop_escapes(re.sub(r"^\|\s?", "", line))  # foreign text's prefix, colours
     if "[REDACTED:" in line or secret_kinds(line):
         return True
-    for match in _USERINFO.finditer(line):
-        if match.group(2) or len(match.group(1)) >= 16:  # `user:pass@`, or `token@`
+    for user, password in _userinfo(line):
+        if password or len(user) >= 16:  # `user:pass@`, or `token@`
             return True
-    if _NETRC.search(line) or _NETRC_PASSWORD.match(line):
+    if _netrc(line) or _NETRC_PASSWORD.match(line):
         return True
     for match in _AUTHORIZATION.finditer(line):
         words = match.group(1).split()
@@ -267,8 +388,8 @@ def credential_line(line: str) -> bool:
         if _secret_name(name) and not _OPTION_NOT_VALUE.search(name) and \
                 _secret_value(value, literal=True):
             return True
-    mysql = _MYSQL_P.search(line)
-    if mysql and _secret_value(mysql.group(1), literal=True):
+    mysql = _mysql_password(line)
+    if mysql and _secret_value(mysql, literal=True):
         return True
     if any(_secret_value(m.group(1), literal=False) and re.search(r"\d", m.group(1))
            for m in _BEARER.finditer(line)):
@@ -282,7 +403,7 @@ def credential_line(line: str) -> bool:
         return True
     literal = bool(_ENV_LINE.match(line) or _ENV_LINE.match(_GREP_PLACE.sub("", line)))
     assigned = False
-    for match in _ASSIGNMENT.finditer(line):
+    for match in _assignments(line):
         name, separator, value = match.groups()
         if separator == ":" and (re.search(r"\.\w{1,5}$", name) or "/" in name):
             continue  # `app/auth.py:3:1:` or `test_auth.py::`: a place, not a name

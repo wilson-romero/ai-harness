@@ -3,7 +3,15 @@
 a long version) goes through `credential_line`, through a capture (`render_capture`) and
 through `memory.read`, each well within a generous bound. The Spanish rule's pattern once
 ended in `(.*?)\\s*$`, quadratic on a run of blanks; English lines were hit too, since it ran
-before the Spanish names were checked."""
+before the Spanish names were checked.
+
+Fourth round (the patterns of the English rules and of the redactor): each family has its own
+1 MiB shapes here. Six were quadratic: the MySQL rule's `.*` after each client name
+(`mysql mysql …`: 2.5 s at 48 KB, 1 MiB did not end in 15 minutes), the URL user's scheme from
+each `\\b` of a run (`a.a.a.…`), the text form of an OSC escape left open (`<U+001B>]` repeated),
+the `.netrc` head from each `\\b` of the machine's name (`machine a.a.…`), the `<…>` value of an
+assignment left open (`a=<;` repeated) and the digest name searched before each long run. The
+redactor's patterns were already linear; their shapes stay as a guard."""
 
 from __future__ import annotations
 
@@ -15,7 +23,8 @@ import pytest
 from harness.text.credential_lines import credential_line
 
 SIZE = 1 << 20
-BOUND_S = 2.0
+BOUND_S = 5.0  # 2 s was tight on a loaded machine (0.73 s seen); a quadratic shape takes minutes
+MYSQL_CLIENTS = ("mysql", "mysqldump", "mysqladmin", "mysqlimport", "mysqlshow", "mariadb")
 
 HOSTILE = {
     "spaces": "contraseña: a" + " " * SIZE + "b",
@@ -27,13 +36,45 @@ HOSTILE = {
     "trailing-blanks": "clave: Hunter2024" + " " * SIZE,
     "quote-prefixes": "> " * (SIZE // 2) + "x",
     "bold-blanks": "**clave" + " " * SIZE + "**x",
+    # The MySQL rule: each client name, `-p` repeated, a `-p` far away, names mixed.
+    **{f"mysql-names-{name}": f"{name} " * (SIZE // (len(name) + 1)) for name in MYSQL_CLIENTS},
+    "mysql-dash-p": "mysql -p " * (SIZE // 9),
+    "mysql-far-password": "mysql" + " " * SIZE + "-pHunter2024",
+    "mysql-far-names": "mysql " * (SIZE // 12) + "x " * (SIZE // 4) + "-pHunter2024",
+    "mysql-mixed": " ".join(MYSQL_CLIENTS * (SIZE // 50)) + " -p",
+    # The user of a URL: a run of scheme characters with a word boundary at each step.
+    "url-scheme-dots": "a." * (SIZE // 2),
+    "url-scheme-dashes": "a-" * (SIZE // 2) + "://x",
+    "url-scheme-pluses": "a+" * (SIZE // 2) + ":/",
+    "url-users": "a://b " * (SIZE // 6),
+    # Colours and links: an OSC left open, raw and in its text form; a CSI left open.
+    "osc-text-open": "<U+001B>]" * (SIZE // 9),
+    "osc-raw-open": "\x1b]" * (SIZE // 2),
+    "csi-open": "\x1b[" + "0" * SIZE,
+    # `.netrc`: a machine's name with a word boundary at each step; blanks after the keyword.
+    "netrc-machine-dots": "machine " + "a." * (SIZE // 2),
+    "netrc-default-blanks": "default password" + " " * SIZE,
+    # Assignments: a `<…>` value left open, quotes left open.
+    "assignment-open-angles": "a=<;" * (SIZE // 4),
+    "assignment-open-quotes": "a=\";" * (SIZE // 4),
+    # Long runs after an assignment, none a token: the digest name before each one.
+    "long-runs": "x=y " + ("a" * 32 + " ") * (SIZE // 33),
+    # The redactor's forms (already linear; a guard).
+    "redactor-jwt-heads": "eyJ" + "a" * 10 + ".eyJ" * (SIZE // 4),
+    "redactor-pem-headers": "-----BEGIN " + "A " * (SIZE // 2),
+    "redactor-key-prefixes": "sk-ant-" + "a" * SIZE,
+    "redactor-gitlab-prefixes": "glpat-" * (SIZE // 6),  # each tries 300 characters: the slowest
+}
+# Through the detector only: a capture or a note splits it into its many short lines.
+MULTILINE = {
+    "mysql-lines": "mysql\n" * (SIZE // 6) + "mysql -pHunter2024",
 }
 
 
-@pytest.mark.parametrize("shape", sorted(HOSTILE))
+@pytest.mark.parametrize("shape", sorted(HOSTILE | MULTILINE))
 def test_one_mebibyte_line_through_the_detector_is_linear(shape):
     started = time.monotonic()
-    credential_line(HOSTILE[shape])
+    credential_line((HOSTILE | MULTILINE)[shape])
     assert time.monotonic() - started < BOUND_S
 
 
@@ -62,6 +103,70 @@ def test_a_note_with_such_a_line_is_read_in_linear_time(vault, shape):
     started = time.monotonic()
     read_note(vault.resolve(), path="Lecciones/linea-larga.md")
     assert time.monotonic() - started < BOUND_S
+
+
+@pytest.mark.parametrize("shape", ["mysql-far-password", "mysql-far-names", "mysql-lines"])
+def test_a_long_line_with_a_mysql_password_is_still_withheld(shape):
+    assert credential_line((HOSTILE | MULTILINE)[shape])
+
+
+@pytest.mark.parametrize("line", [
+    "a." * 1000 + "b://user:" + "pw@host",
+    "machine " + "a." * 1000 + " password hunter2",
+    "a=<;" * 1000 + " password=hunter2",
+    "\x1b]8;;" + "<U+001B>]" * 1000 + "\x07 password=hunter2",
+])
+def test_a_long_line_with_a_credential_after_a_hostile_run_is_withheld(line):
+    assert credential_line(line)
+
+
+@pytest.mark.parametrize("line", [
+    *(f"{name} -u root -pHunter2024" for name in MYSQL_CLIENTS),
+    "mysql -u root -pHunter2024 db -h host",
+    "mysql -pnope mariadb -u x -pHunter2024",  # the last `-p` after the first name is taken
+    "mysql\nmysql -pHunter2024",  # a later name, on the next line, still counts
+])
+def test_a_password_glued_to_dash_p_after_a_mysql_client_is_withheld(line):
+    assert credential_line(line)
+
+
+@pytest.mark.parametrize("line", [
+    "-pHunter2024 mysql",  # the name has to come before the `-p`
+    "gcc -pthread main.c",
+    "mysql\n-pHunter2024",  # a line break between them: not the same command
+    "mysql -pHunter2024 -pxxx",  # the last `-p` is the one taken, and `xxx` is no secret
+    "mysqlx -pHunter2024",
+    "mysql x-pHunter2024",
+    "mysql -p ab",
+])
+def test_a_dash_p_without_a_client_before_it_is_not_a_mysql_password(line):
+    assert not credential_line(line)
+
+
+@pytest.mark.parametrize(("line", "verdict"), [
+    ("machine host.example login me password hunter2", True),
+    ("machine a.b.c password x", True),
+    ("default login me", True),
+    ("machine host\n password x", False),  # `.*` stops at a line break
+    ("machine ... password x", False),  # no word boundary in the machine's name
+    ("x.y+z://user:" + "pw@host", True),
+    ("a://" + "u" * 16 + "@host", True),
+    ("_a://" + "u" * 16 + "@host", False),  # no word boundary before the scheme
+    ("https://" + "u" * 16 + "@host", True),
+    ("https://user@host", False),
+    ("see a=<b> and token=abc123", True),
+    ("sha256-" + "A1b2C3d4" * 4 + " x=y", False),  # a digest after its name
+    ("sha256-\n" + "A1b2C3d4" * 4 + " x=y", False),  # `$` before a final line break
+    ("sha-" + "A1b2C3d4" * 4 + " x=y", True),
+    ("\x1b]8;;https://x\x07link\x1b]8;;\x07 PGPASSWORD=hunter2", True),
+    ("<U+001B>]8;;x<U+001B>\\PGPASSWORD=hunter2", True),  # the text form of `ESC \\` ends it
+    ("PGPASSWORD\x1b]8;;x y\x07=hunter2", True),  # the whole link goes, its text with it
+    ("PGPASSWORD<U+001B>]8;;x y<U+001B>\\=hunter2", True),
+    ("PGPASSWORD<U+001B>]8;;x y<U+0007>=hunter2", True),
+    ("token=<your token>", False),  # a placeholder in `<…>`, blanks and all
+])
+def test_the_verdicts_of_the_rewritten_rules(line, verdict):
+    assert credential_line(line) is verdict
 
 
 def test_the_verdicts_on_short_forms_of_those_shapes():
