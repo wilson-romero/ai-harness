@@ -324,8 +324,8 @@ def _newest_captures(folders: list[Path], root: Path, rel, skipped: list[tuple[s
                      unreadable) -> tuple[list[VaultFile], int]:
     """memory-capture (review of #75, M2): the notes directly inside the capture folders,
     newest first by name (a capture's name starts with its date and time), at most
-    CAPTURE_WALK_MAX accepted; (accepted, how many names were left unread). A subfolder of a
-    capture folder is not read. No capture is ever deleted here: older ones are only counted.
+    CAPTURE_WALK_MAX accepted; (accepted, how many `.md` names were left unread). A subfolder,
+    a hidden name or a name that is not `.md` is neither read nor counted. No capture is ever deleted here: older ones are only counted.
     """
     names: list[tuple[str, Path]] = []
     for folder in sorted(folders):
@@ -334,7 +334,10 @@ def _newest_captures(folders: list[Path], root: Path, rel, skipped: list[tuple[s
         except OSError as error:
             unreadable(error)
             continue
-        names.extend((name, folder) for name in listed)
+        # Only a `.md` name can be a capture: a subfolder or another file is neither read
+        # nor counted (second review of #75, N3).
+        names.extend((name, folder) for name in listed
+                     if name.endswith(NOTE_SUFFIX) and not name.startswith("."))
     names.sort(key=lambda pair: (pair[0], str(pair[1])), reverse=True)
     accepted: list[VaultFile] = []
     examined = 0

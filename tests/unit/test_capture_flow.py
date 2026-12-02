@@ -338,3 +338,21 @@ def test_turn_numbers_are_never_given_twice(conn, data_dir, vault, monkeypatch):
         other.close()
     turns = [r["turn"] for r in rows(conn)]
     assert sorted(turns) == [1, 2]
+
+
+def test_a_pending_capture_counts_against_the_day_bound(conn, data_dir, vault):
+    """Second review of #75: the day bound counts pending rows too, of any session."""
+    day = NOW.astimezone().strftime("%Y-%m-%d")
+    for _ in range(capture.DAY_MAX // 50 - 1):
+        _fill(conn, session(conn), 50, day=day)
+    _fill(conn, session(conn), 49, day=day)
+    other = session(conn)
+    with transaction(conn):
+        conn.execute(
+            "INSERT INTO memory_captures (capture_id, session_id, turn, day, state, code, "
+            "created_at) VALUES (?, ?, 1, ?, 'pending', 'pending', ?)",
+            (capture.new_capture_id(), str(other.session_id), day, NOW.isoformat()))
+    before = fingerprint(vault)
+    outcome = attempt(conn, data_dir, vault, session(conn))
+    assert (outcome.state, outcome.code) == ("refused", "cap_day")
+    assert fingerprint(vault) == before

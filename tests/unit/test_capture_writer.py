@@ -279,6 +279,43 @@ def test_a_folder_swapped_for_a_link_before_the_content_is_written_gets_no_conte
         assert entry.stat().st_size == 0, entry.name  # no byte of the note outside the vault
 
 
+@pytest.mark.parametrize("planted", [False, True])
+def test_a_double_swap_around_the_temporary_file_gets_no_content_outside(
+        vault, tmp_path, monkeypatch, planted):
+    """Second review of #75, N2: the folder is swapped for a link just before the temporary
+    file is created and swapped back just after, so the folder checks pass again; the opened
+    file's identity is compared with the name in the checked folder before any byte."""
+    import shutil
+
+    folder = vault / HARNESS
+    folder.mkdir()
+    aside, outside = tmp_path / "aparte", tmp_path / "fuera"
+    outside.mkdir()
+    real_open = os.open
+
+    def swap_open_swap_back(path, flags, *args, **kwargs):
+        if not os.fspath(path).endswith(".tmp"):
+            return real_open(path, flags, *args, **kwargs)
+        shutil.move(str(folder), aside)
+        make_symlink(folder, outside)
+        try:
+            return real_open(path, flags, *args, **kwargs)
+        finally:
+            os.unlink(folder)
+            shutil.move(str(aside), folder)
+            if planted:  # another file under the temporary name, in the checked folder
+                (folder / os.path.basename(path)).write_bytes(b"")
+
+    monkeypatch.setattr(decisions.os, "open", swap_open_swap_back)
+    with pytest.raises(DecisionRefused) as refused:
+        write(vault)
+    assert refused.value.code == "unsafe_target"
+    assert "empty" in str(refused.value)  # it says what may be left, and where
+    left = list(outside.iterdir())
+    assert [entry.stat().st_size for entry in left] == [0] * len(left)  # never a byte
+    assert all(p.stat().st_size == 0 for p in folder.iterdir())
+
+
 def test_a_read_only_folder_refuses_with_write_failed(vault):
     sessions = vault / HARNESS
     sessions.mkdir()

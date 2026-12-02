@@ -78,3 +78,15 @@ def test_search_says_when_older_captures_were_left_out(vault, monkeypatch):
         in answer.text
     quiet = search_notes(vault.resolve(), "orquestador")
     assert "older capture(s) left out" in quiet.text  # said whatever the terms
+
+
+def test_a_subfolder_or_another_file_is_neither_read_nor_counted(vault, monkeypatch):
+    """Second review of #75, N3: only `.md` names of a capture folder count as captures."""
+    monkeypatch.setattr(paths, "CAPTURE_WALK_MAX", 1)
+    folder = vault / "daily" / "harness"
+    _fill(folder, 2)
+    (folder / "0-sub").mkdir()
+    (folder / "0-sub" / "x.md").write_text("nota\n", encoding="utf-8")
+    (folder / "0-notas.txt").write_text("texto\n", encoding="utf-8")
+    walk = walk_vault(vault.resolve())
+    assert walk.captures_left_out == 1

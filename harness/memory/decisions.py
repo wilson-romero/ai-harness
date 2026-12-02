@@ -401,13 +401,26 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
         raise DecisionRefused("conflict", f"{'/'.join(parts)}/{name} already exists")
     temp = folder / temp_name
 
-    def still_inside() -> None:
+    changed = DecisionRefused(
+        "unsafe_target", f"{'/'.join(parts)}/ changed while the note was being written: nothing "
+        "was written; an empty temporary file may remain where the folder pointed")
+
+    def still_inside(fd: int) -> None:
+        """Second review of #75, N2: the folder is again the checked one, and the file just
+        opened is the name inside it (same device and file number), before any byte."""
         try:
             again = _capture_dir(root, parts)
         except DecisionRefused:
             again = None
         if again != folder:
-            raise DecisionRefused("unsafe_target", f"{'/'.join(parts)}/ changed during the write")
+            raise changed
+        try:
+            opened, named = os.fstat(fd), temp.lstat()
+        except OSError:
+            raise changed from None
+        if not opened.st_ino or not stat.S_ISREG(named.st_mode) or (
+                (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)):
+            raise changed  # a file system without file numbers cannot tell: refused too
 
     identity = _write_temp(temp, data, before_writing=still_inside)
     try:
@@ -500,10 +513,11 @@ def _exists(path: Path) -> bool:
 
 
 def _write_temp(temp: Path, data: bytes,
-                before_writing: Callable[[], None] | None = None) -> tuple[int, int]:
+                before_writing: Callable[[int], None] | None = None) -> tuple[int, int]:
     """Exclusive creation (never opens an existing file or link), all bytes, fsync.
-    `before_writing` runs once the file exists and before any byte is written: if it raises,
-    the empty file is removed and nothing is written (memory-capture, review of #75, B5)."""
+    `before_writing(fd)` runs once the file exists and before any byte is written: if it
+    raises, nothing is written and the name in the folder is removed (memory-capture, reviews
+    of #75, B5 and N2)."""
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_CLOEXEC", 0))
     try:
@@ -512,7 +526,7 @@ def _write_temp(temp: Path, data: bytes,
         raise DecisionRefused("write_failed", "the temporary file cannot be created") from None
     if before_writing is not None:
         try:
-            before_writing()
+            before_writing(fd)
         except DecisionRefused:
             os.close(fd)
             _drop_temp(temp)
