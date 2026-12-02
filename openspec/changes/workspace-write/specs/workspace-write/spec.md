@@ -104,6 +104,10 @@ Cada línea nueva SHALL cumplir la regla de las cadenas del plan: sin tabuladore
 - **WHEN** el fichero de `--from` de `main.py workspace write` tiene fines de línea CRLF y ningún otro carácter rechazado
 - **THEN** se rechaza con `invisible_in_content`, el mensaje nombra CRLF y pide guardarlo con fines LF, no se abre ninguna caja y no se escribe nada
 
+#### Scenario: Un BOM, un CR suelto o fines mezclados se nombran por lo que son
+- **WHEN** el fichero de `--from` empieza por un BOM UTF-8 y tiene fines CRLF, o acaba en un CR sin LF, o mezcla fines CRLF y LF, y no tiene ningún otro carácter rechazado
+- **THEN** se rechaza con el mismo código `invisible_in_content` que antes y el mensaje dice lo que tiene (el BOM y CRLF; un CR suelto; fines mezclados con su cuenta), sin llamar CRLF a lo que no lo es
+
 #### Scenario: Una credencial en el contenido nuevo se rechaza
 - **WHEN** el contenido nuevo contiene un token sintético con la forma de una credencial conocida
 - **THEN** se rechaza con `credential_in_content` y no se escribe ni se muestra enmascarado

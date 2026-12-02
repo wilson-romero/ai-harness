@@ -259,12 +259,70 @@ def test_crlf_line_ends_are_refused_with_a_reason_that_names_them(root):
     lines = ["# Nota\r", "- sintetica\r"]
     refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
     assert refused.code == "invisible_in_content"
-    assert "line 1 " in refused.detail and "CRLF" in refused.detail
-    assert "save it with LF line ends" in refused.detail
+    assert refused.detail.startswith(w.LINE_ENDS_LEAD)
+    assert "every line ends in a carriage return (CRLF line ends or a lone CR)" in refused.detail
+    assert "save it as UTF-8 and LF line ends" in refused.detail and "BOM" not in refused.detail
     assert not (root.path / "docs" / "new.txt").exists()
     edit = _refusal(lambda: w.prepare_edit(root, "src/app.py", [GREET], ["x\r"],
                                            reads_of(root, "src/app.py")))
-    assert edit.code == "invisible_in_content" and "CRLF" in edit.detail
+    assert edit.code == "invisible_in_content" and "carriage return" in edit.detail
+
+
+# Review of #80: the bytes PowerShell 5.1 writes (a BOM and CRLF), a lone CR and mixed line
+# ends, each named for what it is from the file's own bytes; the lines alone say less.
+LINE_END_FILES = {
+    "crlf": (b"# Nota\r\n- x\r\n", ["CRLF (Windows) line ends"], ["BOM", "lone", "mixed"]),
+    "bom-crlf": (b"\xef\xbb\xbf# Nota\r\n- x\r\n",
+                 ["byte order mark (BOM)", "CRLF (Windows) line ends", "without a BOM"],
+                 ["lone", "mixed"]),
+    "bom-lf": (b"\xef\xbb\xbf# Nota\n- x\n", ["byte order mark (BOM)", "without a BOM"],
+               ["CRLF", "carriage"]),
+    "lone-cr": (b"# Nota\r", ["1 carriage return(s) with no line feed after (a lone CR)"],
+                ["CRLF", "BOM"]),
+    "mixed": (b"# Nota\r\n- x\n", ["mixed line ends (1 CRLF, 1 LF)"], ["BOM", "lone"]),
+    "lone-cr-and-crlf": (b"# Nota\r\n- x\r", ["lone CR", "CRLF (Windows) line ends"], ["BOM"]),
+}
+
+
+@pytest.mark.parametrize("name", sorted(LINE_END_FILES))
+def test_the_file_s_bytes_say_which_line_ends_and_bom_it_has(name):
+    raw, said, unsaid = LINE_END_FILES[name]
+    lines = w.view_lines(raw.decode("utf-8"))
+    detail = w.line_end_detail(lines, raw)
+    assert detail is not None
+    for words in said:
+        assert words in detail, (name, detail)
+    for words in unsaid:
+        assert words not in detail, (name, detail)
+
+
+def _develop_code(lines) -> str | None:
+    """The refusal code `check_lines` gave before #80 (the first refused line's), or None."""
+    from harness.mcp.plan import string_refusal
+
+    for line in lines:
+        reason = string_refusal(line)
+        if reason is not None:
+            return w._LINE_CODES[reason]
+    return None
+
+
+@pytest.mark.parametrize("raw", [
+    *(raw for raw, _, _ in LINE_END_FILES.values()),
+    b"# Nota\n- x\n", b"a\tb\r\n", b"a\r\nb\xe2\x80\xae\r\n", b"retorno\rsuelto\n",
+    b"a\r\r\n", b"\xef\xbb\xbf\xef\xbb\xbfa\n", b"e\xcc\x81\r\n", b"a\r\n\x00\r\n",
+    b"\xef\xbb\xbfa\tb\r\n", b"\r\n", b"a\xe2\x80\xa8b\r\n",
+], ids=lambda raw: raw.hex())
+def test_the_verdict_and_its_code_are_those_of_before(raw):
+    """Review of #80: the words change, never the verdict: every input is refused (or not)
+    with the same code as before the change."""
+    lines = w.view_lines(raw.decode("utf-8"))
+    try:
+        w.check_lines(lines)
+        code = None
+    except WorkspaceRefused as refused:
+        code = refused.code
+    assert code == _develop_code(lines)
 
 
 @pytest.mark.parametrize("lines", [

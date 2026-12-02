@@ -152,15 +152,24 @@ def test_a_crlf_source_is_refused_with_a_reason_that_names_crlf(built, env, caps
                                                                 monkeypatch):
     """Windows run 14, C: a `--from` file with CRLF line ends (what `write_text` and most
     editors save there) is refused before any box, and the line says why and what to do."""
-    source = tmp_path / "nota.txt"
-    source.write_bytes(b"# Nota\r\n- sintetica\r\n")
-    _terminal(monkeypatch, ["CODE"])
-    code, out, err = run(capsys, "write", "docs/x.md", "--root", str(built.root),
-                         "--from", str(source))
-    assert code == 1 and out == "" and "approval requested" not in err
-    assert "invisible_in_content: line 1 of the new content ends in a carriage return" in err
-    assert "CRLF" in err and "save it with LF line ends" in err
-    assert not (built.root / "docs" / "x.md").exists()
+    for raw, said in [
+        (b"# Nota\r\n- sintetica\r\n", "CRLF (Windows) line ends; save it as UTF-8 and LF"),
+        # what PowerShell 5.1 writes with its UTF8 encoding (review of #80)
+        (b"\xef\xbb\xbf# Nota\r\n- x\r\n", "it starts with a byte order mark (BOM); CRLF "
+         "(Windows) line ends; save it as UTF-8 without a BOM and LF line ends"),
+        (b"# Nota\r", "1 carriage return(s) with no line feed after (a lone CR)"),
+        (b"# Nota\r\n- x\n", "mixed line ends (1 CRLF, 1 LF)"),
+    ]:
+        source = tmp_path / "nota.txt"
+        source.write_bytes(raw)
+        _terminal(monkeypatch, ["CODE"])
+        code, out, err = run(capsys, "write", "docs/x.md", "--root", str(built.root),
+                             "--from", str(source))
+        assert code == 1 and out == "" and "approval requested" not in err, raw
+        assert ("refused: workspace.write docs/x.md: invisible_in_content: the new content "
+                "cannot be shown as it would be written: ") in err, raw
+        assert said in err, (raw, err)
+        assert not (built.root / "docs" / "x.md").exists()
 
 
 def test_a_bad_read_sha_is_a_usage_error(built, env, capsys, tmp_path):

@@ -95,8 +95,8 @@ def demo() -> list[str]:
             ("write in .github", ["write", ".github/workflows/x.yml", "--from", str(source)],
              "hidden_target"),
             ("write a file with CRLF line ends", ["write", "docs/crlf.md", "--from", str(crlf)],
-             "invisible_in_content: line 1 of the new content ends in a carriage return: the "
-             "text has CRLF (Windows) line ends; save it with LF line ends"),
+             "invisible_in_content: the new content cannot be shown as it would be written: "
+             "CRLF (Windows) line ends; save it as UTF-8 and LF line ends"),
             ("edit without the read's sha", ["edit", "src/app.py", "--old", str(source),
                                              "--new", str(source), "--read-sha256",
                                              "0" * 12], "changed_since_read"),
