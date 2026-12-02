@@ -463,9 +463,15 @@ def test_the_snippet_weighs_a_bounded_number_of_lines():
 def test_a_search_over_notes_of_many_lines_stays_within_its_bound(tmp_path):
     """Review of #81, item 3: four notes of 330 000 lines each, every line with the term and
     the best line last (measured 1.1 s on the development Mac; 0.9 s with the old search)."""
+    from harness.memory.paths import FILE_MAX_BYTES
+
     root = tmp_path / "lineas"
     for n in range(4):
-        write_note(root, f"Memoria/n{n}.md", "zz\n" * 330_000 + "zz qq")
+        note = write_note(root, f"Memoria/n{n}.md", "zz\n" * 330_000 + "zz qq")
+        # `\n` line ends on every platform: written in text mode, Windows made them `\r\n`, and
+        # each note grew past the reader's bound and was skipped (CI on windows-latest, #82).
+        note.write_text(note.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        assert note.stat().st_size <= FILE_MAX_BYTES
     started = time.perf_counter()
     answer = tools.search_notes(root, "zz qq", denied=denied)
     assert answer.results == 4
