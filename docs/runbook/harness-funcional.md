@@ -521,7 +521,29 @@ git status --porcelain          # vacío: verify.sh exige el árbol limpio
 caffeinate -i bash scripts/verify.sh
 ```
 
-Hace, en orden: `uv lock --check`, la guarda del repo público, la versión de Python, `pytest` entero, la matriz SEC, `openspec validate --all --strict` y la comprobación de que nada cambió el árbol. **PASS:** última línea `verify: PASS on <sha>`. Tarda varios minutos (261 s en el recibo de `shell-tui` 7.x; las tandas con Edge, más), por eso `caffeinate -i`.
+Hace, en orden: `uv lock --check`, la guarda del repo público, la versión de Python, `pytest` en dos pasadas, la matriz SEC, `openspec validate --all --strict` y la comprobación de que nada cambió el árbol. **PASS:** última línea `verify: PASS on <sha>`. Tarda varios minutos (las tandas con Edge, más), por eso `caffeinate -i`.
+
+Las dos pasadas de `pytest` cubren juntas los mismos tests que una sola:
+
+1. **En paralelo**, con pytest-xdist y 4 procesos: todo lo que no lleva la marca `serial`, `edge`, `copilot` ni `ea`.
+2. **De uno en uno**, en un `pytest` normal: lo marcado `serial` y, como siempre, Edge, Copilot y EA.
+
+| Variable | Efecto |
+|---|---|
+| `VERIFY_WORKERS=auto` (o un número) | Procesos de la primera pasada. Por defecto 4, para que la máquina siga usable; `auto` usa uno por núcleo. |
+| `VERIFY_SERIAL=1` | Una sola pasada sin xdist, como antes. Para descartar que un fallo dependa del paralelo. |
+
+Medido el 2026-12-02 en la Mac de desarrollo (10 núcleos, con otras tandas corriendo: carga 3–5), tanda sin Edge, Copilot ni EA (`-m "not edge and not copilot and not ea"`), mediana de cada fila:
+
+| Modo | Tiempo | Ejecuciones |
+|---|---|---|
+| Una sola pasada en serie (como antes) | 908 s (15 min) | 3: 908, 913, 901 s |
+| `VERIFY_WORKERS=4` (por defecto) | 331 s (5,5 min): 220 en paralelo + 112 en serie | 3: 331, 316, 358 s |
+| `VERIFY_WORKERS=auto` (10 procesos) | 258 s (4,3 min): 149 + 113 | 5: 287, 246, 253, 267, 258 s |
+
+Medido antes del PR #80. En 8 ejecuciones en paralelo hubo un fallo: `test_approve_waits_until_every_line_of_the_box_was_drawn[plan-100x30]`, del lector fila a fila de la caja (`_read_row_by_row`), que también falla en una sola pasada en serie y que el PR #80 arregló.
+
+**La marca `serial`.** La lleva un test con una cota de tiempo sobre trabajo que hace él mismo («es lineal: menos de 2 s»): con otros tests en los mismos núcleos esa cota mide la carga de la máquina, no el código. También uno que debe ver la caja de aprobación aún sin armar en sus primeros 0,4 s, y los que abren una pseudoterminal con `pty.fork()`, que no es seguro desde un proceso de xdist (tiene hilos). Una cota que comprueba un plazo (que algo se corta a los 2 s) no la necesita. La marca no afloja nada: la cota es la misma, solo cambia cuándo corre. Para ver qué tests la llevan: `uv run pytest -m serial --collect-only -q`.
 
 Por partes, cuando solo tocaste documentación:
 
