@@ -17,7 +17,7 @@ from harness.mcp.client import StopSignal
 from harness.workspace import run
 from harness.workspace.root import check_root
 from tests.conftest import PRIVATE_KEY_SAMPLE, make_symlink
-from tests.workspace_support import HOME_ENVIRON
+from tests.workspace_support import HOME_ENVIRON, LOOKUP_ENVIRON, lookup_environ, run_environ
 
 PYTHON = Path(sys.executable)
 PATH = os.pathsep.join([str(PYTHON.parent), *os.environ.get("PATH", "").split(os.pathsep)])
@@ -43,7 +43,7 @@ def script(folder: Path, name: str, body: str) -> str:
 
 def command(root, argv, *, cwd=None, timeout_s=10, environ=None):
     return run.prepare(root, list(argv), cwd=cwd, timeout_s=timeout_s,
-                       environ=environ if environ is not None else {"PATH": PATH})
+                       environ=environ if environ is not None else run_environ(PATH))
 
 
 def execute(cmd, stop=None):
@@ -93,11 +93,33 @@ def test_only_the_allow_list_reaches_the_command():
         "GITHUB_TOKEN": "ghp_" + "a" * 36, "HARNESS_DATA_DIR": "/data", "HTTPS_PROXY": "http://p",
         "http_proxy": "http://p", "VIRTUAL_ENV": "/v", "PYTHONPATH": "/x", "AWS_SECRET": "s",
         "BASH_FUNC_x%%": "() { evil; }", "TERM": "xterm-256color",
+        # Windows' lookup extensions: copied on every platform (absent where none is set),
+        # named here so the exact set is the same on macOS and Windows (Windows run 14, A).
+        "PATHEXT": ".COM;.EXE",
     }
     env = run.command_env(environ)
     assert env == {"PATH": str(PYTHON.parent), "HOME": "/home/demo", "LANG": "es_CO.UTF-8",
-                   "TMPDIR": "/tmp/demo", **run.FIXED_ENV}
+                   "TMPDIR": "/tmp/demo", "PATHEXT": ".COM;.EXE", **run.FIXED_ENV}
     assert env["TERM"] == "dumb"
+
+
+def test_the_tests_start_environment_carries_what_the_lookup_needs(root, folder):
+    """Windows run 14, A: the tests handed `/run` `{"PATH": ...}` alone, so on Windows the
+    bare `python` was looked up without PATHEXT and the file `python.exe` was never found
+    (37 failures). Simulated here on any system: a program whose file has the `.EXE` suffix
+    and a process environment with PATHEXT."""
+    (folder / "bin").mkdir()
+    tool = folder / "bin" / "tool.EXE"
+    tool.write_text(f"#!{PYTHON}\n", encoding="utf-8")
+    tool.chmod(0o755)
+    process = {"PATHEXT": ".COM;.EXE", "GITHUB_TOKEN": "ghp_" + "e" * 36}
+    with pytest.raises(run.RunRefused) as refused:
+        command(root, ["tool"], environ={"PATH": str(folder / "bin")})
+    assert refused.value.code == "command_not_found"
+    environ = {"PATH": str(folder / "bin"), **lookup_environ(process)}
+    assert environ == {"PATH": str(folder / "bin"), "PATHEXT": ".COM;.EXE"}
+    assert command(root, ["tool"], environ=environ).program.found == tool
+    assert run_environ("p") == {"PATH": "p", **LOOKUP_ENVIRON}
 
 
 def test_a_shell_function_value_is_never_copied():
@@ -106,8 +128,8 @@ def test_a_shell_function_value_is_never_copied():
 
 def test_the_child_sees_exactly_the_allow_listed_environment(root, folder):
     name = script(folder, "env.py", "import os\nprint(sorted(os.environ))\n")
-    environ = {"PATH": PATH, "HOME": str(folder), "GITHUB_TOKEN": "ghp_" + "b" * 36,
-               "HARNESS_DATA_DIR": "/data"}
+    environ = run_environ(PATH, HOME=str(folder), GITHUB_TOKEN="ghp_" + "b" * 36,
+                          HARNESS_DATA_DIR="/data")
     result = execute(command(root, ["python", name], environ=environ))
     seen = result.stdout.text()
     assert "GITHUB_TOKEN" not in seen and "HARNESS_DATA_DIR" not in seen
@@ -356,9 +378,11 @@ def test_a_child_left_behind_after_a_clean_exit_is_ended_too(root, folder):
 
 
 def test_large_output_keeps_its_head_and_tail_and_counts_the_rest(root, folder):
+    # Bytes, never `print`: a text stream on Windows writes "\r\n" (run 14: 300002 bytes).
     name = script(folder, "loud.py",
-                  "import sys\nfor i in range(200000):\n    print(f'line {i}')\n"
-                  "print('E' * 300000, file=sys.stderr)\n")
+                  "import sys\nout = sys.stdout.buffer\nfor i in range(200000):\n"
+                  "    out.write(b'line %d\\n' % i)\nout.flush()\n"
+                  "sys.stderr.buffer.write(b'E' * 300000 + b'\\n')\n")
     result = execute(command(root, ["python", name], timeout_s=30))
     out = result.stdout
     assert out.total > 2_000_000 and out.lines == 200000

@@ -23,6 +23,7 @@ from tests.shell_support import CODE, ScriptedTerminal, make_conversation
 from tests.tui_support import SIZE, Tui
 from tests.unit.test_shell_tui_buttons import _enabled
 from tests.unit.test_workspace_shell import Recording
+from tests.workspace_support import run_environ
 
 NO_LIST = LoadedConfig(None)
 PATH = str(Path(sys.executable).parent)
@@ -46,7 +47,7 @@ def converse(conn, data_dir, work, lines, approvals=(), *, responses=None, inter
              environ=None, during=None):
     terminal = ScriptedTerminal([f"/workspace {work}", *lines], list(approvals),
                                 interactive=interactive)
-    environ = environ if environ is not None else {"PATH": PATH}
+    environ = environ if environ is not None else run_environ(PATH)
     conversation, _, _ = make_conversation(conn, data_dir, terminal,
                                            Recording(responses or {}), environ=environ,
                                            mcp_config=lambda: NO_LIST)
@@ -102,7 +103,7 @@ def test_a_bad_option_is_refused_before_any_box(conn, data_dir, work):
 def test_run_without_a_work_folder_is_refused(conn, data_dir, work):
     terminal = ScriptedTerminal(["/run python mark.py"], [CODE])
     conversation, _, _ = make_conversation(conn, data_dir, terminal, Recording({}),
-                                           environ={"PATH": PATH}, mcp_config=lambda: NO_LIST)
+                                           environ=run_environ(PATH), mcp_config=lambda: NO_LIST)
     asyncio.run(conversation.run())
     assert "refused: run: no_workspace" in terminal.text and runs(work) == 0
 
@@ -187,14 +188,16 @@ def test_ctrl_c_during_a_run_ends_its_tree(conn, data_dir, work):
 
 def _long_program(tmp_path: Path, length: int) -> str:
     """A PATH entry of about `length` characters whose `python` is this interpreter: what the
-    box shows does not depend on where the checkout lives (review of #63, finding 11)."""
+    box shows does not depend on where the checkout lives (review of #63, finding 11). The
+    link takes the interpreter's suffix: `python.exe` on Windows, where a link called
+    `python` is not found through PATHEXT (Windows run 14, B)."""
     from tests.conftest import make_symlink
 
     folder = tmp_path
     while len(str(folder)) < length:
         folder = folder / ("very-long-folder-name-" + "x" * 20)
     folder.mkdir(parents=True)
-    make_symlink(folder / "python", Path(sys.executable))
+    make_symlink(folder / f"python{Path(sys.executable).suffix}", Path(sys.executable))
     return str(folder)
 
 
@@ -213,7 +216,7 @@ async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
     path = _long_program(tmp_path / "bin", length) if length else PATH
-    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ={"PATH": path},
+    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ=run_environ(path),
               mcp_config=lambda: NO_LIST)
     async with tui.app.run_test(size=size) as pilot:
         await tui.send(pilot, f"/workspace {work}")

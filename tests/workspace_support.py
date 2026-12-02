@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,25 @@ BUILD = Path(__file__).resolve().parent / "fixtures" / "workspace" / "build.py"
 # (windows-parity-5, G): a test that hands it no environment of its own hands it this one.
 HOME_ENVIRON = {name: os.environ[name] for name in ("HOME", "USERPROFILE", "HOMEDRIVE",
                                                      "HOMEPATH") if name in os.environ}
+# What a program lookup needs from the platform besides PATH (Windows run 14, A): on Windows
+# the extensions a bare name may take (`python` is the file `python.exe`), absent elsewhere.
+LOOKUP_NAMES = ("PATHEXT",)
+
+
+def lookup_environ(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The names of `LOOKUP_NAMES` that `environ` (this process's by default) holds."""
+    environ = os.environ if environ is None else environ
+    return {name: environ[name] for name in LOOKUP_NAMES if name in environ}
+
+
+LOOKUP_ENVIRON = lookup_environ()
+
+
+def run_environ(path: str, **extra: str) -> dict[str, str]:
+    """A synthetic start environment for `/run`: the PATH given, what this platform's lookup
+    needs (`LOOKUP_ENVIRON`) and `extra`. A test that asserts exactly which names reach the
+    command names `LOOKUP_ENVIRON` itself."""
+    return {"PATH": path, **LOOKUP_ENVIRON, **extra}
 
 
 def load_builder():
