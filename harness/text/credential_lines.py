@@ -80,18 +80,72 @@ _PLACEHOLDERS = frozenset({"", "none", "null", "nil", "true", "false", "undefine
                            "required", "optional", "changeme", "example", "xxx", "redacted",
                            "secret", "password", "token", "value", "string", "str", "bytes"})
 _CODE = re.compile(r"^[A-Za-z_][\w.]*\s*[\[(]|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
-# Review of #75, M1: Spanish names, only as `name: value` or `name=value` with the name FIRST on
-# its line (after blanks, a list mark `-`, `*`, `+` or `export`), so that prose ("la clave del
-# éxito es…", "Punto clave: usar…") is not withheld. The name is one word of letters, digits,
-# `_` and `-` (any case) where one of its parts (split at `_`, `-` and `.`) is one of these.
-# `contraseña` is a password's name (a bare word of 6 letters or more is one); `clave` needs a
-# value with a digit or a symbol, or of 16 characters or more. Free prose ("usa la clave
-# Hunter2024") is not detected: a documented best-effort gap.
+# Review of #75, M1, and second review N1: Spanish names, only as `name: value` or `name=value`
+# with the name FIRST on its line (after blanks and any of: `>` quote marks, a list mark `-`, `*`,
+# `+`, `1.` or `1)`, `export`; the name may be bold, `**Contraseña:**` or `**Clave**:`) and the
+# value the LAST thing on the line, one token (a trailing `.`, `,` or `;` aside): more words
+# after it is prose. The name is one word of letters, digits, `_` and `-` (any case) where one of
+# its parts (split at `_`, `-` and `.`) is one of these. Quotes and brackets around the value
+# are quotes, not symbols; a status word or a placeholder is never a value. `contraseña` is a
+# password's name (a bare word of 6 letters or more is one); `clave` needs a value with a digit
+# or a symbol, or of 16 characters or more, and a URL or a version (`https://…`, `v2.1`) is not
+# one. Free prose ("usa la clave Hunter2024") and a name in the middle of a line ("Usuario: x,
+# contraseña: y") are not detected: a documented best-effort gap.
 _ES_PASSWORD_WORDS = frozenset({"contraseña", "contraseñas", "contrasena", "contrasenas"})
 _ES_SECRET_WORDS = frozenset({"clave", "claves"})
 _ES_ASSIGNMENT = re.compile(
-    r"^\s*(?:[-*+]\s+)?(?:export\s+)?([^\W\d][\w-]*)\s*(=|:)(?![=:])\s*"
-    r"(\"[^\"]*\"|'[^']*'|<[^>]*>|[^\s,;]+)")
+    r"^\s*(?:>\s*)*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:export\s+)?(\*\*|__)?([^\W\d][\w-]*)"
+    r"\s*(?:\1\s*)?(=|:)(?![=:])\s*(?:\1\s*)?(.*?)\s*$")
+_ES_QUOTES = ("«»", "\"\"", "''", "“”", "‘’", "()", "[]")
+_ES_STEMS = ("incorrect", "correct", "requerid", "obligatori", "caducad", "expirad", "ningun",
+             "valid", "inválid", "invalid", "válid", "segur", "nuev", "olvidad", "cambiad",
+             "ocult", "generad", "guardad", "configurad", "cifrad", "temporal", "erróne",
+             "errone", "desconocid", "bloquead", "reiniciad", "restablecid", "vací", "vaci",
+             "vacío", "vacio", "propi", "compartid", "personal", "fuert", "débil", "debil",
+             "actual", "anterior", "opcional", "secret", "privad", "públic", "public")
+_ES_PLACEHOLDERS = frozenset({"valor", "valores", "ejemplo", "contraseña", "contrasena", "clave",
+                              "tu-clave", "tu_clave", "mi-clave", "aquí", "aqui", "pendiente",
+                              "ninguno", "ninguna", "nada", "sí", "si", "no", "otra", "otro"})
+_ES_VERSION = re.compile(r"v?\d+(?:\.\d+)+[\w.+-]*", re.IGNORECASE)
+
+
+def _es_status(word: str) -> bool:
+    """A Spanish word that says what a password or a key is, not the secret: `incorrecta`,
+    `obligatorias`, `ninguna`, `opcional`, `débiles`…"""
+    folded = word.casefold()
+    if folded in _ES_PLACEHOLDERS:
+        return True
+    for stem in _ES_STEMS:
+        if folded == stem or (folded.startswith(stem) and
+                              folded[len(stem):] in ("a", "o", "as", "os", "es", "s", "e")):
+            return True
+    return False
+
+
+def _spanish_credential(line: str) -> bool:
+    match = _ES_ASSIGNMENT.match(line)
+    if not match:
+        return False
+    _, name, separator, value = match.groups()
+    words = {part.casefold() for part in re.split(r"[_.-]+", name) if part}
+    password = bool(words & _ES_PASSWORD_WORDS)
+    if not (password or words & _ES_SECRET_WORDS):
+        return False
+    value = value.rstrip(".,;")
+    if not value or any(blank in value for blank in " \t"):
+        return False  # nothing, or more words after the value: prose
+    for pair in _ES_QUOTES:
+        if len(value) > 2 and value[0] == pair[0] and value[-1] == pair[1]:
+            value = value[1:-1]
+            break
+    if not value or any(blank in value for blank in " \t") or _es_status(value):
+        return False
+    if not password and (_ES_VERSION.fullmatch(value) or
+                         re.match(r"https?://", value, re.IGNORECASE)):
+        return False
+    return _secret_value(value, literal=False, password=password)
+
+
 WITHHOLD_ALL_LINES = 5  # more matching lines than this: the whole output is withheld
 WITHHELD_LINE = "[withheld: looked like a credential]"
 
@@ -217,15 +271,8 @@ def credential_line(line: str) -> bool:
     lone = _LONE_B64.match(line)
     if lone and _long_token(lone.group(1)):
         return True
-    spanish = _ES_ASSIGNMENT.match(line)
-    if spanish:
-        name, separator, value = spanish.groups()
-        words = {part.casefold() for part in re.split(r"[_.-]+", name) if part}
-        password = bool(words & _ES_PASSWORD_WORDS)
-        if (password or words & _ES_SECRET_WORDS) and _secret_value(
-                value, literal=separator == "=" and " " not in spanish.group(0).strip(),
-                password=password):
-            return True
+    if _spanish_credential(line):
+        return True
     literal = bool(_ENV_LINE.match(line) or _ENV_LINE.match(_GREP_PLACE.sub("", line)))
     assigned = False
     for match in _ASSIGNMENT.finditer(line):
