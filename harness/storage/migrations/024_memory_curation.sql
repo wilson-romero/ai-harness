@@ -5,7 +5,8 @@
 -- curator of this data directory while it is `running`), a session digest (`digest`), a line
 -- of recent context (`context`), the archive of a capture (`archive`), a lesson of
 -- `/curate distill` (`lesson`) and a `/forget` (`forget`). Each has its own identifier
--- (`cur-` + 16 hex), its session (none for a pass), its state and the exact code of its
+-- (`cur-` + 16 hex), its session (none for a pass; a lesson's is that of its one source
+-- digest), its state and the exact code of its
 -- outcome from a closed list, the local day (the bound of digests per day counts these rows),
 -- and the vault path and bytes written only as keyed hashes (HMAC-SHA-256 with the
 -- `mcp-args.key` key and the domains `ai-harness/curation-path/v1` and
@@ -29,7 +30,8 @@ CREATE TABLE memory_curations (
     kind          TEXT NOT NULL CHECK (kind IN
                   ('run', 'digest', 'context', 'archive', 'lesson', 'forget')),
     session_id    TEXT REFERENCES sessions (session_id)
-                  CHECK (session_id IS NULL OR length(session_id) = 36),
+                  CHECK (session_id IS NULL OR session_id GLOB
+                  '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
     state         TEXT NOT NULL CHECK (state IN
                   ('running', 'pending', 'applied', 'refused', 'uncertain')),
     code          TEXT NOT NULL CHECK (code IN
@@ -42,12 +44,19 @@ CREATE TABLE memory_curations (
     content_hmac  TEXT CHECK (content_hmac IS NULL
                   OR (length(content_hmac) = 64 AND content_hmac NOT GLOB '*[^0-9a-f]*')),
     note_bytes    INTEGER CHECK (note_bytes IS NULL OR note_bytes >= 0),
-    day           TEXT NOT NULL CHECK (length(day) = 10
-                  AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
-    created_at    TEXT NOT NULL CHECK (length(created_at) <= 32
-                  AND created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:*'),
-    updated_at    TEXT NOT NULL CHECK (length(updated_at) <= 32
-                  AND updated_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:*'),
+    day           TEXT NOT NULL CHECK (day GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]'),
+    -- Exactly what `utc_now()` writes (`datetime.isoformat()` in UTC: the microseconds are
+    -- left out when they are zero), nothing after it (review of #79, item 8).
+    created_at    TEXT NOT NULL CHECK (created_at GLOB
+                  '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]+00:00'
+                  OR created_at GLOB
+                  '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00'),
+    updated_at    TEXT NOT NULL CHECK (updated_at GLOB
+                  '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]+00:00'
+                  OR updated_at GLOB
+                  '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00'),
+    -- Only a pass has no session. A lesson has one: the session of the ONE digest it was
+    -- distilled from (its `source`, D16), and a `/forget` the session of what it retires.
     CHECK ((kind = 'run') = (session_id IS NULL)),
     CHECK ((state = 'applied') = (code = 'ok')),
     CHECK ((state = 'pending') = (code = 'pending')),

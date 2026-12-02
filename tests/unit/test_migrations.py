@@ -101,6 +101,14 @@ def test_a_digest_row_and_its_sources(tmp_path):
     {"note_bytes": -1},
     {"day": "ayer"},
     {"created_at": "texto libre de una nota"},
+    # Review of #79, item 8: exactly the shape `utc_now()` writes, nothing after it.
+    {"created_at": NOW + " libre"},
+    {"created_at": "2026-12-01T17:05:12.123456+00:00xx"},
+    {"created_at": "2026-12-01T17:05:12+05:00"},
+    {"created_at": "2026-12-01T17:05:12.123+00:00"},
+    {"created_at": "2026-12-01T17:05"},
+    {"updated_at": "2026-12-01T17:yy:12.123456+00:00"},
+    {"day": "2026-99-01"},
     {"session_id": "no es una sesión"},
     {"kind": "run", "session_id": SID},
     {"kind": "digest", "session_id": None},
@@ -109,6 +117,36 @@ def test_the_checks_refuse_what_is_not_in_their_closed_lists(tmp_path, values):
     conn = _fresh(tmp_path)
     with pytest.raises(sqlite3.IntegrityError):
         _digest_row(conn, **values)
+
+
+@pytest.mark.parametrize("value", ["2026-12-01T17:05:12+00:00", NOW])
+def test_both_shapes_of_utc_now_are_taken(tmp_path, value):
+    conn = _fresh(tmp_path)
+    _digest_row(conn, created_at=value, updated_at=value)
+
+
+@pytest.mark.parametrize("session", ["x" * 36, SID.upper(), SID.replace("-", "_"),
+                                     "0190aaaa-0000-7000-8000-00000000000g"])
+def test_a_session_id_is_a_uuid_by_its_own_check(tmp_path, session):
+    """The reference to `sessions` binds it only while foreign keys are on; the CHECK binds it
+    by itself (review of #79, item 8)."""
+    conn = _fresh(tmp_path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    with pytest.raises(sqlite3.IntegrityError):
+        _digest_row(conn, session_id=session)
+
+
+def test_a_lesson_names_the_session_of_its_one_source_digest(tmp_path):
+    """Decided in the review of #79 (item 8), against D16: each lesson has ONE `source`, the
+    digest its evidence is quoted from, so it belongs to that digest's session; the five of a
+    `/curate distill` are five rows. Only a pass (`run`) has no session."""
+    conn = _fresh(tmp_path)
+    _digest_row(conn, curation_id="cur-00000000000000aa", kind="lesson")
+    with pytest.raises(sqlite3.IntegrityError):
+        _digest_row(conn, curation_id="cur-00000000000000bb", kind="lesson", session_id=None)
+    _digest_row(conn, curation_id="cur-00000000000000cc", kind="run", session_id=None,
+                state="running", code="running", path_hmac=None, content_hmac=None,
+                note_bytes=None)
 
 
 def test_archived_takes_only_its_states(tmp_path):
@@ -120,44 +158,60 @@ def test_archived_takes_only_its_states(tmp_path):
 
 
 # -- no column of free text (oracle of task 1.4) -------------------------------------------------
+#
+# Behavioural since the review of #79 (item 8): a TEXT column is bound when the database
+# refuses every probe of free text for it in an otherwise valid row; a CHECK that names the
+# column in some `length(...)` no longer counts by itself. A column that references another
+# table's key is probed with foreign keys on: the reference binds it.
 
-_CHECK_RE = re.compile(r"CHECK\s*\(", re.IGNORECASE)
-_BINDS = re.compile(r"\bIN\s*\(|\blength\(|\bGLOB\b")
-
-
-def _checks(sql: str) -> list[str]:
-    """The text of every CHECK (...) of a CREATE TABLE, parentheses balanced."""
-    found = []
-    for match in _CHECK_RE.finditer(sql):
-        depth, start = 1, match.end()
-        for index in range(start, len(sql)):
-            depth += {"(": 1, ")": -1}.get(sql[index], 0)
-            if depth == 0:
-                found.append(sql[start:index])
-                break
-    return found
+_SOURCES_ROW = {"curation_id": "cur-0123456789abcdef", "capture_id": "cap-0000000000000001"}
 
 
-def free_text_columns(conn: sqlite3.Connection, table: str) -> list[str]:
-    """TEXT columns of `table` that no CHECK binds by a closed list, a length or a pattern;
-    a column that only references another table's key is bound by it."""
-    (sql,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()
-    checks = _checks(sql)
-    referenced = {r["from"] for r in conn.execute(f"PRAGMA foreign_key_list({table})")}
+def _probes(valid: str) -> list[str]:
+    return ["texto libre de una nota", valid + " libre", valid + "x", "x" * len(valid),
+            valid[:-1] + "x", "Z" + valid[1:], valid.upper()]
+
+
+def free_text_columns(conn: sqlite3.Connection, table: str, valid: dict) -> list[str]:
+    """TEXT columns of `table` for which some probe of free text is stored."""
+    conn.execute("PRAGMA foreign_keys = ON")
     free = []
-    for column in conn.execute(f"PRAGMA table_info({table})"):
-        if column["type"].upper() != "TEXT" or column["name"] in referenced:
+    for column in conn.execute(f"PRAGMA table_info({table})").fetchall():
+        name = column["name"]
+        if column["type"].upper() != "TEXT":
             continue
-        name = re.compile(rf"\b{column['name']}\b")
-        if not any(name.search(check) and _BINDS.search(check) for check in checks):
-            free.append(column["name"])
+        for probe in _probes(valid[name]):
+            if probe == valid[name]:
+                continue
+            row = {**valid, name: probe}
+            conn.execute("SAVEPOINT probe")
+            try:
+                conn.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES "
+                             f"({', '.join('?' for _ in row)})", tuple(row.values()))
+            except sqlite3.IntegrityError:
+                stored = False
+            else:
+                stored = True
+            conn.execute("ROLLBACK TO probe")
+            conn.execute("RELEASE probe")
+            if stored:
+                free.append(name)
+                break
     return free
+
+
+def _digest_values() -> dict:
+    return {"curation_id": "cur-0123456789abcdef", "kind": "digest", "session_id": SID,
+            "state": "applied", "code": "ok", "path_hmac": HEX, "content_hmac": HEX,
+            "note_bytes": 775, "day": "2026-12-01", "created_at": NOW, "updated_at": NOW}
 
 
 def test_no_column_of_the_curation_s_record_holds_free_text(tmp_path):
     conn = _fresh(tmp_path)
-    for table in ("memory_curations", "memory_curation_sources"):
-        assert free_text_columns(conn, table) == [], table
+    assert free_text_columns(conn, "memory_curations", _digest_values()) == []
+    _digest_row(conn)
+    conn.execute("DELETE FROM memory_curation_sources")
+    assert free_text_columns(conn, "memory_curation_sources", _SOURCES_ROW) == []
     archived = [r for r in conn.execute("PRAGMA table_info(memory_captures)")
                 if r["name"] == "archived"]
     assert len(archived) == 1
@@ -171,4 +225,17 @@ def test_the_oracle_says_no_to_a_title_column(tmp_path):
     mutated = sql.replace("memory_curations", "mutant_curations", 1).replace(
         "curation_id ", "title TEXT,\n    curation_id ", 1)
     conn.execute(mutated)
-    assert free_text_columns(conn, "mutant_curations") == ["title"]
+    assert free_text_columns(conn, "mutant_curations",
+                             {**_digest_values(), "title": "un título"}) == ["title"]
+
+
+def test_the_oracle_says_no_to_a_check_that_only_counts_characters(tmp_path):
+    """The review's case: a CHECK on `length(...)` alone binds no text."""
+    conn = _fresh(tmp_path)
+    (sql,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'memory_curations'"
+                          ).fetchone()
+    mutated = sql.replace("memory_curations", "mutant_curations", 1).replace(
+        "curation_id ", "title TEXT CHECK (length(title) <= 40),\n    curation_id ", 1)
+    conn.execute(mutated)
+    assert free_text_columns(conn, "mutant_curations",
+                             {**_digest_values(), "title": "un título"}) == ["title"]
