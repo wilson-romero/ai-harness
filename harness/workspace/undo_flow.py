@@ -23,6 +23,7 @@ from datetime import UTC, timedelta
 from pathlib import Path
 
 from harness.mcp.audit import call_lock, forget_lock, new_call_id
+from harness.outcome import Outcome, of_status
 from harness.storage.database import transaction, utc_now
 from harness.text.safe_text import terminal_safe
 from harness.workspace import undo
@@ -403,14 +404,17 @@ def _apply(conn: sqlite3.Connection, call_id: str, root: Root, change: Change, f
                        applied.sha256)
 
 
-def outcome_line(outcome: UndoOutcome) -> str:
+def outcome_line(outcome: UndoOutcome) -> Outcome:
     """What the harness says of one `/undo`, in one short line: never file text."""
     where = terminal_safe(outcome.path) if outcome.path else "undo"
+    state = of_status(outcome.status)
     if outcome.status == "applied":
-        return f"undone: {where}, back to sha256 {outcome.sha256[:12]}, {outcome.detail}"
+        return Outcome(f"undone: {where}, back to sha256 {outcome.sha256[:12]}, "
+                       f"{outcome.detail}", state)
     if outcome.status == "not_approved":
-        return f"not undone: {where}: {outcome.code}; nothing was written"
+        return Outcome(f"not undone: {where}: {outcome.code}; nothing was written", state)
     if outcome.status == "uncertain":
-        return (f"uncertain: undo of {where}: {outcome.detail}; it is never written again on "
-                "its own; check the file")
-    return f"refused: undo: {outcome.code}: {outcome.detail}; nothing was written"
+        return Outcome(f"uncertain: undo of {where}: {outcome.detail}; it is never written "
+                       "again on its own; check the file", state)
+    return Outcome(f"refused: undo: {outcome.code}: {outcome.detail}; nothing was written",
+                   state)

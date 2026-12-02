@@ -13,6 +13,7 @@ import enum
 import re
 from collections.abc import Callable
 
+from harness.outcome import DONE, NOT_DONE, UNCERTAIN
 from harness.shell.render import GUTTER, MD_HEADING, Row, row_text
 from harness.text.safe_text import terminal_safe
 
@@ -41,8 +42,11 @@ NOTICE = "notice"  # any other harness output
 # loop-prompt-economy D3: foreign text the harness folds by default under its own summary
 # line (what a loop turn sent, a plan's reply); one keypress opens it.
 DETAIL = "detail"
+# outcome-always-visible: what became of an approval (`harness.outcome.Outcome`), a block of
+# its own that never folds; only the harness makes one, never from words of a line.
+OUTCOME = "outcome"
 METADATA = frozenset({CONTEXT, SKILL})
-ALWAYS_WHOLE = frozenset({ALERT, LISTING, EXACT, RESULT})
+ALWAYS_WHOLE = frozenset({ALERT, LISTING, EXACT, RESULT, OUTCOME})
 
 _CONTEXT_WORDS = ("context:",)
 _LISTING_WORDS = ("omitted:", "attached:")
@@ -208,15 +212,19 @@ def _own(harness_lines: list[str]) -> list[str]:
     return [line.rstrip() for line in harness_lines if not line.startswith(IDLE_INTERRUPT)]
 
 
-def turn_has_alert(harness_lines: list[str]) -> bool:
-    """Whether the turn showed an error, a warning or an interruption: it never folds by
-    itself (review 2026-11-27, finding 2)."""
-    return any(line.startswith(_ALERT_WORDS) for line in _own(harness_lines))
+def turn_has_alert(harness_lines: list[str], outcomes: tuple[str, ...] = ()) -> bool:
+    """Whether the turn showed an error, a warning or an interruption, or an approval whose
+    outcome was not done or uncertain (`outcomes`, the states of its outcome blocks): it
+    never folds by itself (review 2026-11-27, finding 2; outcome-always-visible)."""
+    return any(state != DONE for state in outcomes) or \
+        any(line.startswith(_ALERT_WORDS) for line in _own(harness_lines))
 
 
-def turn_state(harness_lines: list[str], has_reply: bool, truncated: bool) -> str:
-    """The state of a turn, from the harness lines it showed (never from foreign text), and
-    how many warnings it had (`completed · 1 warning`)."""
+def turn_state(harness_lines: list[str], has_reply: bool, truncated: bool,
+               outcomes: tuple[str, ...] = ()) -> str:
+    """The state of a turn, from the harness lines it showed (never from foreign text) and
+    the states of its outcome blocks (`outcomes`), and how many warnings it had
+    (`completed · 1 warning`)."""
     lines = _own(harness_lines)
     status = ""
     for line in lines:
@@ -225,7 +233,7 @@ def turn_state(harness_lines: list[str], has_reply: bool, truncated: bool) -> st
             status = match.group(1)
     if any(line.startswith("error:") for line in lines):
         state = "failed"
-    elif any(_UNCERTAIN.match(line) for line in lines):
+    elif UNCERTAIN in outcomes or any(_UNCERTAIN.match(line) for line in lines):
         state = "uncertain"
     elif any(line.startswith("interrupted:") for line in lines):
         state = "interrupted"
@@ -233,6 +241,8 @@ def turn_state(harness_lines: list[str], has_reply: bool, truncated: bool) -> st
         state = status
     elif truncated:
         state = "truncated"
+    elif NOT_DONE in outcomes:
+        state = "not done"
     else:
         state = "completed" if has_reply else "done"
     warnings = sum(line.startswith("warning:") for line in lines)

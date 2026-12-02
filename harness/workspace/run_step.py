@@ -246,10 +246,10 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
     else:
         ran = await run_step(step.arguments, plan_id=plan_id, position=1, context=ctx)
     outcome = ran.outcome
-    view.say(run_flow.outcome_line(outcome))
     if outcome.shown is not None:
         view.result(f"step 1 of 1 ({step.id}): workspace.run output (foreign text)",
                     outcome.shown.text)
+    view.say(run_flow.outcome_line(outcome))  # after the output (outcome-always-visible)
     if ran.withheld and setting.loop_to is not None:
         view.say(withheld_notice(ran.withheld, ran.withheld_all, setting.loop_to))
     if outcome.status == "completed":

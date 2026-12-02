@@ -35,6 +35,7 @@ from harness.core.errors import (
     ProjectNotFound,
 )
 from harness.mcp.audit import call_lock, forget_lock, new_call_id
+from harness.outcome import Outcome, of_status
 from harness.memory import remember as notes
 from harness.memory.config import CONTEXT_DEFAULT_BYTES, load_memory_settings
 from harness.memory.context import NOTE_MAX_BYTES
@@ -440,17 +441,18 @@ def _apply(conn: sqlite3.Connection, row: _Row, root: Path, name: str,
                            row.kind or notes.DEFAULT_TYPE)
 
 
-def outcome_line(outcome: RememberOutcome) -> str:
+def outcome_line(outcome: RememberOutcome) -> Outcome:
     """What the harness says of one attempt, in one short line: never the note's text."""
     where = terminal_safe(outcome.relative) if outcome.relative else "note"
+    state = of_status(outcome.status)
     if outcome.status == "applied":
-        return (f"remembered: {where}, sha256 {outcome.sha256[:12]}, {outcome.detail}; "
-                f"{recall_said(outcome.project, outcome.kind)}")
+        return Outcome(f"remembered: {where}, sha256 {outcome.sha256[:12]}, {outcome.detail}; "
+                       f"{recall_said(outcome.project, outcome.kind)}", state)
     if outcome.status == "not_approved":
-        return f"not remembered: {where}: {outcome.code}; nothing was written"
+        return Outcome(f"not remembered: {where}: {outcome.code}; nothing was written", state)
     if outcome.status == "uncertain":
-        return (f"uncertain: {where}: {outcome.detail}; it is never written again on its own; "
-                "check the vault")
-    return f"refused: remember: {outcome.code}: {terminal_safe(outcome.detail)}; nothing was " \
-           "written"
+        return Outcome(f"uncertain: {where}: {outcome.detail}; it is never written again on its "
+                       "own; check the vault", state)
+    return Outcome(f"refused: remember: {outcome.code}: {terminal_safe(outcome.detail)}; "
+                   "nothing was written", state)
 

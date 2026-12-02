@@ -27,6 +27,7 @@ from datetime import UTC, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
+from harness.outcome import DONE, NOT_DONE, UNCERTAIN, Outcome
 from harness.storage.database import transaction, utc_now
 from harness.text.safe_text import terminal_safe
 from harness.workspace import run
@@ -604,7 +605,9 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
             run.recheck(root, command)
         except run.RunRefused as refused:
             return refuse(refused.code, refused.detail, command, **granted)
-        asker.say(f"run: approved; running {terminal_safe(run.shown_argv(argv))[:200]} in "
+        # Said before the start: "starting", never "running", since the start can still
+        # fail (outcome-always-visible); what became of it is the outcome line after it.
+        asker.say(f"run: approved; starting {terminal_safe(run.shown_argv(argv))[:200]} in "
                   f"{terminal_safe(command.cwd_relative)}, {command.timeout_s} s at most "
                   "(Ctrl+C stops it and ends its process group)")
         call_id = new_call_id()
@@ -674,14 +677,23 @@ async def _execute(conn, call_id: str, command: run.Command, argv: tuple[str, ..
                       command, result, shown)
 
 
-def outcome_line(outcome: RunOutcome) -> str:
-    """What the harness says of one run, in one line: never output text."""
+def outcome_line(outcome: RunOutcome) -> Outcome:
+    """What the harness says of one run, in one line: never output text. It is said after
+    the output (outcome-always-visible), so no output, however long, comes after it. A run
+    stopped by its timeout or Ctrl+C, or one that may have left something running, did part
+    of its work at most: uncertain, and the line says what to check."""
     words = terminal_safe(run.shown_argv(outcome.argv))[:200] or "-"
     if outcome.status == "completed":
-        return f"ran: {words}: {outcome.detail}; its output follows (foreign text)"
+        result = outcome.result
+        if result is not None and (result.stop != "exit" or not result.tree_ended):
+            return Outcome(f"ran: {words}: {outcome.detail}; it may have done only part of its "
+                           "work: check the folder; its output is above (foreign text)",
+                           UNCERTAIN)
+        return Outcome(f"ran: {words}: {outcome.detail}; its output is above (foreign text)",
+                       DONE)
     if outcome.status == "not_approved":
-        return f"not run: {words}: {outcome.code}; nothing was run"
+        return Outcome(f"not run: {words}: {outcome.code}; nothing was run", NOT_DONE)
     if outcome.status == "uncertain":
-        return (f"uncertain: {words}: {outcome.detail}; it is never run again on its own; "
-                "check the folder")
-    return f"refused: run: {outcome.code}: {outcome.detail}; nothing was run"
+        return Outcome(f"uncertain: {words}: {outcome.detail}; it is never run again on its "
+                       "own; check the folder", UNCERTAIN)
+    return Outcome(f"refused: run: {outcome.code}: {outcome.detail}; nothing was run", NOT_DONE)
