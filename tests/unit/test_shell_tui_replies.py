@@ -3,6 +3,8 @@ their tables and code blocks laid out to the block's width. Driven with Pilot.""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from textual.widgets import Static
 
@@ -38,6 +40,22 @@ def _top_in_pane(tui, block) -> int:
     return block.region.y - log.region.y
 
 
+async def _refreshed(tui, pilot) -> None:
+    """Once the screen has refreshed after now: what was laid out or scrolled before this
+    call is in the composed screen (its regions) when it returns."""
+    done = asyncio.Event()
+    tui.app.call_after_refresh(done.set)
+    await tui.until(pilot, done.is_set)
+
+
+async def _placed(tui, pilot) -> None:
+    """Once the screen has placed the newest reply (D6: the placement waits for the reply's
+    layout, refreshes later) and refreshed after it. A fixed pause read the pane before the
+    placement on a loaded machine (Windows run 15: `10 <= 1`, and a footer with no hint yet)."""
+    await tui.until(pilot, lambda: tui.app._arriving is None)
+    await _refreshed(tui, pilot)
+
+
 # -- whole on arrival (D5) ---------------------------------------------------------------------
 
 
@@ -46,7 +64,7 @@ async def test_a_long_reply_arrives_whole_with_its_start_at_the_top_of_the_pane(
     async with tui.app.run_test(size=SIZE) as pilot:
         text = long_reply(80)
         await _ask(tui, pilot, text)
-        await pilot.pause(0.1)
+        await _placed(tui, pilot)
         block = _replies(tui)[-1]
         log = tui.app._log()
         assert block.fold is Fold.EXPANDED and block.shown_rows() == block.total
@@ -116,10 +134,10 @@ async def test_reading_to_the_end_clears_the_hint(tmp_path):
     tui = Tui(tmp_path)
     async with tui.app.run_test(size=SIZE) as pilot:
         await _ask(tui, pilot, long_reply(80))
-        await pilot.pause(0.1)
+        await _placed(tui, pilot)
         assert "below" in _footer(tui)
         tui.app._log().scroll_end(animate=False, immediate=True)
-        await pilot.pause(0.1)
+        await _refreshed(tui, pilot)
         assert "below" not in _footer(tui)
         await tui.send(pilot, "/exit")
 
