@@ -237,7 +237,22 @@ def test_the_sections_of_the_digest_in_order():
     assert "workspace.write×1" in text and "workspace.run×1" in text
     assert f"- turno 1: «hecho {ANSWER_CANARY}»" in text
     assert "- cap-0000000000000001" in text
-    assert "projects/demo-alpha/sessions/harness/archivo/2026-12/" in text
+    assert "- carpeta: projects/demo-alpha/sessions/harness/" in text
+    assert "archivo" not in text  # slice D2 moves nothing: the sources are where they are
+
+
+def test_the_sources_say_the_archive_only_when_the_captures_go_there():
+    """Review of #86: a note must not state something false today. Slice D2 names the
+    capture folder, where the captures are; `archived=True` (slice D3, which moves them) names
+    the archive's month folders, one per month."""
+    turns = [made(1), made(2, moment=datetime(2027, 1, 2, 8, 0, 0))]
+    now = curator.render_digest(group(*turns), machine=MACHINE, curation_id=CUR).text
+    later = curator.render_digest(group(*turns), machine=MACHINE, curation_id=CUR,
+                                  archived=True).text
+    assert now.endswith("- carpeta: projects/demo-alpha/sessions/harness/\n")
+    assert "archivo" not in now and "- carpeta:" not in later
+    assert "- archivo: projects/demo-alpha/sessions/harness/archivo/2026-12/" in later
+    assert "- archivo: projects/demo-alpha/sessions/harness/archivo/2027-01/" in later
 
 
 def test_files_are_unique_and_denied_names_are_left_out_whole():

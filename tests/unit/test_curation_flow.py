@@ -6,8 +6,11 @@ raises. A copy of the synthetic vault; no provider."""
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
+import statistics
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -17,7 +20,7 @@ from harness.core.errors import DataDirInsideVault, MemoryNotConfigured
 from harness.memory import capture, curator, decisions
 from harness.memory.notes import parse_frontmatter
 from harness.storage.database import open_database, transaction
-from tests.conftest import fingerprint
+from tests.conftest import VAULT_FIXTURE, fingerprint
 from tests.curation_support import (
     ENV,
     age,
@@ -528,3 +531,49 @@ def test_the_status_counts_the_last_run_and_what_waits(conn, data_dir, vault):
     run(conn, data_dir, vault)
     after = curation_flow.status(conn)
     assert after.last_run is not None and after.last_digests == 1 and after.waiting == 1
+
+
+# -- time (D3): a pass of the largest size, and how it grows -------------------------------------
+
+
+def _timed_pass(tmp_path, sessions: int, per: int = 20) -> float:
+    """One pass over `sessions` closed sessions of `per` planted captures, in a fresh vault
+    and data folder; the pass's own 2 s bound is lifted (clock frozen) so the whole work is
+    timed. Every session gets its digest."""
+    base = tmp_path / f"t{sessions}-{time.perf_counter_ns()}"
+    vault = base / "vault"
+    shutil.copytree(VAULT_FIXTURE, vault)
+    data_dir = base / "data"
+    data_dir.mkdir(parents=True)
+    own = open_database(data_dir)
+    try:
+        for n in range(sessions):
+            plant_session(own, data_dir, vault, turns=per,
+                          project="demo-alpha" if n % 2 else None)
+        start = time.perf_counter()
+        outcome = run(own, data_dir, vault, clock=lambda: 0.0)
+        took = time.perf_counter() - start
+    finally:
+        own.close()
+    assert len(outcome.written) == sessions == len(digests(vault))
+    return took
+
+
+@pytest.mark.serial
+def test_a_pass_of_twenty_sessions_and_four_hundred_captures_fits_its_two_seconds(tmp_path):
+    """D3: the largest pass (20 sessions, 400 captures) does its whole work within the pass's
+    own bound, so that a pass at the opening is never the reason a session waits. Measured on
+    the Mac: median 0.17 s. Serial: a wall-clock bound on work the test itself does."""
+    took = statistics.median(_timed_pass(tmp_path, 20) for _ in range(3))
+    print(f"20 sessions / 400 captures: {took:.3f} s")
+    assert took < curation_flow.PASS_SECONDS
+
+
+@pytest.mark.serial
+def test_a_pass_grows_linearly_with_the_captures(tmp_path):
+    """Four times the captures (80 -> 320) take less than eight times as long: no quadratic
+    step. Measured on the Mac: x1.83, x1.97, x2.25 at each doubling."""
+    small = statistics.median(_timed_pass(tmp_path, 4) for _ in range(3))
+    large = statistics.median(_timed_pass(tmp_path, 16) for _ in range(3))
+    print(f"80 captures {small:.3f} s, 320 captures {large:.3f} s, x{large / small:.2f}")
+    assert large < 8 * small

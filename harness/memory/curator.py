@@ -520,9 +520,17 @@ def _span(first: datetime, last: datetime) -> str:
     return f"{first:%Y-%m-%d %H:%M}–{end}"
 
 
-def render_digest(group: SessionGroup, *, machine: str, curation_id: str) -> Digest:
+def render_digest(group: SessionGroup, *, machine: str, curation_id: str,
+                  archived: bool = False) -> Digest:
     """The digest of a closed session. Same inputs, same bytes. Raises ValueError for a value
-    of the harness that is not valid (machine, identifier, group)."""
+    of the harness that is not valid (machine, identifier, group).
+
+    `archived`: where its `Fuentes` say the captures are. False (slice D2, nothing is moved):
+    their capture folder, where they are when the digest is written. True (slice D3, which
+    moves them): the archive's month folders they go to. A digest is never rewritten: one
+    written before its captures were archived keeps naming the capture folder, read as "where
+    they were when it was written"; each capture is then found by its `cap-…`, in that folder
+    or in its `archivo/AAAA-MM/`."""
     try:
         machine = check_machine(machine)
     except RememberRefused:
@@ -553,8 +561,9 @@ def render_digest(group: SessionGroup, *, machine: str, curation_id: str) -> Dig
     facts = ["## Ficheros escritos", *_listed(_files(group), FILES_MAX, "Ninguno", unread), "",
              "## Órdenes", *_listed(_commands(group), COMMANDS_MAX, "Ninguna", unread), "",
              "## Herramientas", *_listed(_tools(group), TOOLS_MAX, "Ninguna", unread), ""]
-    sources = ["## Fuentes", *(f"- {t.capture_id}" for t in turns),
-               *(f"- archivo: {month}/" for month in months), ""]
+    where = ([f"- archivo: {month}/" for month in months] if archived
+             else [f"- carpeta: {'/'.join(group.folder)}/"])
+    sources = ["## Fuentes", *(f"- {t.capture_id}" for t in turns), *where, ""]
 
     def build(shown_messages: int, shown_answers: int) -> str:
         said = messages[:shown_messages]

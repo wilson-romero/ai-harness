@@ -109,7 +109,7 @@ Las acciones de una captura (`## Acciones`) se leen por la gramática exacta de 
   - `## Lo que pidió la persona`: una línea por turno, `- HH:MM «<mensaje>»`, cada mensaje cortado a **200 B**, hasta 40 (luego «y N más»).
   - `## Ficheros escritos` (únicos, hasta 20), `## Órdenes` (`programa → exit n`, hasta 20), `## Herramientas` (`servidor.herramienta×n`).
   - `## Respuestas (fragmentos del modelo)`: `- turno n: «<primeros 300 B de la respuesta>»`, hasta 20. Encabezado fijo que dice de quién es el texto.
-  - `## Fuentes`: los `capture_id` y dónde quedaron archivadas.
+  - `## Fuentes`: los `capture_id` y dónde están **cuando se escribe** el resumen: en la rebanada D2, que no mueve nada, `- carpeta: <carpeta de captura>/`; desde la D3, que las archiva en la misma pasada, `- archivo: <carpeta>/archivo/AAAA-MM/` por mes (`render_digest(..., archived=True)`). Una nota del vault no dice nada falso el día que se escribe (revisión de #86). Un resumen nunca se reescribe: uno escrito antes de que D3 archive sus capturas sigue diciendo `carpeta:`, y se lee como «dónde estaban al escribirlo»; cada captura se encuentra por su `cap-…`, en esa carpeta o en su `archivo/AAAA-MM/` (el mes de la captura, por su nombre).
   - Nota entera ≤ **12 KiB**; si no cabe, se recortan primero los fragmentos de respuesta, luego los mensajes.
 - Todo el texto sale de capturas ya limpias (D2) y se **vuelve a limpiar** (D10): `safe_text`, retención por línea, `<<<`/`>>>` neutralizados, inerte para Obsidian, líneas de `#` y `---` escapadas.
 - Si una sesión resumida recibe más turnos (un `/resume` días después), sus capturas nuevas dan **otro** resumen, con su propio nombre; el primero nunca se edita.
