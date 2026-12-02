@@ -47,6 +47,11 @@ FILE_MAX_CHARS = 8 * 1024 * 1024
 USR_BIN = "usr-bin"  # /usr/bin/<name>
 USR_BIN_DIR = "/usr/bin"
 SYSTEM32 = "system32"  # <SYSTEMROOT>\System32\<name>.exe
+# Where `clip` is looked for instead of the SYSTEMROOT of the start, when set: the test suite
+# points it at an empty folder of its own, so no test reaches the real `clip.exe` while
+# SYSTEMROOT stays in the environment, where Windows needs it to start any process (Windows
+# run 15: without it every child died with WinError 10106). None: the SYSTEMROOT of the start.
+SYSTEM_ROOT_DIR: str | None = None
 ON_PATH = "path"  # the absolute entries of the PATH of the start, the bare name
 
 # Taken from the environment of the start when present (a name a system does not use is
@@ -94,7 +99,7 @@ def search_at_start(environ: Mapping[str, str] | None = None,
     environ = os.environ if environ is None else environ
     entries = tuple(entry for entry in environ.get("PATH", "").split(os.pathsep)
                     if entry and Path(entry).is_absolute())
-    root = environ.get("SYSTEMROOT", "")
+    root = SYSTEM_ROOT_DIR if SYSTEM_ROOT_DIR is not None else environ.get("SYSTEMROOT", "")
     if cwd is None:
         try:
             cwd = Path.cwd()

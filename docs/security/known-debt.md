@@ -240,6 +240,13 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado por el dueño (decisión 4 del 2026-11-29: «todo el vault de memoria, sabiendo que viaja a Copilot»; D11).
 - **Dueño:** Wilson.
 
+## 23. Carpeta de trabajo en Windows: un `node_modules` grande se acerca al plazo de la búsqueda (Windows run 14)
+
+- **Qué:** la búsqueda de una segunda ruta de la carpeta (`MIRROR_SEARCH_SECONDS`, 5 s) recorre dos niveles. En Windows, 12 000 carpetas (3 000 paquetes de 3 carpetas) tardaron 3,1-4,0 s (run 14, 3 de 3); en macOS, 0,26-0,29 s. Extrapolado, un `node_modules` real de unas 15 000-19 000 carpetas en esos dos niveles pasaría de 5 s en Windows y la carpeta se rechazaría con `too_large_to_check`. El test (`tests/unit/test_workspace_root.py::test_a_project_with_a_large_node_modules_is_accepted_quickly`) exige el 40% del plazo en POSIX; en Windows exige que la carpeta se acepte (dentro del plazo) e imprime lo que tardó, sin un segundo límite que en una batería cargada solo sería frágil.
+- **Riesgo:** bajo para la seguridad (el fallo es un rechazo, nunca una carpeta aceptada sin comprobar); molesto en un proyecto Node grande en Windows.
+- **Decisión:** pendiente de Wilson: subir el plazo en Windows, recorrer menos, o aceptarlo.
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:

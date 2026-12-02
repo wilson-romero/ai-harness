@@ -25,7 +25,7 @@ from harness.workspace.server import Folder
 from harness.workspace.write_flow import Asker
 from tests.plan_support import rows
 from tests.shell_support import CODE, ScriptedTerminal
-from tests.workspace_support import HOME_ENVIRON
+from tests.workspace_support import HOME_ENVIRON, run_environ
 
 PYTHON = Path(sys.executable)
 PATH = str(PYTHON.parent)
@@ -73,7 +73,7 @@ def test_the_lookup_never_uses_shutil_which(root, folder, monkeypatch):
 
     monkeypatch.setattr(shutil, "which", windows_which)
     monkeypatch.chdir(folder)
-    found = run.prepare(root, ["python"], cwd=None, timeout_s=5, environ={"PATH": PATH})
+    found = run.prepare(root, ["python"], cwd=None, timeout_s=5, environ=run_environ(PATH))
     assert found.program.found.parent == PYTHON.parent  # never the folder's `python`
 
 
@@ -121,7 +121,7 @@ def _shown(root, folder, text: str) -> str:
     (folder / "cat.py").write_text("import sys\nsys.stdout.write(open('out.txt').read())\n",
                                    encoding="utf-8")
     command = run.prepare(root, ["python", "cat.py"], cwd=None, timeout_s=10,
-                          environ={"PATH": PATH})
+                          environ=run_environ(PATH))
     return run.render(run.run_bounded(command, stop=StopSignal())).text
 
 
@@ -178,7 +178,7 @@ def test_the_status_line_says_the_group_was_ended_not_the_tree():
 def test_a_program_rewritten_in_place_with_its_size_and_mtime_kept_does_not_run(root, folder):
     path = tool(folder, "build-tool")
     command = run.prepare(root, ["./build-tool"], cwd=None, timeout_s=5,
-                          environ={"PATH": PATH})
+                          environ=run_environ(PATH))
     before = os.stat(path)
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace("print", "PRINT"), encoding="utf-8")  # same size
@@ -246,7 +246,7 @@ def _go(conn, data_dir, folder, argv, the_asker):
     work = Folder(check_root(str(folder), data_dir=data_dir, environ=HOME_ENVIRON))
     return asyncio.run(run_flow.run_command(
         conn, run_flow.RunRequest(tuple(argv), timeout_s=10), key=KEY, data_dir=data_dir,
-        session_id=SESSION, folder=work, environ={"PATH": PATH, "HOME": "/home/demo"},
+        session_id=SESSION, folder=work, environ=run_environ(PATH, HOME="/home/demo"),
         asker=the_asker))
 
 

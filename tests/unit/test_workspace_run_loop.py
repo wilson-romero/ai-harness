@@ -20,7 +20,7 @@ from harness.mcp.config import LoadedConfig
 from tests.plan_support import plan_reply, rows
 from tests.shell_support import CODE, INTERRUPT, ScriptedTerminal, make_conversation
 from tests.unit.test_workspace_shell import Recording, turn
-from tests.workspace_support import builder
+from tests.workspace_support import builder, run_environ
 
 NO_LIST = LoadedConfig(None)
 PATH = str(Path(sys.executable).parent)
@@ -50,7 +50,7 @@ def _run(conn, data_dir, folder, responses, lines, approvals=(), *, environ=None
     terminal = ScriptedTerminal([f"/workspace {folder.root}", *lines], list(approvals),
                                 interactive=interactive)
     conversation, _, _ = make_conversation(
-        conn, data_dir, terminal, provider, environ={"PATH": PATH, **(environ or {})},
+        conn, data_dir, terminal, provider, environ=run_environ(PATH, **(environ or {})),
         mcp_config=lambda: NO_LIST)
     asyncio.run(conversation.run())
     return terminal, provider, conversation
@@ -274,13 +274,18 @@ def test_the_run_tool_is_in_the_agents_view_only():
     assert json.dumps(sorted(WorkspaceServer.tools)) == json.dumps(sorted(TOOLS))
 
 
-def test_the_view_without_writes_never_has_run_even_when_asked(data_dir, folder):
+def test_the_view_without_writes_never_has_run_even_when_asked(data_dir, folder, monkeypatch):
     """Plan mode's view (`writes=False`) has no `run`, whatever `runs` says: the server's own
     layer, under the conversation's (`runs=writes`) and the session's."""
+    from harness.workspace import root as root_module
     from harness.workspace.root import check_root
     from harness.workspace.server import RUN_TOOL, Folder, WorkspaceServer
+    from tests.workspace_support import HOME_ENVIRON
 
-    state = Folder(check_root(str(folder.root), data_dir=data_dir, environ={}))
+    # The home folder from the environment, as on Windows, which has no account database to
+    # fall back on (Windows run 14, B: `environ={}` was `home_unknown` there): simulated here.
+    monkeypatch.setattr(root_module, "account_home", lambda: "")
+    state = Folder(check_root(str(folder.root), data_dir=data_dir, environ=HOME_ENVIRON))
     assert RUN_TOOL not in WorkspaceServer(state, b"k" * 32, writes=False, runs=True).tools
     agent = WorkspaceServer(state, b"k" * 32, writes=True, runs=True)
     assert RUN_TOOL in agent.tools and agent.run_tools == frozenset({RUN_TOOL})
