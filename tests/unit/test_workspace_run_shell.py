@@ -6,6 +6,7 @@ run with this interpreter, offline."""
 from __future__ import annotations
 
 import asyncio
+import errno
 import sys
 import threading
 from pathlib import Path
@@ -186,19 +187,17 @@ def test_ctrl_c_during_a_run_ends_its_tree(conn, data_dir, work):
 # -- the full screen ------------------------------------------------------------------------------
 
 
-def _long_program(tmp_path: Path, length: int) -> str:
-    """A PATH entry of about `length` characters whose `python` is this interpreter: what the
-    box shows does not depend on where the checkout lives (review of #63, finding 11). The
-    link takes the interpreter's suffix: `python.exe` on Windows, where a link called
-    `python` is not found through PATHEXT (Windows run 14, B)."""
-    from tests.conftest import make_symlink
+def _long_word(length: int) -> str:
+    """A word of exactly `length` characters (none when 0): the box's rows of the command and
+    of that word are as long as asked, whatever the checkout's path (review of #63, finding
+    11). It is an argument, not a folder of the program: a PATH entry that long put the
+    program past Windows' MAX_PATH (260), where nothing starts (Windows run 15)."""
+    return "largo-" + "x" * (length - 6) if length else ""
 
-    folder = tmp_path
-    while len(str(folder)) < length:
-        folder = folder / ("very-long-folder-name-" + "x" * 20)
-    folder.mkdir(parents=True)
-    make_symlink(folder / f"python{Path(sys.executable).suffix}", Path(sys.executable))
-    return str(folder)
+
+# The work folder grows with the case too, but stays within MAX_PATH on Windows: a temporary
+# folder there is about 90 characters, and the command starts in this folder.
+WORK_NAME_MAX = 100
 
 
 @pytest.mark.parametrize(("size", "length"), [(SIZE, 0), ((80, 32), 300), ((80, 32), 900),
@@ -210,23 +209,25 @@ async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
     whole header (the warning, the source, the program) and its details (the hash)."""
     from tests.unit.test_approval_box_seen import _flat, _read_row_by_row
 
-    work = tmp_path / ("work-" + "w" * min(max(length // 3, 1), 200))
+    work = tmp_path / ("work-" + "w" * min(max(length // 3, 1), WORK_NAME_MAX))
     work.mkdir()
     (work / "mark.py").write_text(MARK, encoding="utf-8")
     data_dir = tmp_path / "datos"
     data_dir.mkdir()
-    path = _long_program(tmp_path / "bin", length) if length else PATH
-    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ=run_environ(path),
+    long_word = _long_word(length)
+    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ=run_environ(PATH),
               mcp_config=lambda: NO_LIST)
     async with tui.app.run_test(size=size) as pilot:
         await tui.send(pilot, f"/workspace {work}")
         await tui.until(pilot, lambda: "Workspace" in tui.side())
-        await tui.send(pilot, "/run python mark.py pantalla")
+        await tui.send(pilot, f"/run python mark.py pantalla {long_word}".rstrip())
         box = await tui.approval_box(pilot)
         await _enabled(tui, pilot, "reject")
         await pilot.pause(0.2)
         if box.rows_left() > 0 and not box.seen_end:
             assert box.query_one("#approve").disabled
+        if long_word:  # its rows are as long as the case asks
+            assert max(len(row) for row in box._content) > length
         drawn = _flat(await _read_row_by_row(tui, pilot, box))
         for line in [*box._header, *box._details]:
             assert _flat(line) in drawn, line  # each was on the screen
@@ -236,4 +237,48 @@ async def test_the_full_screen_runs_with_its_buttons(tmp_path, size, length):
         await tui.until(pilot, lambda: runs(work) == 1)
         await tui.ready(pilot)
         assert "| ran pantalla" in tui.text()  # the output, in its foreign block
+        await tui.send(pilot, "/exit")
+
+
+def _rows_said(tui) -> str:
+    """Every row of every block of the conversation, folded or not: what expanding shows."""
+    from harness.shell.render import row_text
+    from harness.shell.tui import FoldBlock
+
+    return "\n".join(row_text(row) for block in tui.app.query(FoldBlock) for row in block.rows)
+
+
+async def test_an_approved_run_that_cannot_start_says_so_on_the_full_screen(tmp_path,
+                                                                            monkeypatch):
+    """Windows run 15: a program the system cannot start (there, a path past MAX_PATH) is
+    not a silent wait. Once approved, the screen says it was refused at the start and that
+    nothing was run, and the conversation takes the next line. The start failure is the
+    system's error, simulated here on any platform. (The line joins the box's own notice
+    block, folded: it is there once the block is expanded, not in its preview.)"""
+    from harness.workspace import run
+
+    async def cannot_start(**_kwargs):
+        raise OSError(errno.ENAMETOOLONG, "The filename or extension is too long")
+
+    monkeypatch.setattr(run, "_create_platform_compatible_process", cannot_start)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "mark.py").write_text(MARK, encoding="utf-8")
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    tui = Tui(data_dir, Recording({}), arm_s=0.2, environ=run_environ(PATH),
+              mcp_config=lambda: NO_LIST)
+    async with tui.app.run_test(size=(80, 24)) as pilot:
+        await tui.send(pilot, f"/workspace {work}")
+        await tui.until(pilot, lambda: "Workspace" in tui.side())
+        await tui.send(pilot, "/run python mark.py pantalla")
+        await tui.approval_box(pilot)
+        await tui.read_box(pilot)
+        await _enabled(tui, pilot, "approve")
+        await pilot.click("#approve")
+        await tui.until(pilot, lambda: "start_failed" in _rows_said(tui))
+        await tui.ready(pilot)
+        assert ("refused: run: start_failed: the program could not be started (OSError); "
+                "nothing was run") in _rows_said(tui).splitlines()
+        assert runs(work) == 0
         await tui.send(pilot, "/exit")
