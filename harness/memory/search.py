@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,8 +108,11 @@ def search_vault(
     )
 
 
-def _snippet(text: str, terms: tuple[str, ...]) -> tuple[str, int]:
+def _snippet(text: str, terms: tuple[str, ...],
+             weigh: Callable[[str], float] | None = None) -> tuple[str, int]:
     """The first line with a term, cleaned, redacted, and how many substitutions that took.
+    With `weigh` (memory-search-ranking: `memory.search`), the first of the lines that weigh
+    most, and only a line that weighs something.
 
     Control characters go first, over the whole text, so that one hidden inside a credential
     cannot hide it from the redaction. A line inside a private key block (including one
@@ -119,12 +122,22 @@ def _snippet(text: str, terms: tuple[str, ...]) -> tuple[str, int]:
     text = strip_controls(text)
     key_spans = private_key_spans(text)
     start = 0
+    best: tuple[float, int, int, str] | None = None
     for line in text.split("\n"):
         end = start + len(line)
-        if any(term in line.casefold() for term in terms):
-            if any(start < key_end and end > key_start for key_start, key_end in key_spans):
-                return "[REDACTED:private-key]", 1
-            redacted = safe_line(line.strip())
-            return redacted.text, redacted.count
+        if weigh is None:
+            if any(term in line.casefold() for term in terms):
+                best = (1.0, start, end, line)
+                break
+        else:
+            weight = weigh(line)
+            if weight > 0 and (best is None or weight > best[0]):
+                best = (weight, start, end, line)
         start = end + 1
-    return "", 0
+    if best is None:
+        return "", 0
+    _, start, end, line = best
+    if any(start < key_end and end > key_start for key_start, key_end in key_spans):
+        return "[REDACTED:private-key]", 1
+    redacted = safe_line(line.strip())
+    return redacted.text, redacted.count

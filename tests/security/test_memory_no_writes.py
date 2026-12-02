@@ -59,6 +59,7 @@ ALLOWED_MODULES = {
     "datetime",
     "difflib",
     "hashlib",
+    "math",  # memory-search-ranking: BM25's logarithm; pure arithmetic, no I/O
     "os",
     "pathlib",
     "re",

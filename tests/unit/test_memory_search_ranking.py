@@ -1,0 +1,364 @@
+"""memory-search-ranking: how `memory.search` finds and orders notes. Any term counts (an OR),
+the notes are ordered by BM25 computed on each call over the notes the search may show, case
+and accents are folded on both sides, a capture weighs less than a curated note, the order is
+stable, and nothing the search hides moves what it shows. A copy of the synthetic vault and
+invented notes only; no platform branch."""
+
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+
+from harness.mcp.config import free_argument
+from harness.memory import capture, tools
+from harness.memory_server import TOOLS, denied, run_tool
+from tests.conftest import write_note
+from tests.recall_support import Applied, owner_note
+
+
+def search(vault, terms, **options):
+    return tools.search_notes(vault, terms, denied=denied, **options)
+
+
+def rows(answer) -> list[str]:
+    return [line for line in answer.text.split("\n") if line.startswith("| ")]
+
+
+def paths(answer) -> list[str]:
+    return [row.split()[2] for row in rows(answer)]
+
+
+SESSION = "0190a000-0000-7000-8000-0000000000aa"
+
+
+def write_capture(vault, body: str, *, moment=datetime(2026, 11, 30, 12, 0, 0), n: int = 1,
+                  session: str = SESSION, project: str = "demo-alpha"):
+    """A note as the harness's capture writes it (memory-capture D1, D2): in the capture
+    folder of a project, with the fields `is_capture` checks."""
+    name = capture.capture_file_name(moment, f"cap-{n:016x}")
+    relative = f"projects/{project}/sessions/harness/{name}"
+    write_note(vault, relative, body, type="session", source="ai-harness", origin="capture",
+               session_id=session, created=f"{moment:%Y-%m-%d}", updated=f"{moment:%Y-%m-%d}")
+    return relative
+
+
+# -- accents and case (both sides) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("written", "searched"), [
+    ("la configuración del proxy", "configuracion"),
+    ("la configuracion del proxy", "Configuración"),
+    ("la configuración del proxy", "CONFIGURACIÓN"),  # the note in NFD
+    ("el pingüino y el año", "pinguino ano"),
+])
+def test_an_accent_is_not_needed_on_either_side(vault, written, searched):
+    write_note(vault, "Lecciones/2026-11-20-acentos.md", written)
+    answer = search(vault, searched)
+    assert answer.code == tools.OK
+    assert paths(answer)[0] == "Lecciones/2026-11-20-acentos.md"
+
+
+@pytest.mark.parametrize("text", ["configuración", "configuracio\u0301n", "CONFIGURACIÓN",
+                                  "con\u00adfiguración", "configura\u200bción"])
+def test_accents_are_folded_before_the_text_is_split_into_words(text):
+    """A word with an accent (also in NFD, where the accent is a mark of its own) is one word,
+    never `configuraci` + `n`, and neither is one with a soft hyphen or a zero-width space
+    inside: the fold goes first, then the split at what is not a letter or a digit."""
+    length, held = tools._held(tools._fold(text, tools._FoldTable()),
+                               ("configuracion", "configuraci", "n"), {})
+    assert (length, held) == (1, {"configuracion": 1})
+
+
+def test_the_snippet_keeps_the_note_as_written(vault):
+    """The fold is only for comparing: what the model gets is the line as the note has it."""
+    write_note(vault, "Lecciones/2026-11-20-acentos.md", "otra línea\nla configuración del proxy")
+    (row,) = [r for r in rows(search(vault, "configuracion")) if "acentos" in r]
+    assert row.endswith(": la configuración del proxy")
+
+
+# -- any term counts (OR) --------------------------------------------------------------------------
+
+
+def test_one_unknown_word_does_not_empty_the_search(vault):
+    """The old search wanted every term: one word the vault does not hold emptied it."""
+    answer = search(vault, "reintentos inexistente-xyz")
+    assert answer.code == tools.OK
+    assert paths(answer)[0] == "Lecciones/2026-11-10-reintentos-idempotentes.md"
+
+
+def test_a_note_with_more_of_the_terms_goes_first(vault):
+    write_note(vault, "Memoria/uno.md", "zorvex " + "relleno " * 8)
+    write_note(vault, "Memoria/dos.md", "zorvex quilmar " + "relleno " * 7)
+    assert paths(search(vault, "zorvex quilmar"))[:2] == ["Memoria/dos.md", "Memoria/uno.md"]
+
+
+def test_a_rare_term_weighs_more_than_a_common_one(vault):
+    """Same length, same name length: only the rarity of the word decides."""
+    for n in range(6):
+        write_note(vault, f"Memoria/nota-c{n}.md", "zorvex " + "relleno " * 8)
+    write_note(vault, "Memoria/nota-r0.md", "quilmar " + "relleno " * 8)
+    assert paths(search(vault, "zorvex quilmar"))[0] == "Memoria/nota-r0.md"
+
+
+def test_a_long_note_does_not_win_by_repeating_a_word(vault):
+    """BM25's length normalisation: twice the word in a note forty times longer weighs less
+    than once in a short one."""
+    write_note(vault, "Memoria/nota-corta.md", "zorvex " + "relleno " * 10)
+    write_note(vault, "Memoria/nota-larga.md", "zorvex zorvex " + "relleno " * 400)
+    assert paths(search(vault, "zorvex"))[:2] == ["Memoria/nota-corta.md",
+                                                 "Memoria/nota-larga.md"]
+
+
+def test_an_identifier_is_matched_whole(vault):
+    """A term joined by `-`, `.` or `_` is one identifier: `uv.lock` is not `uv` or `lock`
+    alone, and a note that holds the identifier is still found by one of its words."""
+    write_note(vault, "Lecciones/2026-11-20-lock.md", "correr uv.lock en CI")
+    write_note(vault, "Memoria/suelto.md", "uv y lock por separado")
+    assert paths(search(vault, "uv.lock")) == ["Lecciones/2026-11-20-lock.md"]
+    assert "Lecciones/2026-11-20-lock.md" in paths(search(vault, "lock"))
+
+
+def test_only_stop_words_still_search(vault):
+    write_note(vault, "Memoria/vacia.md", "de")
+    assert search(vault, "de").code == tools.OK
+
+
+# -- captures and curated notes --------------------------------------------------------------------
+
+
+def test_a_long_capture_repeating_a_word_does_not_beat_a_short_lesson(vault):
+    """The old order was raw occurrences, then newest first: a long capture that repeats a
+    word buried the lesson that answers it."""
+    write_note(vault, "Lecciones/2026-11-20-leccion.md", "# Cuidado\n\nusar zorvex con cuidado",
+               updated="2026-11-20")
+    write_capture(vault, "## Mensaje\n" + "zorvex y otras cosas del día " * 10
+                  + "relleno " * 120)
+    assert paths(search(vault, "zorvex"))[0] == "Lecciones/2026-11-20-leccion.md"
+
+
+def _item(relative: str, *, captured: bool, length: int, updated: str = "2026-11-01"):
+    note = SimpleNamespace(relative=relative, updated=updated)
+    return tools._Visible(note, False, captured, length, {"zorvex": 1}, 1)
+
+
+def test_a_capture_counts_three_quarters():
+    """D3, on the ranking alone: a capture a bit shorter than a curated note (so a bit more
+    relevant on its own) still goes after it."""
+    curated = _item("Memoria/curada.md", captured=False, length=100)
+    capture_item = _item("projects/p/sessions/harness/c.md", captured=True, length=60)
+    ranked = tools._rank([capture_item, curated], ("zorvex",), {"zorvex": 1.0})
+    assert [item for _, item in ranked] == [curated, capture_item]
+
+
+def test_on_an_exact_tie_the_capture_goes_after(monkeypatch):
+    """D3's tie-break, with the weight set to 1 so that the scores tie exactly: the capture
+    goes after the curated note even though it is newer and first by path."""
+    monkeypatch.setattr(tools, "CAPTURE_WEIGHT", 1.0)
+    curated = _item("Memoria/z.md", captured=False, length=50, updated="2026-01-01")
+    capture_item = _item("Memoria/a.md", captured=True, length=50, updated="2026-12-01")
+    ranked = tools._rank([capture_item, curated], ("zorvex",), {"zorvex": 1.0})
+    assert ranked[0][0] == ranked[1][0]
+    assert [item for _, item in ranked] == [curated, capture_item]
+
+
+def test_on_equal_relevance_a_curated_note_goes_before_a_capture(vault):
+    """Same text, newer capture: the curated note still goes first."""
+    write_note(vault, "Memoria/curada.md", "quilmar zorvex", updated="2026-01-01")
+    capture_path = write_capture(vault, "quilmar zorvex")
+    found = paths(search(vault, "quilmar zorvex"))
+    assert found.index("Memoria/curada.md") < found.index(capture_path)
+
+
+def test_a_capture_that_is_clearly_better_still_wins(vault):
+    """The penalty is bounded: a capture that holds every term beats a note with one."""
+    write_note(vault, "Memoria/parcial.md", "quilmar " + "relleno " * 10)
+    capture_path = write_capture(vault, "quilmar zorvex brandel tusk")
+    assert paths(search(vault, "quilmar zorvex brandel tusk"))[0] == capture_path
+
+
+def test_ties_are_ordered_by_date_then_path(vault):
+    write_note(vault, "Memoria/b.md", "zorvex", updated="2026-11-01")
+    write_note(vault, "Memoria/a.md", "zorvex", updated="2026-11-01")
+    write_note(vault, "Memoria/c.md", "zorvex", updated="2026-11-05")
+    found = paths(search(vault, "zorvex"))
+    assert found == ["Memoria/c.md", "Memoria/a.md", "Memoria/b.md"]
+    assert paths(search(vault, "zorvex")) == found  # the same every time
+
+
+# -- more terms: key words, synonyms and the translation in one call --------------------------------
+
+
+def test_synonyms_and_translation_are_searched_with_the_terms(vault):
+    """The question in English, the lesson in Spanish: the translation finds it."""
+    write_note(vault, "Lecciones/2026-11-20-rutas.md",
+               "En Windows una ruta demasiado larga falla aunque el fichero exista.")
+    alone = search(vault, "path too long", synonyms="long path limit")
+    assert "Lecciones/2026-11-20-rutas.md" not in paths(alone)
+    answer = search(vault, "path too long", synonyms="long path limit",
+                    translation="ruta demasiado larga")
+    assert answer.code == tools.OK
+    assert paths(answer)[0] == "Lecciones/2026-11-20-rutas.md"
+
+
+def test_the_three_fields_together_take_up_to_the_word_limit(vault):
+    words = [f"w{n:02d}" for n in range(tools.SEARCH_MAX_TERMS)]
+    third = len(words) // 3
+    answer = search(vault, " ".join(words[:third]), synonyms=" ".join(words[third:2 * third]),
+                    translation=" ".join(words[2 * third:]))
+    assert answer.code == tools.OK
+
+
+@pytest.mark.parametrize("given", [
+    {"terms": " ".join(f"w{n:02d}" for n in range(16)),
+     "synonyms": " ".join(f"v{n:02d}" for n in range(tools.SEARCH_MAX_TERMS - 15))},
+    {"terms": "zorvex", "synonyms": "x" * (tools.TERMS_MAX_CHARS + 1)},
+    {"terms": "zorvex", "translation": "x" * (tools.TERMS_MAX_CHARS + 1)},
+    {"terms": "zorvex", "synonyms": 7},
+    {"terms": "", "synonyms": "zorvex"},
+    {"terms": "--- ..."},  # no word at all
+])
+def test_bad_fields_are_refused_before_the_walk(vault, given, monkeypatch):
+    monkeypatch.setattr(tools, "walk_vault", lambda *_: pytest.fail("the vault was walked"))
+    terms = given.pop("terms")
+    answer = search(vault, terms, **given)
+    assert answer.code == "bad_arguments" and answer.results == 0
+
+
+def test_the_server_passes_synonyms_and_translation(vault):
+    """The table's call, as a plan's step reaches it."""
+    write_note(vault, "Memoria/solo-sinonimo.md", "quilmar")
+    write_note(vault, "Memoria/solo-traduccion.md", "brandel")
+    answer = run_tool(vault, "search", {"terms": "zorvex", "synonyms": "quilmar",
+                                        "translation": "brandel"})
+    assert answer.code == tools.OK
+    assert {"Memoria/solo-sinonimo.md", "Memoria/solo-traduccion.md"} <= set(paths(answer))
+
+
+def test_every_argument_of_the_search_is_still_bounded():
+    """The rule of code-mode A3-12: a read runs by rule only when no argument is free text."""
+    entry = TOOLS["search"]
+    assert free_argument(entry) is None and entry.auto_read
+    assert set(entry.arguments) == {"terms", "synonyms", "translation", "limit"}
+    for name in ("terms", "synonyms", "translation"):
+        assert entry.arguments[name].max_length == tools.TERMS_MAX_CHARS <= 64
+        assert entry.arguments[name].pattern == tools.TERMS_PATTERN
+
+
+# -- nothing hidden moves what is shown ------------------------------------------------------------
+
+
+def _ranked_pair(vault):
+    """Two visible notes that tie on their own: the first by path goes first. A hidden note
+    holding `zorvex` would lower that word's weight, and swap them, if it were counted."""
+    write_note(vault, "Memoria/rank-a.md", "zorvex " + "relleno " * 4)
+    write_note(vault, "Memoria/rank-b.md", "quilmar " + "relleno " * 4)
+
+
+def _hide(vault, how):
+    """A note the search must not show, holding `zorvex` many times and long; the options the
+    search gets."""
+    body = "zorvex " * 40 + "relleno " * 400
+    if how == "denied-name":
+        write_note(vault, "Memoria/credenciales-zorvex.md", body)
+        return {}
+    if how == "archive":
+        write_note(vault, "Memoria/Archivo/2026-02-01-zorvex.md", body)
+        return {}
+    if how == "preferences-off":
+        _, data = owner_note(vault, ("zorvex " * 30).strip())
+        return {"provenance": Applied(data), "prefs_off": True}
+    if how == "own-session-capture":
+        write_capture(vault, body)
+        return {"session_id": SESSION}
+    raise AssertionError(how)
+
+
+@pytest.mark.parametrize("how", ["denied-name", "archive", "preferences-off",
+                                 "own-session-capture"])
+def test_a_hidden_note_changes_neither_the_order_nor_the_rows(vault, how):
+    """The corpus figures of BM25 (how many notes hold a word, their average length) are
+    counted only over the notes the search may show: the rows with a hidden note and without
+    it are the same, byte for byte, and only the header's counts say it was there."""
+    _ranked_pair(vault)
+    options = {"provenance": Applied()} if how == "preferences-off" else {}
+    before = search(vault, "zorvex quilmar", **options)
+    assert paths(before)[:2] == ["Memoria/rank-a.md", "Memoria/rank-b.md"]
+    options = _hide(vault, how)
+    after = search(vault, "zorvex quilmar", **options)
+    assert rows(after) == rows(before)
+    assert after.text.split("\n")[1:] == before.text.split("\n")[1:]
+    head = re.sub(r", \d+ (preference|capture)\(s\)[^,]*", "", after.text.split("\n")[0])
+    head = re.sub(r"\d+ entr(y|ies) skipped", "", head)
+    assert head == re.sub(r"\d+ entr(y|ies) skipped", "", before.text.split("\n")[0])
+
+
+# -- cost: linear, bounded ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", [
+    "a" * 1_000_000,  # one word with no end
+    "a-" * 500_000,  # an identifier that never closes
+    "a." * 250_000 + "b" * 500_000,
+    "á" * 500_000 + "-",
+])
+def test_the_words_of_a_huge_line_are_found_in_linear_time(text):
+    """No regular expression that backtracks over a long run (the credential detector had
+    one): a megabyte of the worst shapes is read in well under the bound."""
+    started = time.perf_counter()
+    words = ("a", "a-a", "b", "a.b")
+    finders = {word: tools._identifier(word) for word in ("a-a", "a.b")}
+    tools._held(tools._fold(text, tools._FoldTable()), words, finders)
+    assert time.perf_counter() - started < 5.0
+
+
+def test_a_search_over_two_thousand_notes_stays_within_its_bound(tmp_path):
+    root = tmp_path / "grande"
+    for n in range(2_000):
+        write_note(root, f"Memoria/n-{n:04d}.md",
+                   f"# Nota {n}\n\nla configuración del proxy número {n} " + "relleno " * 40)
+    started = time.perf_counter()
+    answer = tools.search_notes(root, "configuracion proxy", denied=denied)
+    assert answer.code == tools.OK and answer.results == tools.SEARCH_DEFAULT_LIMIT
+    assert time.perf_counter() - started < 20.0  # measured ≈0.3 s on the development Mac
+
+
+# -- a small deterministic benchmark (invented notes and questions) -----------------------------------
+
+BENCH_NOTES = {
+    "Lecciones/2026-07-03-rutas-largas.md":
+        "# Rutas largas en Windows\n\nUna ruta de más de 260 caracteres falla con "
+        "FileNotFoundError aunque el fichero exista.",
+    "Lecciones/2026-08-02-redactar-y-cortar.md":
+        "# Redactar antes de recortar\n\nSi se corta la línea antes de redactar, media "
+        "credencial queda a la vista.",
+    "Decisiones/2026-08-20-wal.md":
+        "# Modo WAL\n\nSe activa journal_mode=WAL para que varias terminales lean a la vez.",
+    "Lecciones/2026-11-25-busqueda-sin-tildes.md":
+        "# La búsqueda y las tildes\n\nBuscar sin tilde no encontraba la configuración.",
+}
+BENCH = [  # (terms, synonyms, translation, the note that answers)
+    ("windows path too long", "", "ruta larga", "Lecciones/2026-07-03-rutas-largas.md"),
+    ("orden redactar cortar", "recortar ocultar", "redact truncate",
+     "Lecciones/2026-08-02-redactar-y-cortar.md"),
+    ("terminales base datos", "consolas concurrencia", "journal mode WAL",
+     "Decisiones/2026-08-20-wal.md"),
+    ("busqueda tildes configuracion", "", "search accents",
+     "Lecciones/2026-11-25-busqueda-sin-tildes.md"),
+]
+
+
+@pytest.mark.parametrize(("terms", "synonyms", "translation", "target"), BENCH)
+def test_the_invented_benchmark_finds_each_answer_first(vault, terms, synonyms, translation,
+                                                         target):
+    for relative, body in BENCH_NOTES.items():
+        write_note(vault, relative, body)
+    for n in range(5):  # captures that name the same words without the answer
+        first = terms.split()[n % 2]  # one of the words, never the answer
+        write_capture(vault, f"## Mensaje\nrevisa {first} otra vez " + "relleno " * 30, n=n + 1,
+                      session=f"0190a000-0000-7000-8000-0000000000{n:02d}")
+    answer = search(vault, terms, synonyms=synonyms or None, translation=translation or None)
+    assert paths(answer)[0] == target

@@ -231,13 +231,24 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Qué:**
   - **Lectura y envío sin caja.** `memory.search` y `memory.read` corren por regla y lo que devuelven va al proveedor en la vuelta siguiente sin caja (design D11). Una nota inyectada puede pedir al modelo que lea `Memoria/personas.md` y la resuma: el modelo **elige qué** nota personal sale. Lo acotan el vault como única raíz, los topes (4 y 8 KiB por llamada), la línea al abrir, `/output whole` y `/recall off`.
   - **Credenciales de mejor esfuerzo.** Se retienen las líneas que parecen credenciales y se redactan las formas conocidas; una contraseña en prosa sale.
-  - **Más instrucciones por pregunta.** Con vault, un mensaje sin carpeta de trabajo va al agente: unos 4,7 KB de reglas del plan y dos líneas de catálogo más por pregunta.
+  - **Más instrucciones por pregunta.** Con vault, un mensaje sin carpeta de trabajo va al agente: unos 4,7 KB de reglas del plan y dos líneas de catálogo más por pregunta (`memory-search-ranking` les suma 259 bytes: los argumentos `synonyms` y `translation` y la frase que pide mandarlos en una sola búsqueda).
   - **Historia.** El plan que el modelo propone (con los términos y la ruta) queda en `messages`, como cualquier respuesta suya; el texto de la nota no se guarda.
   - **Carrera con el vault (sospechada, revisión independiente de #73).** Entre la comprobación de cada parte de la ruta y la apertura, otro proceso con acceso al vault puede cambiar una carpeta intermedia por un enlace: la apertura lo sigue y no se detecta. Lo que sí se comprueba sobre el fichero abierto: que es el mismo (dispositivo e inodo), regular y sin otro nombre (enlace duro). Cerrarlo pide abrir parte a parte sin seguir enlaces, que no es portable; el riesgo exige ya un proceso que escriba en tu vault.
   - **Tope del catálogo.** `memory.search` y `memory.read` cuentan en los 64 de un catálogo: con una lista MCP local que ya llegue al tope y un vault, el catálogo se pasa: `/plan` y `/agent` se rechazan sin enviar nada y un mensaje va como chat simple. `/recall off` las quita del catálogo.
   - **Windows.** NOT RUN: nombres con acentos en NTFS, enlaces y uniones dentro del vault.
 - **Riesgo:** medio: el texto es de tu vault y va al mismo proveedor que ya recibe el bloque del proyecto, pero ahora sin que lo veas antes.
 - **Decisión:** aceptado por el dueño (decisión 4 del 2026-11-29: «todo el vault de memoria, sabiendo que viaja a Copilot»; D11).
+- **Dueño:** Wilson.
+
+## 23. Buscar en la segunda memoria: lo que la búsqueda por palabras no encuentra, su coste con vaults grandes y la búsqueda semántica pendiente (rama `feature/memory-search-ranking`)
+
+- **Qué:**
+  - **Paráfrasis y otro idioma.** `memory.search` ordena por BM25 con acentos y mayúsculas plegados, pero sigue buscando palabras: una pregunta dicha con otras palabras o en otro idioma no encuentra la nota si el modelo no manda sinónimos y traducción en `synonyms` y `translation`. Las instrucciones se lo piden; que Copilot real lo haga está sin medir. Tampoco hay raíces (`reintento` no encuentra `reintentos`).
+  - **Coste por llamada.** Sin índice: cada búsqueda vuelve a leer y contar todas las notas que recorre (cifras medidas en `openspec/changes/memory-search-ranking/design.md`, «Coste»). **Disparador:** hacia 10 000 notas leídas por búsqueda, una caché FTS5 desechable en el directorio de datos (no en el vault); no se construye ahora.
+  - **Búsqueda semántica (mejora futura, no hecha).** Opcional y apagada por defecto, fusionada con el orden por palabras: un modelo multilingüe pequeño en local (`paraphrase-multilingual-MiniLM-L12-v2`, ≈1 GB de RAM, o `jina-embeddings-v2-base-es`, ≈2,3 GB, el mejor en español e inglés) con onnxruntime y numpy, sin base de datos vectorial (ChromaDB fue lo peor medido y no aporta con unos miles de notas). Por qué no ahora: primero las palabras; en el estudio, sobre un vault **sintético** y en **una sola máquina**, recall@5: actual 20 %, BM25 62 %, MiniLM 74 %, MiniLM fusionado con palabras 84 %, jina 90 %. **Disparador:** tras este change, 30 o más preguntas reales de la persona con recall@5 por debajo de ≈75 %, o más de ≈1 de cada 4 búsquedas que necesitan otra vuelta. **Condiciones:** el índice es una caché desechable en el directorio de datos, nunca en el vault sincronizado; se construye solo con notas que acepta el lector confinado y con las líneas de credenciales retenidas antes; cada resultado se vuelve a leer por el lector confinado; con `/recall off` no se consulta; el texto de una nota nunca va a un servicio de embeddings externo; el modelo se descarga una sola vez.
+  - **Windows.** NOT RUN: el plegado de acentos es el mismo código, sin ramas.
+- **Riesgo:** bajo: es calidad de la búsqueda, no confinamiento; lo que no se encuentra no sale.
+- **Decisión:** aceptado; la semántica, aplazada con su disparador (decisión del dueño del 2026-12-01).
 - **Dueño:** Wilson.
 
 ## Fuera del alcance: aplazado (proyecto educativo)
