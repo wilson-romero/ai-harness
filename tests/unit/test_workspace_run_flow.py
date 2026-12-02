@@ -106,7 +106,7 @@ def test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox(conn, data
     # Windows PATHEXT (`LOOKUP_ENVIRON`), which the lookup needs (Windows run 14, A).
     copied = " ".join(["HOME", "PATH", *LOOKUP_ENVIRON])
     assert (f"env:      {copied}, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 "
-            "PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1; nothing else") in box
+            "PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8; nothing else") in box
     assert "GITHUB_TOKEN" not in box and "ghp_" not in box
     assert ("timeout 10 s, then its process group is ended (a program that leaves the group "
             "is not tracked); stdin closed") in box

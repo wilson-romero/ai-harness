@@ -32,11 +32,13 @@ def lookup_environ(environ: Mapping[str, str] | None = None) -> dict[str, str]:
 LOOKUP_ENVIRON = lookup_environ()
 
 
-def run_environ(path: str, **extra: str) -> dict[str, str]:
-    """A synthetic start environment for `/run`: the PATH given, what this platform's lookup
-    needs (`LOOKUP_ENVIRON`) and `extra`. A test that asserts exactly which names reach the
-    command names `LOOKUP_ENVIRON` itself."""
-    return {"PATH": path, **LOOKUP_ENVIRON, **extra}
+def run_environ(path: str, *, process: Mapping[str, str] | None = None,
+                **extra: str) -> dict[str, str]:
+    """A synthetic start environment for `/run`: the PATH given, what the lookup needs from
+    `process` (this process's environment by default: `LOOKUP_ENVIRON`) and `extra`. A test
+    that asserts exactly which names reach the command names `LOOKUP_ENVIRON` itself."""
+    lookup = LOOKUP_ENVIRON if process is None else lookup_environ(process)
+    return {"PATH": path, **lookup, **extra}
 
 
 def load_builder():

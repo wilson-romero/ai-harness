@@ -17,7 +17,7 @@ from harness.mcp.client import StopSignal
 from harness.workspace import run
 from harness.workspace.root import check_root
 from tests.conftest import PRIVATE_KEY_SAMPLE, make_symlink
-from tests.workspace_support import HOME_ENVIRON, LOOKUP_ENVIRON, lookup_environ, run_environ
+from tests.workspace_support import HOME_ENVIRON, lookup_environ, run_environ
 
 PYTHON = Path(sys.executable)
 PATH = os.pathsep.join([str(PYTHON.parent), *os.environ.get("PATH", "").split(os.pathsep)])
@@ -119,22 +119,52 @@ def test_the_tests_start_environment_carries_what_the_lookup_needs(root, folder)
     environ = {"PATH": str(folder / "bin"), **lookup_environ(process)}
     assert environ == {"PATH": str(folder / "bin"), "PATHEXT": ".COM;.EXE"}
     assert command(root, ["tool"], environ=environ).program.found == tool
-    assert run_environ("p") == {"PATH": "p", **LOOKUP_ENVIRON}
+    # The helper itself, with an injected process environment (review of #80: on macOS
+    # `LOOKUP_ENVIRON` is empty, so comparing with it proved nothing there).
+    assert run_environ(str(folder / "bin"), process=process) == environ
+    assert run_environ("p", process=process, HOME="h") == {
+        "PATH": "p", "PATHEXT": ".COM;.EXE", "HOME": "h"}
+    assert command(root, ["tool"], environ=run_environ(str(folder / "bin"),
+                                                       process=process)).program.found == tool
+    assert run_environ("p", process={}) == {"PATH": "p"}
+
+
+SINGLE_BYTE = {"LANG": "en_US.ISO8859-1", "LC_ALL": "en_US.ISO8859-1"}
 
 
 def test_a_python_child_writes_its_pipes_in_utf8_whatever_the_code_page(root, folder):
     """Windows run 14, product point 1: the child's pipes took the ANSI code page (cp1252)
     there, and a script printing U+202E died with UnicodeEncodeError under `/run` while it
-    worked in a console. `PYTHONUTF8=1` is in the fixed environment: Python's UTF-8 mode, on
-    every system (macOS runs in it only under the C locale), so the same check holds here."""
-    assert run.FIXED_ENV["PYTHONUTF8"] == "1"
-    name = script(folder, "utf8.py", "import sys\nprint(sys.flags.utf8_mode, "
-                  "sys.stdout.encoding, sys.stderr.encoding)\nprint('fake \\u202e bidi')\n")
-    result = execute(command(root, ["python", name], environ=run_environ(
-        PATH, LANG="en_US.ISO8859-1", LC_ALL="en_US.ISO8859-1")))
+    worked in a console. `PYTHONIOENCODING=utf-8` is in the fixed environment: a single-byte
+    locale (ISO-8859-1 here, standing in for cp1252) leaves its pipes in UTF-8."""
+    assert run.FIXED_ENV["PYTHONIOENCODING"] == "utf-8"
+    name = script(folder, "utf8.py", "import sys\nprint(sys.stdout.encoding, "
+                  "sys.stderr.encoding)\nprint('fake \\u202e bidi')\n")
+    result = execute(command(root, ["python", name], environ=run_environ(PATH, **SINGLE_BYTE)))
     assert result.exit_code == 0, run.render(result).text
-    assert result.stdout.text().splitlines()[0] == "1 utf-8 utf-8"
+    assert result.stdout.text().splitlines()[0] == "utf-8 utf-8"
     assert "<U+202E>" in run.render(result).text
+
+
+def test_the_harness_leaves_a_python_child_s_file_encoding_alone(root, folder, monkeypatch):
+    """Review of #80, owner decision: only the pipes are UTF-8. A child's default file
+    encoding and UTF-8 mode are what they would be without the harness's fixed variable, and
+    a single-byte file it reads with `open()` is read as before (`PYTHONUTF8=1` broke it).
+    `errors='replace'` keeps a system whose own default is UTF-8 from failing both runs."""
+    (folder / "data.txt").write_bytes(b"caf\xe9\n")
+    name = script(folder, "files.py", "import locale, sys\nprint(locale.getpreferredencoding("
+                  "False), sys.flags.utf8_mode)\nprint(ascii(open('data.txt', errors='replace').read()))\n")
+    seen = {}
+    for label, fixed in (("harness", dict(run.FIXED_ENV)),
+                         ("without", {k: v for k, v in run.FIXED_ENV.items()
+                                      if k != "PYTHONIOENCODING"})):
+        monkeypatch.setattr(run, "FIXED_ENV", fixed)
+        result = execute(command(root, ["python", name],
+                                 environ=run_environ(PATH, **SINGLE_BYTE)))
+        assert result.exit_code == 0, (label, run.render(result).text)
+        seen[label] = result.stdout.text().splitlines()
+    assert seen["harness"] == seen["without"]
+    assert seen["harness"][0].endswith(" 0")  # not in UTF-8 mode
 
 
 def test_a_shell_function_value_is_never_copied():
