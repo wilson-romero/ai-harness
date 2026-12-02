@@ -155,4 +155,6 @@ def test_fold_is_nfkc_case_folded_without_marks_or_format_characters():
     assert fold("pass­word", table) == "password"
     assert fold("paßword", table) == "password"
     assert fold("Plain ASCII", table) == "plain ascii"
+    # NFKC goes before the case fold: `ℌ` has no lower case until NFKC makes it `H`.
+    assert fold("ℌello", table) == "hello"
     assert fold("Áb", table, case=False) == "Ab"
