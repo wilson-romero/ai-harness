@@ -82,7 +82,7 @@ La carpeta de la orden SHALL ser la raíz de la carpeta de trabajo o una subcarp
 
 ### Requirement: Entorno por lista blanca
 
-El proceso SHALL recibir solo las variables básicas de la lista MCP y del locale que tenía la conversación al empezar, con el PATH reducido a sus entradas absolutas, más `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `PYTHONDONTWRITEBYTECODE=1` y `PYTHONIOENCODING=utf-8`. Ninguna otra variable (tokens, proxies, `HARNESS_*`, `VIRTUAL_ENV`, `PYTHONPATH`) MUST llegar al proceso.
+El proceso SHALL recibir solo las variables básicas de la lista MCP y del locale que tenía la conversación al empezar, con el PATH reducido a sus entradas absolutas, más `TERM=dumb`, `NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, `PYTHONDONTWRITEBYTECODE=1` y `PYTHONIOENCODING=utf-8:backslashreplace`. Ninguna otra variable (tokens, proxies, `HARNESS_*`, `VIRTUAL_ENV`, `PYTHONPATH`) MUST llegar al proceso.
 
 #### Scenario: Un token del entorno no llega
 - **WHEN** el entorno de la conversación tiene `GITHUB_TOKEN` y `HTTPS_PROXY` y se aprueba una orden que imprime su entorno
@@ -95,6 +95,10 @@ El proceso SHALL recibir solo las variables básicas de la lista MCP y del local
 #### Scenario: La codificación de los ficheros de un programa Python no cambia
 - **WHEN** se aprueba una orden que ejecuta un programa Python que lee un fichero con `open()` sin `encoding`
 - **THEN** lo lee con la misma codificación que tendría sin el harness, y solo su entrada y sus salidas estándar usan UTF-8
+
+#### Scenario: Un nombre que no es UTF-8 no rompe un programa Python
+- **WHEN** se aprueba, con un locale C/POSIX, una orden que ejecuta un programa Python que imprime un nombre de fichero que no es UTF-8
+- **THEN** el programa sale con 0, el byte se muestra como un escape visible (`\udcff`) y la salida pasa por la redacción de credenciales como cualquier otra
 
 ### Requirement: Una caja por ejecución ligada a lo mostrado
 

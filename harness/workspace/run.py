@@ -149,10 +149,14 @@ ENV_NAMES = tuple(dict.fromkeys((*BASE_ENV_NAMES, "LANG", "LC_ALL", "LC_CTYPE"))
 # UTF-8 for a Python program's stdin, stdout and stderr only: on Windows its pipes otherwise
 # take the ANSI code page (cp1252), so a program that prints a character outside it dies under
 # `/run` while it works in a console (Windows run 14); the harness reads the output as UTF-8.
-# Not PYTHONUTF8 (owner decision after the review of #80): that one also changes how the
-# program reads and writes files. Every Python the command starts inherits it.
+# With the `backslashreplace` error handler (owner decision, second review of #80): plain
+# `utf-8` makes the handler `strict`, and in a C/POSIX locale (an IDE, cron, Docker) a program
+# printing a file name that is not UTF-8 went from exit 0 to UnicodeEncodeError; with it such
+# a character is written as a visible `\udcff` escape. Not PYTHONUTF8 (owner decision after the
+# first review of #80): that one also changes how the program reads and writes files. Every
+# Python the command starts inherits it.
 FIXED_ENV = {"TERM": "dumb", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0",
-             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+             "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8:backslashreplace"}
 
 HASH_DOMAIN = b"ai-harness/workspace-run/v1\n"
 

@@ -135,9 +135,10 @@ SINGLE_BYTE = {"LANG": "en_US.ISO8859-1", "LC_ALL": "en_US.ISO8859-1"}
 def test_a_python_child_writes_its_pipes_in_utf8_whatever_the_code_page(root, folder):
     """Windows run 14, product point 1: the child's pipes took the ANSI code page (cp1252)
     there, and a script printing U+202E died with UnicodeEncodeError under `/run` while it
-    worked in a console. `PYTHONIOENCODING=utf-8` is in the fixed environment: a single-byte
-    locale (ISO-8859-1 here, standing in for cp1252) leaves its pipes in UTF-8."""
-    assert run.FIXED_ENV["PYTHONIOENCODING"] == "utf-8"
+    worked in a console. `PYTHONIOENCODING=utf-8:backslashreplace` is in the fixed
+    environment: a single-byte locale (ISO-8859-1 here, standing in for cp1252) leaves its
+    pipes in UTF-8."""
+    assert run.FIXED_ENV["PYTHONIOENCODING"] == "utf-8:backslashreplace"
     name = script(folder, "utf8.py", "import sys\nprint(sys.stdout.encoding, "
                   "sys.stderr.encoding)\nprint('fake \\u202e bidi')\n")
     result = execute(command(root, ["python", name], environ=run_environ(PATH, **SINGLE_BYTE)))
@@ -165,6 +166,26 @@ def test_the_harness_leaves_a_python_child_s_file_encoding_alone(root, folder, m
         seen[label] = result.stdout.text().splitlines()
     assert seen["harness"] == seen["without"]
     assert seen["harness"][0].endswith(" 0")  # not in UTF-8 mode
+
+
+C_LOCALE = {"LANG": "C", "LC_ALL": "C"}
+
+
+def test_a_name_that_is_not_utf8_never_breaks_a_python_child_and_stays_visible(root, folder):
+    """Second review of #80, owner decision: in a C/POSIX locale (a start from an IDE, cron,
+    Docker) a Python child's stdout keeps `surrogateescape` on its own, and plain
+    `PYTHONIOENCODING=utf-8` made it `strict`: printing a file name that is not UTF-8 went
+    from exit 0 to UnicodeEncodeError. With `:backslashreplace` it exits 0, the byte is shown
+    as a visible escape, and the output still goes through the credential redaction."""
+    token = "ghp_" + "d" * 36
+    name = script(folder, "name.py", "import os, sys\nprint(sys.stdout.errors)\n"
+                  f"print(os.fsdecode(b'caf\\xff.txt'), 'token {token}')\n")
+    result = execute(command(root, ["python", name], environ=run_environ(PATH, **C_LOCALE)))
+    shown = run.render(result)
+    assert result.exit_code == 0, shown.text
+    assert result.stdout.text().splitlines()[0] == "backslashreplace"
+    assert "caf\\udcff.txt" in shown.text
+    assert token not in shown.text and shown.redactions >= 1
 
 
 def test_a_shell_function_value_is_never_copied():
