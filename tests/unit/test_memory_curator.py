@@ -681,3 +681,30 @@ def test_an_older_capture_whose_last_path_was_cut_still_reads_as_unknown():
     trace: such a capture is still read, its actions still not counted."""
     turn = _with_actions(["- Ficheros escritos: " + "d" * 157 + "…"])
     assert not turn.trace_ok
+
+
+# -- second review of #79, item 4: no live link, whatever comes before it -----------------------
+
+LIVE_LINK = re.compile(r"https?:|www\.", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("text", ["--https://e.x/", ".https://e.x/", "9https://e.x/",
+                                  "www.evil.example", "WWW.Evil.Example/x", "aHTTP://e.x",
+                                  "(https://e.x)", "_http://e.x", "«https://e.x»"])
+def test_a_link_is_inert_whatever_precedes_it(text):
+    turn = made(1, message=f"mira {text} ya", files=(f"notas/{text}.md",))
+    digest = curator.render_digest(group(turn), machine=MACHINE, curation_id=CUR).text
+    for written in (bullet_of(turn), digest):
+        assert not LIVE_LINK.search(written), written
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_no_generated_message_leaves_a_live_link(seed):
+    pieces = ["https://", "http://", "HTTPS://", "www.", "WWW.", "-", "--", ".", "9", "_", "a",
+              "«", "»", "·", " ", ":", "/", "e.x", "&", "#", "(", ")", "[", "]", "\n"]
+    rng = random.Random(1000 + seed)
+    for _ in range(300):
+        message = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 40)))
+        line = bullet_of(made(1, message=message))
+        assert not LIVE_LINK.search(line), (message, line)
+        parsed(line)

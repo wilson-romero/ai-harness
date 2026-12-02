@@ -94,7 +94,10 @@ _NO_ACTIONS = "- Ninguna: el turno no usó herramientas"
 _ACTION_HEADS = ("- Herramientas", "- Ficheros escritos", "- Órdenes")
 # Text that would make a link live, or forge a quote or a separator of the line of context
 # (review of #79, item 2): written as entities, after `make_note_inert`.
-_WEB_COLON = re.compile(r"(?<![A-Za-z0-9+.\-])(https?):", re.IGNORECASE)
+# Every `http:`/`https:` colon, whatever comes before it, and every `www.`: an autolink needs
+# neither a blank nor the start before it (second review of #79, item 4).
+_WEB_COLON = re.compile(r"(https?):", re.IGNORECASE)
+_WEB_DOT = re.compile(r"(www)\.", re.IGNORECASE)
 _QUOTE_ENTITIES = (("«", "&laquo;"), ("»", "&raquo;"), ("·", "&middot;"))
 _MARKER = "<!-- {} -->"
 
@@ -416,6 +419,7 @@ def _inert(text: str) -> str:
     of the person or the model cannot close the quote it is in or write the separator of the
     facts of the line of context (review of #79, item 2)."""
     text = _WEB_COLON.sub(lambda match: match.group(1) + "&#58;", inline(text, make_note_inert))
+    text = _WEB_DOT.sub(lambda match: match.group(1) + "&#46;", text)
     for active, inert in _QUOTE_ENTITIES:
         text = text.replace(active, inert)
     return text
