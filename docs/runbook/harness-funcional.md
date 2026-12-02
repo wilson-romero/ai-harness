@@ -552,6 +552,23 @@ uv run python scripts/check_public_safety.py
 openspec validate --all --strict --no-interactive
 ```
 
+### Integración continua (GitHub Actions)
+
+Cada PR a `develop` o `main`, y cada push a `develop`, ejecuta [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) en Linux, macOS y Windows con Python 3.14: `uv lock --check`, `uv sync --frozen`, las mismas dos pasadas de `pytest` sin `edge`, `copilot` ni `ea`, la matriz SEC y la comprobación de que nada cambió el árbol. En Linux, además, `openspec validate --all --strict` y la guarda del repo público **sin** la lista local de nombres: esa lista vive solo en tu máquina y nunca va a CI; allí la guarda lo avisa y comprueba el resto. El runner de Linux recibe antes el locale `en_US.ISO8859-1`, que un test de `/run` usa y la imagen de Ubuntu no trae.
+
+No cubre: Edge, Copilot real, Enterprise Architect, las demos ni la lista local de nombres. `verify.sh` sigue siendo la puerta local antes de un merge.
+
+**Windows corre pero todavía no cuenta** (`continue-on-error`): en el runner de GitHub sus tests aún fallan por suposiciones de los tests (issue #22; la mayoría las arregló el PR #80, las que quedan están en la descripción del PR que añadió el workflow). Cuando Windows salga verde, se borra la línea `continue-on-error` y se marca el check como obligatorio en la protección de la rama (eso lo cambia el dueño en GitHub).
+
+Seguridad del workflow (el repo es público): `permissions: contents: read`, ningún secreto, `pull_request` (nunca `pull_request_target`), acciones fijadas por SHA, la caché de uv solo la guarda un push a `develop`, un plazo en cada trabajo y ningún artefacto subido.
+
+Ver un resultado:
+
+```sh
+gh run list --branch <rama> --limit 3
+gh run view <id> --log-failed
+```
+
 ### Probar una rama sin riesgo
 
 En otro árbol de trabajo y con datos desechables, siempre con el Mock **[no verificado: no se ejecutó para no tocar ramas ajenas]**:

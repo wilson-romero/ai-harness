@@ -23,6 +23,7 @@ Las pruebas y los ejemplos usan solo datos sintéticos. Lo que se mide sobre un 
 
 2. **En `scripts/verify.sh`**, que es la puerta antes de un merge.
 3. **En GitHub**, con secret scanning y push protection activados en el repositorio.
+4. **En la integración continua** (`.github/workflows/ci.yml`), en cada PR, con sus reglas generales y **sin** la lista local de términos: esa lista nunca sale de la máquina del dueño. El workflow no usa secretos, tiene permisos de solo lectura y no sube artefactos.
 
 ### Lista local de términos
 
