@@ -36,6 +36,8 @@ RECALL = "recall"  # /recall: on, off, or prefs on|off (memory-recall D8)
 RECALL_WORDS: tuple[str, ...] = ("on", "off", "prefs")
 CAPTURE = "capture"  # /capture: on or off (memory-capture D10)
 CAPTURE_WORDS: tuple[str, ...] = ("on", "off")
+CURATE = "curate"  # /curate: now (memory-curator D12, slice D2)
+CURATE_WORDS: tuple[str, ...] = ("now",)
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 COPY = "copy"  # /copy: what to copy (shell-tui D7, revised): one of COPY_WORDS
@@ -115,6 +117,11 @@ TABLE: tuple[CommandSpec, ...] = (
                 "whether each completed turn of this session is written to the vault, without "
                 "asking, as a new note (on by default); nothing is sent",
                 positional=(CAPTURE,)),
+    # memory-curator D12 (slice D2): closed sessions summarised into the vault without asking.
+    CommandSpec("curate", 0, 1, "/curate [now]",
+                "the summaries of closed sessions the harness writes into the vault without "
+                "asking; now: summarise the closed ones now; nothing is sent",
+                positional=(CURATE,)),
     CommandSpec("skill", 1, None, "/skill NAME [NAME=VALUE ...] [--file NAME=PATH ...]",
                 "run a skill in this session",
                 positional=(SKILL, SKILL_INPUT),

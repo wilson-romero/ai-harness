@@ -392,6 +392,13 @@ class TuiTerminal:
         finally:
             self._post("set_working", None)
 
+    def set_busy(self, label: str | None) -> None:
+        """The working indicator for harness work that runs in the conversation's thread
+        without awaiting (memory-curator, second review of #86, item 2: a pass that reads a
+        slow vault): shown under the log whatever the log folds, with its seconds and that
+        Ctrl+C interrupts. None hides it."""
+        self._post("set_working", None if label is None else terminal_safe(label))
+
     def refresh_panel(self) -> None:
         """Read the side panel again now, between two lines read (code-mode A3: the turn of a
         loop). In the conversation's thread, like every read of the panel."""
