@@ -187,6 +187,14 @@ HELP = help_text()  # written from the one table of commands (command-completion
 DETAILS_KEPT = 32
 
 
+def _capture_where(session: Session) -> str:
+    """memory-capture D1: the folder a capture of this session goes to (review of #75, M4:
+    the harness's own subfolder)."""
+    if session.project_id is None:
+        return "in daily/harness/"
+    return f"in projects/{terminal_safe(session.project_id)}/sessions/harness/"
+
+
 def terminal_columns() -> int:
     """The width of the terminal now; 80 when it cannot be known."""
     return shutil.get_terminal_size((80, 24)).columns
@@ -378,6 +386,10 @@ class Conversation:
         # loop-prompt-economy D3: what was shown folded, by number: (summary, text, markdown).
         self._details: dict[int, tuple[str, str, bool]] = {}
         self._detail_count = 0
+        # memory-capture D11: the codes of a capture not written that were already said (each
+        # one once per run), and the vault path of the last capture written.
+        self._capture_said: set[str] = set()
+        self._last_capture: str | None = None
 
     # -- output ---------------------------------------------------------------------------------
 
@@ -845,6 +857,74 @@ class Conversation:
         if self._deps.provider.synthetic_content:
             said += f" ({name} is synthetic: nothing leaves this machine)"
         self._say(said)
+        self._say(f"memory: {self._capture_shown()}")
+
+    def _capture_shown(self) -> str:
+        """memory-capture D10: whether each completed turn is written to the vault, and how
+        to stop it, or why it is not; harness words only."""
+        from harness import capture_flow
+
+        session = self._service.require_session(str(self._session_id))
+        on, why = capture_flow.capture_state(session, self._environ())
+        if on and session.project_id is not None:
+            # Review of #75, B7: no promise of a folder the capture will never be written to.
+            missing = self._project_missing(session.project_id)
+            if missing:
+                return f"turns are not written to the vault ({missing})"
+        if on:
+            return ("each completed turn of this session is written to the vault without "
+                    "asking (your message, the answer and the tools used; "
+                    f"{_capture_where(session)}); /capture off stops it for this session, "
+                    "HARNESS_MEMORY_CAPTURE=off for every session")
+        return f"turns are not written to the vault ({why})" + (
+            " (/capture on)" if why == capture_flow.SESSION_OFF else "")
+
+    def _project_missing(self, project: str) -> str | None:
+        """Why a capture of `project` would be skipped (its folder is not in the vault), or
+        None; None too when there is no vault (the capture state says that)."""
+        from harness import capture_flow
+
+        settings = self._vault_settings()
+        if settings is None:
+            return None
+        return capture_flow.project_missing(settings.vault_root, project)
+
+    def _capture(self, turn) -> None:
+        """memory-capture D4, D11: after a completed turn, its capture into the vault; never
+        raises, says a capture not written once per code, and nothing when there is no vault
+        or the switches are off (the opening line and `/status` say so)."""
+        from harness import capture_flow
+
+        session = self._service.require_session(str(self._session_id))
+        outcome = capture_flow.capture_turn(
+            self._deps.conn, data_dir=self._deps.data_dir, session=session,
+            environ=self._environ(), vault=lambda: self._check_memory().vault_root, turn=turn,
+            **({"now": self._deps.clock} if self._deps.clock is not None else {}))
+        if outcome.written:
+            self._last_capture = outcome.relative
+            return
+        if outcome.state == "skipped" and outcome.code != "project_not_found":
+            return
+        if outcome.code in self._capture_said:
+            return
+        self._capture_said.add(outcome.code)
+        self._say("warning: " + safe_line(capture_flow.outcome_line(outcome)).text
+                  + "; the turn itself is complete (said once)")
+
+    def _captures_said(self, session: Session) -> str:
+        """`/status` and the panel: the switch and what this session wrote."""
+        (written,) = self._deps.conn.execute(
+            "SELECT COUNT(*) FROM memory_captures WHERE session_id = ? AND state = 'applied'",
+            (str(session.session_id),)).fetchone()
+        from harness import capture_flow
+
+        on, why = capture_flow.capture_state(session, self._environ())
+        if on and session.project_id is not None:
+            why = self._project_missing(session.project_id)  # review of #75, B7
+            on = why is None
+        state = "on" if on else f"off ({why})"
+        last = f", last {terminal_safe(self._last_capture)}" if self._last_capture else ""
+        return f"capture: {state}, {written} turn(s) written this session{last}"
 
     def _say_output_problem(self) -> None:
         problem = output.env_problem(self._environ())
@@ -924,6 +1004,8 @@ class Conversation:
                 count = len(section.changed)
                 lines.append(f"{count} preference{'' if count == 1 else 's'} changed outside "
                              "the harness: now data (dictate it again with /remember)")
+        if self._vault_settings() is not None:  # memory-capture D10: no vault, no capture
+            lines.append(self._captures_said(session))
         return tuple(lines)
 
     def _mode_shown(self, session: Session) -> str:
@@ -1149,6 +1231,10 @@ class Conversation:
             self._say(f"warning: {warning}")
         if response.status is RequestStatus.COMPLETED and response.text is not None:
             self._foreign(response.text, markdown=True)
+            if not response.truncated:  # memory-capture D4: a turn read whole only
+                from harness.memory.capture import Turn
+
+                self._capture(Turn(message=text, answer=response.text))
             return
         detail = safe_line(response.detail or "").text
         self._say(f"error: request {response.request_id} ended as {response.status}: {detail}")
@@ -1398,8 +1484,23 @@ class Conversation:
         said += RETRACTION_SAID if retracted else ""
         self._say(f"preferences: {value} for this session: {said}; nothing was sent")
 
+    def _cmd_capture(self, *words: str) -> None:
+        """memory-capture D10: show or set, for this session, whether each completed turn is
+        written to the vault. It writes only the session row: nothing is sent."""
+        if not words:
+            self._say(f"memory: {self._capture_shown()}")
+            return
+        if len(words) != 1 or words[0] not in ("on", "off"):
+            raise UsageError("/capture takes on or off")
+        with transaction(self._deps.conn):
+            repo.set_capture(self._deps.conn, self._session_id, words[0])
+        self._say(f"capture: {words[0]} for this session: {self._capture_shown()}; nothing was "
+                  "sent")
+
     def _cmd_context(self) -> None:
         session = self._service.require_session(str(self._session_id))
+        if self._vault_settings() is not None:  # memory-capture D10
+            self._say(f"memory: {self._capture_shown()}")
         notice = self._service.answer_notice
         if session.recall == "off":
             self._say(f"recall: off for this session: {RECALL_OFF_SAID} (/recall on)")
@@ -1596,7 +1697,7 @@ class Conversation:
         )
         self._plan_busy = True
         try:
-            await run_loop(
+            outcome = await run_loop(
                 PlanRequest(question, self._session_id, provider, context,
                             attachment[1] if attachment is not None else None,
                             recall=self._recall),
@@ -1609,6 +1710,12 @@ class Conversation:
         finally:
             self._loop_counter = None
             self._plan_busy = False
+        if outcome.ok and outcome.answer is not None:  # memory-capture D4: completed only
+            from harness import capture_flow
+
+            self._capture(capture_flow.turn_of_loop(
+                question, outcome.answer, outcome.steps, outcome.reason,
+                exit_code=capture_flow.run_exit_code(self._deps.conn)))
 
     # -- /workspace (workspace-tools B2) ------------------------------------------------------
 

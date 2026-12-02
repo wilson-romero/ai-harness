@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness.memory.capture import in_capture_folder
 from harness.memory.notes import (
     CURATED_DIRS,
     SECTION_PROJECT,
@@ -105,7 +106,9 @@ def build_context(
 
     `root` must be the real vault root. `nonce` is injected only by tests. `exclude`: vault
     paths left out (memory-recall D2: the conversation's checked preferences, which go in
-    their own section); the CLI never passes it.
+    their own section); the CLI never passes it. No capture of the harness is ever in the
+    block, of any session (memory-capture, review of #75, M3): a capture reaches the provider
+    only through `memory.search` and `memory.read`.
     """
     resolve_project(root, slug)
     nonce = new_nonce() if nonce is None else nonce
@@ -201,7 +204,7 @@ class _Slot:
 
 
 def _select(
-    root: Path, slug: str, exclude: frozenset[str] = frozenset()
+    root: Path, slug: str, exclude: frozenset[str] = frozenset(),
 ) -> tuple[list[tuple[str, list[Note]]], dict[str, int], bool]:
     """The project's notes by section, in priority order; empty sections are left out.
 
@@ -217,8 +220,8 @@ def _select(
         top = file.relative.split("/")[0]
         if not (file.relative.startswith(project_prefix) or top in CURATED_DIRS):
             continue
-        if file.relative in exclude:
-            continue
+        if file.relative in exclude or in_capture_folder(file.relative):
+            continue  # memory-capture M3: a capture is never in the block
         identity = (file.device, file.inode)
         if identity in seen:
             continue

@@ -121,11 +121,30 @@ SEND_BUTTON_QUESTION = ("Approve sends this text now and the later turns of this
 
 
 @dataclass(frozen=True)
+class TracedStep:
+    """memory-capture D3: what the capture of a turn may say of one step that ran: its tool,
+    how it ended, and for a write of the work folder its path, for a run its words and its
+    call (whose exit code is in `workspace_runs`). Never its result, never a read's
+    arguments."""
+
+    server: str
+    tool: str
+    status: str  # StepResult.status
+    path: str | None = None  # workspace write/edit only
+    argv: tuple[str, ...] = ()  # workspace run only
+    call_id: str | None = None
+
+
+@dataclass(frozen=True)
 class LoopOutcome:
     loop_id: str
     status: str  # completed, stopped, interrupted
     reason: str  # a word of migration 010's closed list (loop_runs)
     turns: int  # questions sent
+    # memory-capture D3, D4: the reply shown as the answer (a reply with no plan, or the
+    # closing turn's summary), and the steps that ran; for the capture of a completed loop.
+    answer: str | None = None
+    steps: tuple[TracedStep, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -327,9 +346,10 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
     try:
         record = _Record(conn, setting.data_dir, loop_id, request.session_id, provider_name,
                          loop.max_turns, setting.clock)
+        runner = _Loop(request, service, conn, view, terminal, setting, loop, provider_name,
+                       synthetic, state, record, monotonic, command)
         try:
-            await _Loop(request, service, conn, view, terminal, setting, loop, provider_name,
-                        synthetic, state, record, monotonic, command).run()
+            await runner.run()
         except _Stop as stop:
             status, reason = stop.status, stop.reason
         except Exception:
@@ -346,7 +366,7 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
                  f"{provider_name}")
         if record.sent_results() and not held:  # once per session (A3-13)
             view.say(f"note: {HOLDS_RESULTS}")
-        return LoopOutcome(loop_id, status, reason, turns)
+        return LoopOutcome(loop_id, status, reason, turns, runner.answer, tuple(runner.traced))
     finally:
         lock.release()
 
@@ -396,6 +416,9 @@ class _Loop:
         self.preferences = request.recall.sent_preferences if request.recall is not None else 0
         # D14: the line that takes back a section of earlier questions goes in the same place.
         self.retraction = request.recall.retraction if request.recall is not None else None
+        # memory-capture D3: the answer shown and the steps that ran, for the turn's capture.
+        self.answer: str | None = None
+        self.traced: list[TracedStep] = []
 
     def _phase(self, turn: _Turn, what: str) -> None:
         """The side panel's line: the turn, what is happening, and the loop's seconds."""
@@ -583,6 +606,7 @@ class _Loop:
         if turn.kind == "closing":
             view.say(f"{self.tag}: the closing turn's reply is the summary; it is never read "
                      "for a plan")
+            self.answer = response.text
             raise _Stop("completed", "cap")
         assert turn.nonce is not None
         reading = read_plan_reply(response, nonce=turn.nonce, config=self.config)
@@ -599,6 +623,7 @@ class _Loop:
         last = turn.number >= self.loop.max_turns
         if isinstance(reading, NoPlan):
             view.say(f"{self.tag}: the reply holds no plan; it is the answer")
+            self.answer = response.text
             raise _Stop("completed", "answer")
         if isinstance(reading, Refusal):
             step = f" (step {reading.step})" if reading.step else ""
@@ -628,6 +653,7 @@ class _Loop:
                      "is sent")
             raise _Stop("stopped", "not_approved")
         report = outcome.report
+        self._trace(reading, report)
         if report.status == "interrupted":
             raise _Stop("interrupted", "interrupted")
         if report.status == "not_run" or report.error_code in STOPPING_CODES:
@@ -640,6 +666,25 @@ class _Loop:
         kind = "closing" if last else "results"
         nonce = None if last else new_nonce()
         return _Turn(turn.number + 1, kind, nonce, report.plan_id), report, reading, None
+
+    def _trace(self, plan, report) -> None:
+        """memory-capture D3: each step that ran, by its tool and how it ended; a write's path
+        and a run's words only, never a result or a read's arguments."""
+        by_position = {result.position: result for result in report.steps}
+        for position, step in enumerate(plan.steps, start=1):
+            result = by_position.get(position)
+            if result is None or result.status == "not_run":
+                continue
+            path = argv = None
+            if step.server == "workspace" and step.tool in ("write", "edit"):
+                value = step.arguments.get("path")
+                path = value if isinstance(value, str) else None
+            if step.server == "workspace" and step.tool == "run":
+                value = step.arguments.get("argv")
+                argv = tuple(str(word) for word in value) if isinstance(
+                    value, (list, tuple)) else None
+            self.traced.append(TracedStep(step.server, step.tool, result.status, path,
+                                          argv or (), result.call_id))
 
     def _anchored(self, turn: _Turn) -> None:
         """The reply of `turn` completed: if that turn sent the rules whole, it is the anchor

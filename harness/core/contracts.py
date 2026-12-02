@@ -54,6 +54,8 @@ class Session(_Contract):
     # `/recall prefs off|on` (the owner's preferences only), kept with the session.
     recall: Literal["on", "off"] = "on"
     prefs: Literal["on", "off"] = "on"
+    # memory-capture D10: `/capture off|on`, whether its completed turns are written to the vault.
+    capture: Literal["on", "off"] = "on"
 
     @field_validator("name")
     @classmethod

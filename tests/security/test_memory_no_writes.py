@@ -12,9 +12,12 @@ oracle, the fingerprint of the vault around every command, covers behaviour end 
 One module is exempted, by name and only for a closed list of primitives (architecture-skills-llm
 D9): `harness/memory/decisions.py`, the vault writer. Since memory-remember (D2) it writes, via
 `write_note`, into a closed list of folders: decision notes in `Decisiones/` and `/remember`
-notes in `Memoria-CC/`; it is still one module with the same primitives in the same places. Any
-other primitive in that file, or any write primitive in any other file of the package, still
-fails. A second test keeps the exemption list to that one file, and a third runs a `memory`
+notes in `Memoria-CC/`. Since memory-capture (D6) it also writes, via `write_capture` and with
+no box (owner decision), one capture note per completed turn in `projects/<project>/sessions/`
+or `daily/`: the tables below were narrowed by hand to count its primitives too (one
+`os.mkdir`, one call each of `_write_temp` and `_publish`, two of `_drop_temp`); it is still one
+module with the same primitives. Any other primitive in that file, or any write primitive in any
+other file of the package, still fails. A second test keeps the exemption list to that one file, and a third runs a `memory`
 command in a fresh process and checks that the writer was never imported.
 """
 
@@ -258,15 +261,22 @@ WRITER_PLACEMENT = {
     ("_drop_temp", ".unlink()"): 1,
     ("write_note", "os.mkdir"): 1,
     ("write_note", ".mkdir()"): 1,
+    # memory-capture D6: `sessions/` or `daily/`, only when missing, checked before and after.
+    ("write_capture", "os.mkdir"): 1,
+    ("write_capture", ".mkdir()"): 1,
 }
 WRITING_HELPERS = frozenset({"_write_temp", "_publish", "_take_back", "_drop_temp"})
 WRITER_CALLS = {
     ("write_note", "_write_temp"): 1,
     ("write_note", "_publish"): 1,
     ("write_note", "_drop_temp"): 2,
-    ("_write_temp", "_drop_temp"): 2,
+    ("_write_temp", "_drop_temp"): 3,  # memory-capture B5: also when the folder changed
     ("_publish", "_take_back"): 1,
     ("reconcile_decision", "_drop_temp"): 1,
+    # memory-capture D6: the same publication as `write_note`, in the checked capture folder.
+    ("write_capture", "_write_temp"): 1,
+    ("write_capture", "_publish"): 1,
+    ("write_capture", "_drop_temp"): 2,
 }
 
 
@@ -312,9 +322,29 @@ def test_each_write_primitive_is_where_it_belongs_and_no_more():
 # The mutation the independent review used, in three parts; each one alone must be caught.
 MUTATIONS = {
     "unlink every note": (
+        "{existing[0][0]}\")\n    temp = folder / temp_name\n    identity = _write_temp(temp, data)\n",
+        "{existing[0][0]}\")\n    for stale in sorted(root.rglob('*.md')):\n        stale.unlink()\n"
         "    temp = folder / temp_name\n    identity = _write_temp(temp, data)\n",
+    ),
+    # memory-capture D6: the same placements hold for the capture's write.
+    "unlink every note while capturing": (
+        "    target = folder / name\n    if _exists(target):\n        raise DecisionRefused(\"conflict\", f\"{'/'.join(parts)}",
         "    for stale in sorted(root.rglob('*.md')):\n        stale.unlink()\n"
-        "    temp = folder / temp_name\n    identity = _write_temp(temp, data)\n",
+        "    target = folder / name\n    if _exists(target):\n        raise DecisionRefused(\"conflict\", f\"{'/'.join(parts)}",
+    ),
+    "a second mkdir while capturing": (
+        "    folder = _capture_dir(root, parts)\n    for _ in range(_CREATABLE):",
+        "    folder = _capture_dir(root, parts)\n    os.mkdir(root / 'otra')\n"
+        "    for _ in range(_CREATABLE):",
+    ),
+    "mkdir while checking the capture folder": (
+        "        folder = current / part\n",
+        "        folder = current / part\n        os.mkdir(folder)\n",
+    ),
+    "publish a capture twice": (
+        "        _publish(folder, temp, target, identity)\n    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises\n",
+        "        _publish(folder, temp, target, identity)\n        _publish(folder, temp, folder / 'x.md', identity)\n"
+        "    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises\n",
     ),
     "mkdir elsewhere": (
         "def _exists(path: Path) -> bool:\n",

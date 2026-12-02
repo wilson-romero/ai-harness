@@ -12,6 +12,7 @@ TABLES = {
     "workspace_runs",  # code-run (migration 018)
     "memory_notes",  # memory-remember (migration 019)
     "memory_reads",  # memory-recall cut B (migration 022)
+    "memory_captures",  # memory-capture (migration 023)
 }
 
 

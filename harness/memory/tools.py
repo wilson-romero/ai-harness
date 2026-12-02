@@ -31,6 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness.memory.capture import capture_session, is_capture
 from harness.memory.notes import Note, decode, parse_frontmatter
 from harness.memory.paths import (
     ARCHIVE_DIR,
@@ -275,8 +276,12 @@ def _is_preference(note: Note, raw: bytes, provenance: Provenance | None) -> boo
     return provenance(raw, ident if isinstance(ident, str) else None, note.relative) == APPLIED
 
 
-def layer(relative: str, preference: bool = False) -> str:
-    """Which layer of the vault's structure a note belongs to, by its path."""
+def layer(relative: str, preference: bool = False, captured: bool = False) -> str:
+    """Which layer of the vault's structure a note belongs to, by its path; `captured`: the
+    harness's capture of a turn (memory-capture D9), material of a conversation, never a
+    preference."""
+    if captured:
+        return "captura"
     parts = relative.split("/")
     top = parts[0]
     if relative == "_index.md" or (top == PREFERENCE_DIR and len(parts) == 2 and (
@@ -365,12 +370,15 @@ def _terms(raw: str) -> tuple[str, ...]:
 
 def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
                  provenance: Provenance | None = None,
-                 denied: Denied | None = None, prefs_off: bool = False) -> ToolAnswer:
+                 denied: Denied | None = None, prefs_off: bool = False,
+                 session_id: str | None = None) -> ToolAnswer:
     """The notes that hold every term in their path, frontmatter or body, ordered as `memory
     search` orders them (matches desc, `updated` desc, path asc), one line each:
     `| <layer> <path> <handle> (<type>, <updated>) <matches>: <snippet>`, bounded by `limit`
     and by SEARCH_MAX_OUTPUT_BYTES. `root` is the real vault root. `prefs_off`: `/recall
-    prefs off` holds, so the owner's checked preferences are left out and counted."""
+    prefs off` holds, so the owner's checked preferences are left out and counted.
+    `session_id`: the captures of that session (memory-capture D9: the conversation in
+    course, an echo of what the provider already has) are left out and counted."""
     try:
         words = _terms(terms)
         if not isinstance(limit, int) or not 1 <= limit <= SEARCH_MAX_LIMIT:
@@ -380,6 +388,7 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
     walk = walk_vault(root)
     skipped = len(walk.skipped)
     omitted = 0
+    echoes = 0
     found: list[tuple[int, str, str, Note, bool]] = []
     for file in walk.files:
         if _refused_name(tuple(file.relative.split("/")), denied):
@@ -395,6 +404,9 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         preference = _is_preference(note, raw, provenance)
         if preference and prefs_off:
             omitted += 1
+            continue
+        if session_id is not None and capture_session(note) == session_id:
+            echoes += 1  # before the terms too: the count says nothing of what one holds
             continue
         folded = f"{note.relative}\n{note.text}".casefold()
         if not all(term in folded for term in words):
@@ -415,7 +427,7 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         snippet = _cut(snippet, SNIPPET_MAX_CHARS)
         path, path_count = _shown_path(relative)
         kind, kind_count = _meta(note, "type")
-        row = (f"| {layer(relative, preference)} {path} {handle(relative)} "
+        row = (f"| {layer(relative, preference, is_capture(note))} {path} {handle(relative)} "
                f"({kind}, {note.updated or '-'}) {matches}: {snippet}")
         if used + _bytes(row) + 1 > SEARCH_MAX_OUTPUT_BYTES - 384:  # room for the other lines
             cut = True
@@ -429,10 +441,15 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
             "credential(s) withheld or redacted")
     if omitted:
         head += f", {omitted} preference(s) omitted (preferences off)"
+    if echoes:
+        head += f", {echoes} capture(s) of this session left out"
     tail = []
     if walk.truncated:
         tail.append(f"[the vault walk stopped at {WALK_MAX_FILES} files: some notes were not "
                     "searched]")
+    if walk.captures_left_out:  # memory-capture, review of #75, M2
+        tail.append(f"[only the newest {walk.captures_bound} capture(s) were searched; "
+                    f"{walk.captures_left_out} older capture(s) left out]")
     if cut:
         tail.append(f"[output cut at {SEARCH_MAX_OUTPUT_BYTES} bytes; narrow the terms]")
     elif more:
@@ -572,7 +589,7 @@ def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
     shown_path, path_count = _shown_path(file.relative)
     kind, kind_count = _meta(note, "type")
     redactions = cleaned.count + withheld + path_count + kind_count
-    meta = (f"read: {shown_path} ({layer(file.relative, preference)}, {kind}, "
+    meta = (f"read: {shown_path} ({layer(file.relative, preference, is_capture(note))}, {kind}, "
             f"{note.updated or '-'})")
     # The header counts in the bound: its fixed part now, and room for its span, its count
     # and the continuation line.

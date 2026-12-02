@@ -6,7 +6,9 @@ the note (pure), the confined look at a note folder shared by `prepare`, `apply`
 `reconcile`, and the writer. The writer never replaces anything: it writes a hidden temporary
 file with exclusive creation and publishes it with a hard link, which fails if the final name
 exists, of whatever kind (D6). It writes only in the closed list of folders `NOTE_FOLDERS`:
-`Decisiones/` (a decision) and `Memoria-CC/` (a note of `/remember`). It is the only module of
+`Decisiones/` (a decision) and `Memoria-CC/` (a note of `/remember`), both after a box; and,
+with `write_capture`, the capture of a turn, with no box (memory-capture D6, owner decision),
+only in `projects/<project>/sessions/` or `daily/` under a capture's own name. It is the only module of
 `harness/memory/` exempted from the no-writes allowlist, and only for the primitives listed in
 that test (D9). Nothing used by the read-only `memory …` commands imports it. The slug and the
 escaping live in `note_text.py`, re-exported here under their old names.
@@ -18,6 +20,7 @@ import hashlib
 import os
 import stat
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -42,6 +45,7 @@ from harness.memory.paths import (
     read_vault_file,
     validate_project_slug,
 )
+from harness.memory.capture import capture_folder, is_capture_name
 from harness.memory.remember import MEMORY_DIR, is_memory_id
 
 DECISIONS_DIR = "Decisiones"
@@ -333,7 +337,7 @@ def write_note(root: Path, folder_name: str, name: str, data: bytes, temp_name: 
     temp = folder / temp_name
     identity = _write_temp(temp, data)
     try:
-        _publish(root, temp, target, identity)
+        _publish(folder, temp, target, identity)
     except (DecisionRefused, DecisionUncertain):
         _drop_temp(temp)  # never raises; a temporary file left behind is reconcile's
         raise
@@ -343,6 +347,134 @@ def write_note(root: Path, folder_name: str, name: str, data: bytes, temp_name: 
             f"the note is published but its temporary file {folder_name}/{temp_name} cannot be "
             "removed (another program may hold it open)")
     return f"{folder_name}/{name}"
+
+
+# -- the capture of a turn (memory-capture D6) ----------------------------------------------------
+
+
+def write_capture(root: Path, project: str | None, name: str, data: bytes,
+                  temp_name: str) -> str:
+    """Write a NEW capture note `<capture_folder(project)>/<name>` with exactly `data`; return
+    its relative path. The one write of the harness in the vault that no box precedes
+    (memory-capture D6, owner decision 1): only in `projects/<project>/sessions/harness/` or
+    `daily/harness/` of the real root (review of #75, M2-M4), only under a capture's own name,
+    never replacing anything.
+
+    Every folder on the way must be exactly the name its parent lists (no other case), a real
+    directory (no link, no junction) whose real path is exactly the expected one. `projects/`
+    and the project's folder must exist; `sessions/`, `daily/` and their `harness/` are
+    created when missing, one at a time, each checked again after its `mkdir`. The folder is
+    checked once more after the temporary file is created and before any byte is written in
+    it (review of #75, B5). Refuses (DecisionRefused) rather than replace, follow a link or
+    leave its temporary file behind; DecisionUncertain once the name may be published.
+    """
+    try:
+        parts = capture_folder(project)
+    except ValueError:
+        raise DecisionRefused("unsafe_target", "the capture's project is not a project slug"
+                              ) from None
+    if not is_capture_name(name):
+        raise DecisionRefused("unsafe_target", "the name is not the name of a capture")
+    if not (is_safe_file_name(temp_name) and temp_name.startswith(TEMP_PREFIX)
+            and temp_name.endswith(TEMP_SUFFIX)):
+        raise DecisionRefused("unsafe_target", "the temporary name is not a safe hidden name")
+    folder = _capture_dir(root, parts)
+    for _ in range(_CREATABLE):  # sessions/ or daily/, then harness/
+        if isinstance(folder, Path):
+            break
+        missing = parts[:folder + 1]
+        try:
+            os.mkdir(root.joinpath(*missing))
+        except FileExistsError:
+            pass
+        except OSError:
+            raise DecisionRefused("write_failed", f"{'/'.join(missing)}/ cannot be created"
+                                  ) from None
+        again = _capture_dir(root, parts)
+        if not isinstance(again, Path) and again <= folder:
+            raise DecisionRefused("write_failed", f"{'/'.join(missing)}/ disappeared")
+        folder = again
+    if not isinstance(folder, Path):
+        raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ cannot be created")
+    target = folder / name
+    if _exists(target):
+        raise DecisionRefused("conflict", f"{'/'.join(parts)}/{name} already exists")
+    temp = folder / temp_name
+
+    changed = DecisionRefused(
+        "unsafe_target", f"{'/'.join(parts)}/ changed while the note was being written: nothing "
+        "was written; an empty temporary file may remain where the folder pointed")
+
+    def still_inside(fd: int) -> None:
+        """Second review of #75, N2: the folder is again the checked one, and the file just
+        opened is the name inside it (same device and file number), before any byte."""
+        try:
+            again = _capture_dir(root, parts)
+        except DecisionRefused:
+            again = None
+        if again != folder:
+            raise changed
+        try:
+            opened, named = os.fstat(fd), temp.lstat()
+        except OSError:
+            raise changed from None
+        if not opened.st_ino or not stat.S_ISREG(named.st_mode) or (
+                (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)):
+            raise changed  # a file system without file numbers cannot tell: refused too
+
+    identity = _write_temp(temp, data, before_writing=still_inside)
+    try:
+        _publish(folder, temp, target, identity)
+    except (DecisionRefused, DecisionUncertain):
+        _drop_temp(temp)  # never raises
+        raise
+    if not _drop_temp(temp):
+        raise DecisionUncertain(
+            f"the capture is published but its temporary file {'/'.join(parts)}/{temp_name} "
+            "cannot be removed (another program may hold it open)")
+    return "/".join((*parts, name))
+
+
+# The last folders of a capture's place that the writer may create: `sessions/` and
+# `harness/` of a project, `daily/` and `harness/`.
+_CREATABLE = 2
+
+
+def _capture_dir(root: Path, parts: tuple[str, ...]) -> Path | int:
+    """`root/<parts>` when every folder of it is a real one exactly so named; the index of the
+    first missing folder when it is one of the last _CREATABLE; DecisionRefused otherwise.
+    Creates nothing."""
+    current = root
+    for depth, part in enumerate(parts):
+        here = "/".join(parts[:depth]) or "the vault root"
+        try:
+            names = os.listdir(current)
+        except OSError:
+            raise DecisionRefused("unsafe_target", f"{here} cannot be listed") from None
+        variants = [entry for entry in names if entry.casefold() == part.casefold()]
+        if not variants:
+            if depth >= len(parts) - _CREATABLE:
+                return depth
+            raise DecisionRefused("unsafe_target",
+                                  f"{'/'.join(parts[:depth + 1])}/ does not exist")
+        if variants != [part]:
+            raise DecisionRefused("unsafe_target",
+                                  f"{here} has a folder named like {part}/ in other case")
+        folder = current / part
+        refused = DecisionRefused(
+            "unsafe_target", f"{'/'.join(parts[:depth + 1])}/ is a link, a junction or not a "
+            "real folder inside the vault")
+        try:
+            info = folder.lstat()
+            if folder.is_symlink() or folder.is_junction() or not stat.S_ISDIR(info.st_mode):
+                raise refused
+            real = folder.resolve(strict=True)
+        except OSError:
+            raise refused from None
+        if real != root.joinpath(*parts[:depth + 1]) or not is_within(real, root):
+            raise refused
+        current = folder
+    return current
 
 
 def reconcile_decision(root: Path, ident: str, content_sha256: str, temp_name: str) -> str:
@@ -380,14 +512,25 @@ def _exists(path: Path) -> bool:
     return True
 
 
-def _write_temp(temp: Path, data: bytes) -> tuple[int, int]:
-    """Exclusive creation (never opens an existing file or link), all bytes, fsync."""
+def _write_temp(temp: Path, data: bytes,
+                before_writing: Callable[[int], None] | None = None) -> tuple[int, int]:
+    """Exclusive creation (never opens an existing file or link), all bytes, fsync.
+    `before_writing(fd)` runs once the file exists and before any byte is written: if it
+    raises, nothing is written and the name in the folder is removed (memory-capture, reviews
+    of #75, B5 and N2)."""
     flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
              | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_CLOEXEC", 0))
     try:
         fd = os.open(temp, flags, 0o644)
     except OSError:
         raise DecisionRefused("write_failed", "the temporary file cannot be created") from None
+    if before_writing is not None:
+        try:
+            before_writing(fd)
+        except DecisionRefused:
+            os.close(fd)
+            _drop_temp(temp)
+            raise
     try:
         view = memoryview(data)
         while view:
@@ -405,8 +548,10 @@ def _write_temp(temp: Path, data: bytes) -> tuple[int, int]:
     return info.st_dev, info.st_ino
 
 
-def _publish(root: Path, temp: Path, target: Path, identity: tuple[int, int]) -> None:
-    """Give the written file its final name; fails, never replaces, if the name exists."""
+def _publish(folder: Path, temp: Path, target: Path, identity: tuple[int, int]) -> None:
+    """Give the written file its final name; fails, never replaces, if the name exists.
+    `folder` is the checked folder the name must really be in (memory-capture D6: it may be
+    nested now, so it is given, no longer deduced from the root)."""
     try:
         os.link(temp, target)
     except FileExistsError:
@@ -425,7 +570,7 @@ def _publish(root: Path, temp: Path, target: Path, identity: tuple[int, int]) ->
         raise DecisionUncertain("the published note cannot be checked") from None
     if (info.st_dev, info.st_ino) != identity:
         raise DecisionUncertain("the published name is not the file written")
-    if real.parent != root / target.parent.name:
+    if real.parent != folder:
         # The folder was swapped for a link after it was checked: take our file back out.
         _take_back(target)
 
@@ -466,3 +611,4 @@ def _drop_temp(temp: Path) -> bool:
     except OSError:
         return False
     return True
+

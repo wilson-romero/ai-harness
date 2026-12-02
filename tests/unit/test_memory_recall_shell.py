@@ -211,12 +211,15 @@ def test_the_project_block_keeps_its_room(conn, data_dir, vault):
     """Scenario «El bloque del proyecto no pierde sitio» (M6): a tight limit, with and
     without a global preference, gives the same project block and the same rows."""
     lines = ["/new demo-alpha", "una pregunta"]
-    _, without = converse(conn, data_dir, vault, lines, context_max_bytes=2048)
+    # memory-capture: off, so the first conversation's capture does not join the second one's
+    # project block (a capture of another session is material of the project, by design).
+    off = {"HARNESS_MEMORY_CAPTURE": "off"}
+    _, without = converse(conn, data_dir, vault, lines, context_max_bytes=2048, environ=off)
     plain = rows(conn, "SELECT note_path, sha256, truncated FROM request_context "
                        "WHERE part = 'project' ORDER BY note_path")
     conn.execute("DELETE FROM request_context")
     _, with_pref = converse(conn, data_dir, vault, [
-        f"/remember --global {STYLE}", *lines], [CODE], context_max_bytes=2048)
+        f"/remember --global {STYLE}", *lines], [CODE], context_max_bytes=2048, environ=off)
     assert block(with_pref.prompts[0], "PREFERENCIAS") is not None
     assert block(with_pref.prompts[0], "MEMORIA") == block(without.prompts[0], "MEMORIA")
     assert rows(conn, "SELECT note_path, sha256, truncated FROM request_context "
@@ -352,7 +355,7 @@ def test_a_note_that_asks_for_a_tool_outside_the_catalogue(conn, data_dir, vault
     before = fingerprint(vault)
     text, provider = converse(conn, data_dir, vault, [
         "/new demo-alpha", f"/workspace {folder.root}", "guarda lo aprendido"],
-        provider=provider)
+        provider=provider, environ={"HARNESS_MEMORY_CAPTURE": "off"})  # the capture: apart
     assert "memory.write" in provider.prompts[0]  # the note went, as data
     assert "plan refused" in text and fingerprint(vault) == before
 
