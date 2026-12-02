@@ -18,11 +18,16 @@ or `daily/`: the tables below were narrowed by hand to count its primitives too 
 `os.mkdir`, one call each of `_write_temp` and `_publish`, two of `_drop_temp`). Since
 memory-curator (slice D2) it also writes, via `write_digest` and with no box, one digest note
 per closed session directly in that capture folder, never creating one: narrowed by hand the
-same way (no `os.mkdir`, one call each of `_write_temp` and `_publish`, two of `_drop_temp`,
-and one `_drop_temp` in `drop_digest_temp`, which removes only its own hidden temporary name
-after a pass that died); it is still one module with the same primitives. Any other primitive in that file, or any write primitive in any
-other file of the package, still fails. A second test keeps the exemption list to that one file, and a third runs a `memory`
-command in a fresh process and checks that the writer was never imported.
+same way (no `os.mkdir`, and one `_drop_temp` in `drop_digest_temp`, which removes only its
+own hidden temporary name after a pass that died); it is still one module with the same
+primitives. Since the review of #86 (item 6) the capture and the digest share one
+publication, `_write_new` (one call each of `_write_temp` and `_publish`, two of
+`_drop_temp`), and neither calls a writing helper itself. Any other primitive in that file, or
+any write primitive in any other file of the package, still fails. A second test keeps the
+exemption list to that one file, and a third runs a `memory` command in a fresh process and
+checks that the writer was never imported. Since the review of #86 (item 4) the two flows that
+call a writer (`capture_flow`, `curation_flow`) are held to the same allowlist with no
+exemption, and may import from the writer only the names they use.
 
 Since the review of #79 (item 4) a callable that writes or runs SQL is refused when it is taken
 as a value or fetched by name (`run = conn.execute`, `_w = open`, `getattr(conn, "execute")`,
@@ -409,6 +414,90 @@ def test_the_plan_and_the_command_hold_no_sql_that_writes():
     assert sql_writes(_curate_command_source()) == []
 
 
+# -- review of #86, item 4: the flows that call a writer write nothing else in the vault --------
+#
+# `harness/capture_flow.py` and `harness/curation_flow.py` live outside `harness/memory/` (they
+# open the database and its key, and write SQLite in the DATA folder). In the vault they write
+# only through the one writer they import by name: `write_capture`; `write_digest` and
+# `drop_digest_temp`. They are held to the memory package's allowlist with no exemption, plus
+# the modules they need and, for a `from` import outside it, the exact names: any write
+# primitive in them (`.write_text()`, `os.link`, `open(..., "w")`, `shutil`) fails, and so
+# does a writer of the vault they were not given. With `test_the_plan_of_a_pass_has_no_write_
+# path`, "the curator's only new write is `write_digest`" holds by structure.
+FLOWS = {
+    "harness/capture_flow.py": (
+        frozenset({"hmac", "sqlite3"}),
+        {"harness.core.contracts": {"Session"}, "harness.mcp.audit": {"args_key"},
+         "harness.memory": {"capture"}, "harness.storage.database": {"transaction", "utc_now"},
+         "harness.memory.decisions": {"DecisionRefused", "DecisionUncertain", "temp_name_for",
+                                      "write_capture"}}),
+    "harness/curation_flow.py": (
+        frozenset({"hmac", "sqlite3", "time"}),
+        {"harness": {"curation_plan"}, "harness.mcp.audit": {"args_key"},
+         "harness.memory": {"curator"}, "harness.storage.database": {"transaction"},
+         "harness.memory.decisions": {"DecisionRefused", "DecisionUncertain", "drop_digest_temp",
+                                      "temp_name_for", "write_digest"}}),
+}
+
+
+def flow_problems(source: str, extra: frozenset[str],
+                  names: dict[str, set[str]]) -> list[str]:
+    """`check_source`, strict, with `extra` modules allowed, and every `from M import` of a
+    module in `names` limited to those names (a module of the allowlist too: the vault
+    writer's)."""
+    problems = check_source(source, extra | frozenset(names), strict=True)
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module in names:
+            problems += [f"{node.lineno}: from {node.module} import {alias.name}"
+                         for alias in node.names if alias.name not in names[node.module]]
+        elif isinstance(node, ast.Import):
+            problems += [f"{node.lineno}: import {alias.name}" for alias in node.names
+                         if alias.name in names]
+    return problems
+
+
+@pytest.mark.parametrize("relative", sorted(FLOWS))
+def test_a_flow_that_calls_a_writer_has_no_other_write_path(relative):
+    extra, names = FLOWS[relative]
+    assert flow_problems(_source(relative), extra, names) == []
+
+
+FLOW_MUTATIONS = [
+    # The review's mutant: a second note written where a dead pass's row is resolved.
+    ("harness/curation_flow.py",
+     "            _finish_digest(conn, ident, \"refused\", \"write_failed\", moment)\n",
+     "            (root / 'daily' / 'nota-extra.md').write_text('x')\n"
+     "            _finish_digest(conn, ident, \"refused\", \"write_failed\", moment)\n"),
+    ("harness/curation_flow.py",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n"
+     "    os.link(folder[0], folder[1])\n"),
+    ("harness/curation_flow.py",
+     "    write_digest,\n)\n",
+     "    write_digest,\n    write_capture,\n)\n"),
+    ("harness/curation_flow.py",
+     "import hmac\n",
+     "import hmac\nimport shutil\n"),
+    ("harness/capture_flow.py",
+     "import hmac\n",
+     "import hmac\nimport os\n"),
+    ("harness/capture_flow.py",
+     "    write_capture,\n)\n",
+     "    write_capture,\n    write_note,\n)\n"),
+]
+
+
+@pytest.mark.parametrize(("relative", "old", "new"), FLOW_MUTATIONS)
+def test_the_flow_oracle_says_no_to_a_write(relative, old, new):
+    source = _source(relative)
+    assert source.count(old) == 1, "the mutation no longer applies: update it"
+    extra, names = FLOWS[relative]
+    mutated = source.replace(old, new)
+    if "import os\n" in new:  # `os` is allowed for reading: what it is used for is checked
+        mutated += "\n\ndef _x(p):\n    os.unlink(p)\n"
+    assert flow_problems(mutated, extra, names) != []
+
+
 PLAN_AT = "    rows = capture_rows(conn)\n"
 COMMAND_AT = "    if conn is None:\n"
 WRITES = [
@@ -505,16 +594,15 @@ WRITER_CALLS = {
     ("_write_temp", "_drop_temp"): 3,  # memory-capture B5: also when the folder changed
     ("_publish", "_take_back"): 1,
     ("reconcile_decision", "_drop_temp"): 1,
-    # memory-capture D6: the same publication as `write_note`, in the checked capture folder.
-    ("write_capture", "_write_temp"): 1,
-    ("write_capture", "_publish"): 1,
-    ("write_capture", "_drop_temp"): 2,
-    # memory-curator D4, slice D2 (task 2.2, narrowed by hand): the session digest, the same
-    # publication in a capture folder that already exists (no `os.mkdir`: it is never
-    # created), and the removal of its own temporary file after a pass that died.
-    ("write_digest", "_write_temp"): 1,
-    ("write_digest", "_publish"): 1,
-    ("write_digest", "_drop_temp"): 2,
+    # memory-capture D6 and memory-curator D4 (slice D2, task 2.2, narrowed by hand): the
+    # capture and the session digest share ONE publication, the same as `write_note`'s, in the
+    # checked capture folder (review of #86, item 6): `write_capture` and `write_digest` call
+    # `_write_new` and no writing helper themselves; a digest's folder is never created (no
+    # `os.mkdir` in `write_digest`). And the removal of a digest's own temporary file after a
+    # pass that died.
+    ("_write_new", "_write_temp"): 1,
+    ("_write_new", "_publish"): 1,
+    ("_write_new", "_drop_temp"): 2,
     ("drop_digest_temp", "_drop_temp"): 1,
 }
 
@@ -567,9 +655,15 @@ MUTATIONS = {
     ),
     # memory-capture D6: the same placements hold for the capture's write.
     "unlink every note while capturing": (
-        "    target = folder / name\n    if _exists(target):\n        raise DecisionRefused(\"conflict\", f\"{'/'.join(parts)}",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
         "    for stale in sorted(root.rglob('*.md')):\n        stale.unlink()\n"
-        "    target = folder / name\n    if _exists(target):\n        raise DecisionRefused(\"conflict\", f\"{'/'.join(parts)}",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
+    ),
+    # Review of #86, item 6: a writing helper called by a writer itself, beside the shared one.
+    "a writing helper called by the capture itself": (
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
+        "    _drop_temp(folder / name)\n"
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
     ),
     "a second mkdir while capturing": (
         "    folder = _capture_dir(root, parts)\n    for _ in range(_CREATABLE):",
@@ -581,9 +675,9 @@ MUTATIONS = {
         "        folder = current / part\n        os.mkdir(folder)\n",
     ),
     "publish a capture twice": (
-        "        _publish(folder, temp, target, identity)\n    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises\n",
+        "        _publish(folder, temp, target, identity)\n    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises; the note was not published\n",
         "        _publish(folder, temp, target, identity)\n        _publish(folder, temp, folder / 'x.md', identity)\n"
-        "    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises\n",
+        "    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises; the note was not published\n",
     ),
     "mkdir elsewhere": (
         "def _exists(path: Path) -> bool:\n",
@@ -606,9 +700,9 @@ MUTATIONS = {
         "    os.mkdir(root / 'otra')\n",
     ),
     "publish a digest twice": (
-        "        _publish(folder, temp, target, identity)\n    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises; the digest was not published\n",
-        "        _publish(folder, temp, target, identity)\n        _publish(folder, temp, folder / 'x.md', identity)\n"
-        "    except (DecisionRefused, DecisionUncertain):\n        _drop_temp(temp)  # never raises; the digest was not published\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"digest\")\n",
+        "    _publish(folder, folder / temp_name, folder / 'x.md', (0, 0))\n"
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"digest\")\n",
     ),
     "drop any file after a pass that died": (
         "    if not isinstance(folder, Path):\n        return True\n    return _drop_temp(folder / temp_name)\n",

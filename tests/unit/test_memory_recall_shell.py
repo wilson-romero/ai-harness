@@ -500,6 +500,7 @@ def test_a_changed_note_of_another_project_says_nothing(conn, data_dir, vault):
     # The preference's own warning (memory-curator's `/status` line also counts captures
     # "changed outside the harness": a different line, not this warning).
     assert "preference changed outside the harness" not in other
+    assert "was a preference and changed outside the harness" not in other
     same, _ = converse(conn, data_dir, vault, ["/new demo-alpha", "una pregunta", "/status"])
     assert "preference changed outside the harness" in same
 
