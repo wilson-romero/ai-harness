@@ -26,8 +26,9 @@ markers = [
     "ea: needs Enterprise Architect installed and licensed",
     "copilot: needs an authorised Copilot Web session",
     "edge: launches the installed Microsoft Edge against local synthetic pages",
-    # A wall-clock bound on CPU work the test itself does (linear-time guards), or a pty.fork()
-    # (unsafe from an xdist worker, which has threads). scripts/verify.sh and CI run the rest
+    # A wall-clock bound on CPU work the test itself does (linear-time guards), a state the test
+    # must see within a fraction of a second (a box before it arms), or a pty.fork() (unsafe
+    # from an xdist worker, which has threads). scripts/verify.sh and CI run the rest
     # with pytest-xdist and these afterwards, one at a time, in a plain pytest.
     "serial: must not share the CPU with other tests or run inside a pytest-xdist worker",
 ]

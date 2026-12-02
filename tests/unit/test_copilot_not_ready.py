@@ -77,6 +77,7 @@ async def seen(fake):
     return text, time.monotonic() - started
 
 
+@pytest.mark.serial
 async def test_a_page_that_answers_is_described_by_structure_only():
     editor = Element(count=1, visible=True, enabled=False)
     text, took = await seen(turn(editor, Element(count=3)))
@@ -88,12 +89,14 @@ async def test_a_page_that_answers_is_described_by_structure_only():
 
 @pytest.mark.parametrize("hang", [("is_enabled",), ("count",)],
                          ids=["editor_removed_between_checks", "busy_renderer"])
+@pytest.mark.serial
 async def test_reads_that_do_not_answer_end_within_a_second(hang):
     text, took = await seen(turn(Element(hang=hang), Element(count=1)))
     assert text.endswith("; the page could not be read") and "ended by" in text
     assert took < 1.5
 
 
+@pytest.mark.serial
 async def test_no_time_left_reads_nothing_and_never_extends_the_deadline():
     """With nothing left before the request's deadline nothing is read; with 0.4 s left the
     reads get half of it, never the whole."""

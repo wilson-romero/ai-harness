@@ -109,6 +109,7 @@ def test_url_look_alikes_are_unchanged(text):
     assert result.text == text and result.count == 0
 
 
+@pytest.mark.serial
 def test_the_url_pattern_is_linear():
     import time
 

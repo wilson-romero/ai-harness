@@ -236,6 +236,7 @@ async def test_harness_lines_never_start_with_the_prefix(conn, data_dir):
     "-----BEGIN " * (1 << 16),
     "‮" * (1 << 20),
 ])
+@pytest.mark.serial
 def test_one_mebibyte_of_adversarial_text_is_linear(adversarial):
     started = time.monotonic()
     foreign_lines(adversarial)
@@ -243,6 +244,7 @@ def test_one_mebibyte_of_adversarial_text_is_linear(adversarial):
     assert time.monotonic() - started < 5.0
 
 
+@pytest.mark.serial
 async def test_one_mebibyte_answer_through_the_conversation(conn, data_dir):
     started = time.monotonic()
     await _answer(conn, data_dir, ("\x1b[31m" + "ab\n") * (1 << 18))
