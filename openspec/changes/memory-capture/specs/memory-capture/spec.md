@@ -60,8 +60,8 @@ Todo texto de la nota SHALL pasar por la limpieza de controles, el redactor de c
 - **THEN** la nota no contiene ni el valor ni el token, y «Metadatos» cuenta lo retenido y lo enmascarado
 
 #### Scenario: Nombres en español
-- **WHEN** la respuesta tiene las líneas `contraseña: Hunter2024!`, `clave: Hunter2024`, `- clave_api=abc123def` y `la clave del éxito es la constancia`
-- **THEN** las tres primeras quedan retenidas y la última se escribe tal cual
+- **WHEN** la respuesta tiene las líneas `contraseña: Hunter2024!`, `**Contraseña:** Hunter2024`, `1. clave: Hunter2024`, `- clave_api=abc123def`, `la clave del éxito es la constancia`, `Contraseña: obligatoria en todos los formularios nuevos`, `Clave: «idempotencia»` y `clave=valor`
+- **THEN** las cuatro primeras quedan retenidas y las otras se escriben tal cual
 
 #### Scenario: Una regla con espacios
 - **WHEN** la respuesta tiene una línea `- - -`, `* * *` o `_ _ _`
@@ -128,11 +128,15 @@ La captura SHALL escribir solo con el escritor del vault (fichero temporal ocult
 - **THEN** no se escribe nada y la captura acaba en `unsafe_target`
 
 ### Requirement: El camino se comprueba otra vez antes de escribir
-El camino de la carpeta de captura SHALL comprobarse otra vez tras crear cada carpeta que faltaba y tras crear el temporal, antes de escribir en él un byte; si cambió, el temporal vacío SHALL borrarse y nada SHALL escribirse.
+El camino de la carpeta de captura SHALL comprobarse otra vez tras crear cada carpeta que faltaba y tras crear el temporal; antes de escribir en él un byte, el fichero abierto SHALL ser el que lleva ese nombre en la carpeta comprobada. Si no, nada SHALL escribirse en él.
 
 #### Scenario: La carpeta cambia antes de escribir
 - **WHEN** la carpeta de captura se cambia por un enlace justo después de crear el temporal
 - **THEN** ningún byte de la nota se escribe fuera del vault y la captura acaba en `unsafe_target`
+
+#### Scenario: La carpeta cambia y vuelve
+- **WHEN** la carpeta de captura se cambia por un enlace justo antes de crear el temporal y se devuelve justo después
+- **THEN** el temporal que quedó al otro lado está vacío, la captura acaba en `unsafe_target` y el aviso dice que puede quedar un temporal vacío
 
 ### Requirement: Dos conversaciones a la vez
 Dos conversaciones que capturan en el mismo vault SHALL escribir cada una su fichero completo; ninguna SHALL sustituir, cortar ni mezclar el de la otra.
