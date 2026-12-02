@@ -89,17 +89,39 @@ def keyed(key: bytes, domain: bytes, data: bytes) -> str:
 # -- the database, read only ---------------------------------------------------------------------
 
 
+def _has_table(conn: Any, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                        (name,)).fetchone() is not None
+
+
+def _has_column(conn: Any, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(
+        "SELECT * FROM pragma_table_info(?)", (table,)).fetchall())
+
+
 def capture_rows(conn: Any) -> list[CaptureRow]:
-    rows = conn.execute(
-        "SELECT capture_id, session_id, turn, state, path_hmac, content_hmac, created_at, "
-        "archived FROM memory_captures ORDER BY created_at, capture_id").fetchall()
+    """The capture rows. The dry run opens the database read-only and never migrates it
+    (review of #79, item 1): before migration 023 there are none, and before 024 no capture
+    has been archived."""
+    if not _has_table(conn, "memory_captures"):
+        return []
+    if _has_column(conn, "memory_captures", "archived"):
+        rows = conn.execute(
+            "SELECT capture_id, session_id, turn, state, path_hmac, content_hmac, created_at, "
+            "archived FROM memory_captures ORDER BY created_at, capture_id").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT capture_id, session_id, turn, state, path_hmac, content_hmac, created_at, "
+            "'no' FROM memory_captures ORDER BY created_at, capture_id").fetchall()
     return [CaptureRow(row[0], row[1], int(row[2]), row[3], row[4], row[5],
                        datetime.fromisoformat(row[6]), row[7]) for row in rows]
 
 
 def digested_captures(conn: Any) -> set[str]:
     """Captures that an applied digest already comes from (a second digest takes only the
-    session's newer captures, D4)."""
+    session's newer captures, D4). Before migration 024 there are none."""
+    if not _has_table(conn, "memory_curation_sources"):
+        return set()
     rows = conn.execute(
         "SELECT s.capture_id FROM memory_curation_sources AS s JOIN memory_curations AS c "
         "ON c.curation_id = s.curation_id WHERE c.kind = 'digest' AND c.state = 'applied'"

@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -296,11 +297,25 @@ def test_the_curate_command_has_no_write_path():
     assert check_source(_curate_command_source(), CURATE_COMMAND_EXTRA) == []
 
 
+# Review of #79, item 1: these create, repair or migrate what is in the DATA folder.
+DATA_WRITERS = frozenset({"open_database", "connect", "migrate", "args_key", "transaction",
+                          "NamedLock", "private_dir", "private_file", "recover_stale"})
+
+
+def test_the_curate_command_names_nothing_that_changes_the_data_folder():
+    tree = ast.parse(textwrap.dedent(_curate_command_source()))
+    named = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    named |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    named |= {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+              for a in n.names}
+    assert named & DATA_WRITERS == set()
+
+
 @pytest.mark.parametrize(("where", "old", "new"), [
     # M8: an append in the command.
-    ("command", "    conn = open_database(settings.data_dir)\n",
+    ("command", "    conn = open_read_only(settings.data_dir)\n",
      "    open(root / 'Memoria' / 'contexto-reciente.md', 'a')\n"
-     "    conn = open_database(settings.data_dir)\n"),
+     "    conn = open_read_only(settings.data_dir)\n"),
     ("plan", "    rows = capture_rows(conn)\n",
      "    rows = capture_rows(conn)\n    open(root / 'Memoria' / 'contexto-reciente.md', 'ab')\n"),
     ("plan", "    rows = capture_rows(conn)\n",
@@ -598,10 +613,13 @@ def test_no_memory_command_writes_outside_the_data_dir(cli, vault, tmp_path, dat
         ("ask", session_id, "Resume el contexto", "--project", "demo-alpha"),
     ]
     for command in commands:
+        data_before = fingerprint(data_dir)
         code, _, err = cli(*command, **env)
         assert code == 0, (command, err)
         assert fingerprint(vault) == vault_before, command
         assert _outside_data(tmp_path, data_dir) == tree_before, command
+        if command[0] == "memory":  # review of #79, item 1: the DATA folder too
+            assert fingerprint(data_dir) == data_before, command
 
 
 # -- 7.6 the behavioural oracle: an approved run adds exactly one file, whatever the input --------

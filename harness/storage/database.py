@@ -53,6 +53,28 @@ def connect(data_dir: Path) -> sqlite3.Connection:
         pause = min(pause * 2, 0.25)
 
 
+def open_read_only(data_dir: Path) -> sqlite3.Connection | None:
+    """The local database for a command that must change nothing (memory-curator D1, review
+    of #79), or None when there is none. No folder or file is created, no migration runs and
+    no lock file is made.
+
+    A database closed cleanly has no `-wal` file: everything is in the main file, which is
+    opened `immutable` so that SQLite does not create `-wal` and `-shm` beside it (a plain
+    read-only open in WAL mode does). Its limit, said: a process that starts writing during
+    this read is not seen, and the read is of the state at the open. When a `-wal` file is
+    there (another process has the database open, or one ended without closing), the open is
+    a plain read-only one that sees that process's commits; SQLite may then touch the
+    existing `-shm` as any reader does."""
+    path = data_dir / DATABASE_NAME
+    if not path.is_file():
+        return None
+    wal = path.with_name(path.name + "-wal")
+    mode = "mode=ro" if wal.exists() else "mode=ro&immutable=1"
+    conn = sqlite3.connect(f"{path.as_uri()}?{mode}", uri=True, autocommit=True, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[None]:
     conn.execute("BEGIN IMMEDIATE")

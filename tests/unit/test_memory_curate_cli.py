@@ -73,3 +73,97 @@ def test_without_a_machine_it_says_nothing_would_be_written(cli, data_dir, vault
     code, out, _ = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault))
     assert code == 0 and "HARNESS_MEMORY_MACHINE is not set or not valid" in out
     assert "would write 0 digest(s)" in out
+
+
+# -- review of #79, item 1: a dry run changes nothing in the DATA folder either ----------------
+#
+# The dry run reads the key without creating or replacing it, opens the database read-only
+# without migrating it (and without SQLite's `-wal`/`-shm` when the database was closed
+# cleanly), and takes no lock. A missing or damaged key means no capture can be verified: it
+# says so and stops with a non-zero exit.
+
+KEY = ("keys", "mcp-args.key")
+
+
+def test_the_dry_run_leaves_the_data_folder_as_it_was(cli, data_dir, vault):
+    captures(data_dir, vault)
+    before = fingerprint(data_dir)
+    code, _, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert code == 0, err
+    assert fingerprint(data_dir) == before
+
+
+def test_a_damaged_key_is_said_and_never_replaced(cli, data_dir, vault):
+    captures(data_dir, vault)
+    data_dir.joinpath(*KEY).write_bytes(b"shortkey")
+    before, vault_before = fingerprint(data_dir), fingerprint(vault)
+    code, out, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert code == 1
+    assert "the key of this data folder is damaged: no capture can be verified" in err
+    assert "digest" not in out
+    assert fingerprint(data_dir) == before and fingerprint(vault) == vault_before
+
+
+def test_a_missing_key_is_said_and_never_created(cli, data_dir, vault):
+    captures(data_dir, vault)
+    data_dir.joinpath(*KEY).unlink()
+    before = fingerprint(data_dir)
+    code, _, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert code == 1 and "the key of this data folder is missing" in err
+    assert fingerprint(data_dir) == before
+
+
+def test_without_a_database_nothing_is_created(cli, data_dir, vault):
+    assert not data_dir.exists()
+    code, out, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert code == 0, err
+    assert "no database in the data folder" in out
+    assert not data_dir.exists()
+
+
+def test_a_database_at_023_is_read_and_not_migrated(cli, data_dir, vault, tmp_path):
+    from harness.storage.database import connect, migrate
+    from tests.unit.test_migrations import _shipped
+
+    conn = connect(data_dir)
+    try:
+        migrate(conn, _shipped(tmp_path, 23))
+        held = new_session(conn)
+        make_capture(conn, data_dir, vault, held, message="una pregunta bastante larga")
+        then = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        with transaction(conn):
+            conn.execute("UPDATE memory_captures SET created_at = ?", (then,))
+    finally:
+        conn.close()
+    before = fingerprint(data_dir)
+    code, out, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert code == 0, err
+    assert "would write 1 digest(s)" in out
+    assert fingerprint(data_dir) == before
+
+
+def test_while_another_process_holds_the_database_it_reads_its_commits(cli, data_dir, vault):
+    sessions = captures(data_dir, vault)
+    other = open_database(data_dir)  # keeps `-wal` there, as a live harness does
+    try:
+        then = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        with transaction(other):  # this commit stays in `-wal`, not yet in the main file
+            other.execute("UPDATE memory_captures SET created_at = ? WHERE session_id = ?",
+                          (then, str(sessions[2].session_id)))
+        assert (data_dir / "harness.sqlite3-wal").stat().st_size > 0
+        code, out, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault),
+                             **ENV)
+        assert code == 0, err
+        assert "would write 3 digest(s)" in out
+        assert other.execute("SELECT count(*) FROM memory_captures").fetchone()[0] == 5
+    finally:
+        other.close()
+
+
+def test_a_data_folder_with_sessions_and_no_capture_needs_no_key(cli, data_dir, vault):
+    open_database(data_dir).close()
+    before = fingerprint(data_dir)
+    code, out, err = cli("memory", "curate", "--dry-run", HARNESS_VAULT_ROOT=str(vault), **ENV)
+    assert code == 0, err
+    assert "would write 0 digest(s)" in out
+    assert fingerprint(data_dir) == before

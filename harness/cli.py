@@ -42,7 +42,7 @@ from harness.providers.registry import provider_factory
 from harness.shell.app import add_chat_parser, run_chat, stdio_is_terminal
 from harness.skills.commands import add_skill_parser, run_skill_command
 from harness.skills.engine import recover_runs
-from harness.storage.database import open_database
+from harness.storage.database import open_database, open_read_only
 from harness.text.safe_text import safe_foreign_text
 from harness.workspace.commands import add_workspace_parser, run_workspace_command
 
@@ -356,8 +356,9 @@ def _memory(args: argparse.Namespace) -> int:
     elif not args.dry_run:
         raise UsageError(f"memory {args.memory_command} only exists as --dry-run in this build")
 
-    # The memory commands only read the vault: they open no database and write nothing.
-    # They still refuse a data directory inside the vault, like `ask --project`, so that
+    # The memory commands only read the vault and write nothing. `search`, `context` and
+    # `maintain` open no database; `curate --dry-run` opens it read-only and never creates or
+    # migrates it, and reads the key without creating it (review of #79, item 1). They refuse a data directory inside the vault, like `ask --project`, so that
     # such a configuration is caught by any memory command, before it can be used to write.
     memory = load_memory_settings(os.environ)
     settings = Settings.from_env(os.environ)
@@ -461,25 +462,43 @@ def _context_summary(context: ProjectContext) -> None:
 
 def _curate_dry_run(settings: Settings, root: Path, machine_raw: str | None) -> int:
     """`memory curate --dry-run` (memory-curator, slice D1): the plan of a pass of the curator,
-    read-only. Unlike the other memory commands it opens the database, because only the rows
+    read-only. Unlike the other memory commands it reads the database, because only the rows
     of `memory_captures` and the local key say which captures are the harness's own and
-    intact; it reads them and never writes in the vault. There is no session open in this
-    process, so every session whose last capture is old enough and has no pending row counts
-    as closed."""
+    intact. There is no session open in this process, so every session whose last capture is
+    old enough and has no pending row counts as closed.
+
+    What it may do to the data folder (review of #79, item 1): nothing. The key is read and
+    never created or replaced; the database is opened read-only and never created or migrated
+    (the plan needs only migration 023's `memory_captures`; it reads 024's tables when they
+    are there); no lock is taken. No database means nothing was ever captured. A missing or
+    damaged key means no capture can be verified: the command says so and stops."""
     from datetime import UTC, date, datetime
 
-    from harness.curation_plan import dry_run_lines, plan_pass
-    from harness.mcp.audit import args_key
+    from harness.curation_plan import capture_rows, dry_run_lines, plan_pass
+    from harness.mcp.audit import KeyUnavailable, read_args_key
     from harness.memory.remember import RememberRefused, check_machine
 
     try:
         machine: str | None = check_machine(machine_raw)
     except RememberRefused:
         machine = None
-    conn = open_database(settings.data_dir)
+    conn = open_read_only(settings.data_dir)
+    if conn is None:
+        print("curate: no database in the data folder: nothing was ever captured")
+        print("curate: dry run, nothing in the vault was changed", file=sys.stderr)
+        return EXIT_OK
     try:
-        plan = plan_pass(conn, root, args_key(settings.data_dir), machine=machine,
-                         open_session=None, now=datetime.now(UTC), today=date.today())
+        try:
+            key = read_args_key(settings.data_dir)
+        except KeyUnavailable as exc:
+            if exc.reason == "missing" and not capture_rows(conn):
+                key = b""  # nothing was ever captured: no row to verify, every file `unknown`
+            else:
+                print(f"error: {exc}: no capture can be verified; nothing was read or changed",
+                      file=sys.stderr)
+                return EXIT_ERROR
+        plan = plan_pass(conn, root, key, machine=machine, open_session=None,
+                         now=datetime.now(UTC), today=date.today())
     finally:
         conn.close()
     for line in dry_run_lines(plan):
