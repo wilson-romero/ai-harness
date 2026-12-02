@@ -98,16 +98,51 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
         request.getfixturevalue("edge_ready")
 
 
+class ClipboardGuard:
+    """The clipboard's runner under test: it runs a tool only when `locate` finds it inside
+    the suite's own temporary folders (a test's planted program); a tool found anywhere else
+    (a real `pbcopy`, `clip`, `wl-copy`, `xclip`, or any tool added to the table later) is
+    never started: the call raises and the test fails at teardown, even where a caller (a
+    screen worker) swallows the error. Same parameters as the real runner."""
+
+    def __init__(self, real: Callable, allowed: Path) -> None:
+        self.real, self.allowed, self.reached = real, allowed, []
+
+    def __call__(self, tool, data, search, refused):
+        from harness.memory.paths import is_within
+        from harness.shell import clipboard
+
+        if tool in clipboard.TOOLS and isinstance(search, clipboard.Search):
+            program = clipboard.locate(tool, search, refused)
+            if program is not None and not all(
+                    is_within(path, self.allowed)
+                    for path in (program, Path(os.path.realpath(program)))):
+                self.reached.append(str(program))
+                raise AssertionError(f"a test reached a real clipboard tool: {program}")
+        return self.real(tool, data, search, refused)
+
+
 @pytest.fixture(autouse=True)
 def _no_real_clipboard(monkeypatch: pytest.MonkeyPatch,
-                       tmp_path_factory: pytest.TempPathFactory) -> None:
-    """No test reaches the system's clipboard (shell-tui D7): `pbcopy` is looked for in an
-    empty folder, never /usr/bin, and `clip` needs a SYSTEMROOT, which no test's search takes
-    from the real environment on POSIX. A test that plants its own tool says so."""
+                       tmp_path_factory: pytest.TempPathFactory) -> Iterator[ClipboardGuard]:
+    """No test reaches the system's clipboard (shell-tui D7), on any system: the module's
+    runner is replaced by `ClipboardGuard`, which starts a tool only from the suite's own
+    temporary folders, whatever its kind in the table (second review of #80: `wl-copy` and
+    `xclip` were looked up on the real PATH). `pbcopy` and `clip` are also looked for in
+    empty folders, never /usr/bin or the SYSTEMROOT of the environment. SYSTEMROOT itself
+    stays: Windows needs it to start any process (Windows run 15: deleting it killed every
+    child with WinError 10106 and every Edge test)."""
     from harness.shell import clipboard
 
     monkeypatch.setattr(clipboard, "USR_BIN_DIR", str(tmp_path_factory.mktemp("no-usr-bin")))
-    monkeypatch.delenv("SYSTEMROOT", raising=False)
+    monkeypatch.setattr(clipboard, "SYSTEM_ROOT_DIR",
+                        str(tmp_path_factory.mktemp("no-system-root")))
+    allowed = Path(os.path.realpath(tmp_path_factory.getbasetemp()))
+    guard = ClipboardGuard(clipboard._run, allowed)
+    monkeypatch.setattr(clipboard, "_run", guard)
+    yield guard
+    if guard.reached:
+        pytest.fail(f"a test reached a real clipboard tool: {guard.reached}")
 
 
 @pytest.fixture(scope="session")

@@ -48,7 +48,7 @@ from tests.unit.test_workspace_run_loop import (  # noqa: F401 - `folder` is a f
     runs,
 )
 from tests.unit.test_workspace_shell import turn
-from tests.workspace_support import HOME_ENVIRON
+from tests.workspace_support import HOME_ENVIRON, run_environ
 
 PYTHON = Path(sys.executable)
 PATH = str(PYTHON.parent)
@@ -279,7 +279,7 @@ def root(folder, tmp_path):
 
 
 def _notice(root, argv, source="person"):
-    command = run.prepare(root, list(argv), cwd=None, timeout_s=5, environ={"PATH": PATH})
+    command = run.prepare(root, list(argv), cwd=None, timeout_s=5, environ=run_environ(PATH))
     request = run_flow.RunRequest(tuple(argv), source=source, source_label="x", output_to="y")
     notice = run_flow.header_lines(command, request, folder="f" * 64, approval_hash="h" * 64,
                                    expires="e", written=False,

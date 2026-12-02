@@ -21,13 +21,15 @@ from harness.workspace.server import Folder
 from harness.workspace.write_flow import Asker
 from tests.plan_support import rows
 from tests.shell_support import CODE, ScriptedTerminal
-from tests.workspace_support import HOME_ENVIRON
+from tests.workspace_support import HOME_ENVIRON, LOOKUP_ENVIRON, run_environ
 
 KEY = b"k" * 32
 SESSION = "00000000-0000-4000-8000-000000000002"
 PATH = str(Path(sys.executable).parent)
-ENVIRON = {"PATH": PATH, "HOME": "/home/demo", "GITHUB_TOKEN": "ghp_" + "d" * 36}
-MARK = "import pathlib, sys\npathlib.Path('ran.txt').write_text('yes')\nprint('ran')\n"
+ENVIRON = run_environ(PATH, HOME="/home/demo", GITHUB_TOKEN="ghp_" + "d" * 36)
+# Its output as bytes, never `print`: a text stream on Windows writes "\r\n" (one byte more).
+MARK = ("import pathlib, sys\npathlib.Path('ran.txt').write_text('yes')\n"
+        "sys.stdout.buffer.write(b'ran\\n')\n")
 
 
 @pytest.fixture
@@ -100,8 +102,11 @@ def test_the_box_shows_the_exact_command_and_says_there_is_no_sandbox(conn, data
     assert f"program: {Path(PATH, 'python')}" in box
     assert "(found on the PATH of the start)" in box
     assert f"cwd:     . in {work.resolve()}" in box
-    assert ("env:      HOME PATH, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 "
-            "PYTHONDONTWRITEBYTECODE=1; nothing else") in box
+    # Exactly the names this platform's start environment gives: HOME and PATH, and on
+    # Windows PATHEXT (`LOOKUP_ENVIRON`), which the lookup needs (Windows run 14, A).
+    copied = " ".join(["HOME", "PATH", *LOOKUP_ENVIRON])
+    assert (f"env:      {copied}, and TERM=dumb NO_COLOR=1 GIT_TERMINAL_PROMPT=0 "
+            "PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8:backslashreplace; nothing else") in box
     assert "GITHUB_TOKEN" not in box and "ghp_" not in box
     assert ("timeout 10 s, then its process group is ended (a program that leaves the group "
             "is not tracked); stdin closed") in box
@@ -149,7 +154,11 @@ def test_a_granted_box_runs_the_command_and_records_no_argument(conn, data_dir, 
     row = conn.execute("SELECT * FROM workspace_runs").fetchone()
     assert row["state"] == "completed" and row["approval"] == "granted"
     assert row["means"] == "code" and row["exit_code"] == 0 and row["stop_reason"] == "exit"
-    assert row["program"] == "python" and row["argv_items"] == 3 and row["source"] == "person"
+    # The file name as found, the extension included where the lookup added one (Windows:
+    # `python.EXE`, as PATHEXT spells it; Windows run 14, B): the product keeps what it ran.
+    found = run.find_on_path("python", entries=(PATH,), pathext=ENVIRON.get("PATHEXT", ""))
+    assert found is not None and row["program"] == found.name
+    assert row["argv_items"] == 3 and row["source"] == "person"
     assert len(row["argv_hmac"]) == 64 and len(row["cwd_hmac"]) == 64
     assert row["tree_ended"] == 1 and row["stdout_bytes"] == 4
     everything = " ".join(str(v) for v in tuple(row)) + " ".join(
