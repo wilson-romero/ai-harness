@@ -25,7 +25,7 @@ Resultado medido (mismo vault, mismas preguntas, `terms` tal cual): **recall@5 2
 
 ## Qué NO entra en el alcance
 
-- **Raíces de palabras** (stemmer), **embeddings** o **búsqueda semántica**, y cualquier **índice o estado en disco**: nada de eso entra. La búsqueda semántica queda escrita como mejora futura con su disparador (`design.md`, «Trabajo futuro»; `docs/security/known-debt.md` §23).
+- **Raíces de palabras** (stemmer), **embeddings** o **búsqueda semántica**, y cualquier **índice o estado en disco**: nada de eso entra. La búsqueda semántica queda escrita como mejora futura con su disparador (`design.md`, «Trabajo futuro»; `docs/security/known-debt.md` §24).
 - **Paráfrasis y preguntas en otro idioma** siguen fallando si el modelo no manda sinónimos y traducción (paráfrasis 8/16 con `terms` solos).
 - **La búsqueda de la persona por CLI** (`memory search`, `/memory`): sigue pidiendo todos los términos; su capacidad `memory-search` de `openspec/specs/` no cambia.
 - **La caché FTS5** para vaults grandes: escrita como deuda con su disparador (≈10 000 notas leídas por búsqueda), no se construye.
@@ -53,4 +53,4 @@ Ninguna de `openspec/specs/`. Delta sobre el change sin archivar `memory-recall`
 - **Código:** `harness/memory/tools.py` (palabras, BM25, orden, argumentos), `harness/text/fold.py` (el plegado, nuevo), `harness/text/credential_lines.py` (mira también la línea plegada), `harness/memory/search.py` (`_snippet` acepta un peso por línea y un tope; la CLI no cambia), `harness/memory_server.py` (dos argumentos y la descripción del catálogo), `harness/memory/recall.py` (una frase en la línea de memoria).
 - **Tests:** `tests/unit/test_memory_search_ranking.py` y `tests/unit/test_credential_lines_folded.py` nuevos; formas de 1 MiB plegadas en `tests/unit/test_credential_lines_linear.py`; `tests/security/test_memory_no_writes.py` admite `math` (a mano, comentado); en `tests/unit/test_memory_tools.py` cambian dos tests cuyo comportamiento cambia a propósito (AND → OR; el tope de palabras).
 - **Ninguna dependencia nueva, ninguna migración, ningún código de proveedor ni de navegador.**
-- **Documentación:** `docs/runbook/harness-funcional.md` («Buscar en la segunda memoria»), `SECURITY.md` (topes; lo oculto no cuenta para el orden), `docs/security/known-debt.md` (§22 instrucciones, §23 nueva).
+- **Documentación:** `docs/runbook/harness-funcional.md` («Buscar en la segunda memoria»), `SECURITY.md` (topes; lo oculto no cuenta para el orden), `docs/security/known-debt.md` (§22 instrucciones, §24 nueva).

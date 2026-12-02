@@ -82,7 +82,7 @@ La puntuación de una captura del harness SHALL contar tres cuartos, y a igual p
 - **THEN** las filas de `memory.search` `zorvex quilmar` son idénticas a las de antes, en el mismo orden
 
 ### Requirement: Lo oculto ocupa plaza en los topes del recorrido
-El recorrido elige las 2 000 capturas más recientes y como mucho 20 000 ficheros antes de abrir ninguno; una nota que luego se oculta (una captura de la sesión en curso, un nombre de secreto) SHALL ocupar una de esas plazas, y la cola de `memory.search` SHALL decir que el recorrido dejó notas fuera.
+El recorrido elige las 2 000 capturas más recientes y como mucho 20 000 ficheros antes de abrir ninguno; cualquier nota que el recorrido acepta y la búsqueda luego oculta (una captura de la sesión en curso, un nombre de secreto, un nombre de la lista cerrada de la carpeta de trabajo o una preferencia comprobada con `/recall prefs off`) SHALL ocupar una de esas plazas, y la cola de `memory.search` SHALL decir que el recorrido dejó notas fuera.
 
 #### Scenario: Una captura de la sesión en curso en el tope
 - **WHEN** el tope de capturas es 3, hay tres capturas visibles con `quilmar` y se añade una captura más nueva de la sesión en curso
