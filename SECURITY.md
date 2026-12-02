@@ -23,7 +23,7 @@ Las pruebas y los ejemplos usan solo datos sintéticos. Lo que se mide sobre un 
 
 2. **En `scripts/verify.sh`**, que es la puerta antes de un merge.
 3. **En GitHub**, con secret scanning y push protection activados en el repositorio.
-4. **En la integración continua** (`.github/workflows/ci.yml`), en cada PR, con sus reglas generales y **sin** la lista local de términos: esa lista nunca sale de la máquina del dueño. El workflow no usa secretos, tiene permisos de solo lectura y no sube artefactos.
+4. **En la integración continua** (`.github/workflows/ci.yml`), en cada PR, con sus reglas generales y **sin** la lista local de términos: esa lista nunca sale de la máquina del dueño. El workflow no usa secretos, tiene permisos de solo lectura y no sube artefactos. Corre la copia del script que trae el propio PR: atrapa errores propios, no es un control frente a un PR hostil desde un fork. El CLI de OpenSpec se instala con su versión fijada pero sin fijar sus dependencias (no tienen fichero de bloqueo), con `--ignore-scripts`.
 
 ### Lista local de términos
 
@@ -302,7 +302,7 @@ Lo que el harness garantiza:
 Lo que **no** garantiza:
 
 - **Lo que haga después otra herramienta.** El fichero se escribe con tu cuenta y sin aislamiento: `make`, `npm`, `pytest` o el Python de un entorno virtual no oculto (`venv/`, `env/`) pueden ejecutarlo más tarde. La caja lo avisa; el harness solo impide los ficheros que Python ejecuta por sí solo (arriba).
-- **Carreras con otro proceso.** Entre la última comprobación de identidad y la publicación quedan milisegundos en los que un proceso con tu cuenta puede cambiar la carpeta; no hay `openat` portable. No hay cerrojo entre dos harness: un cambio concurrente se detecta por hash, no se impide (deuda conocida 18).
+- **Carreras con otro proceso.** Entre la última comprobación de identidad y la publicación quedan milisegundos en los que un proceso con tu cuenta puede cambiar la carpeta; no hay `openat` portable. No hay cerrojo entre dos harness: un cambio concurrente se detecta por hash, no se impide (deuda conocida 18). En sistemas de ficheros que reutilizan enseguida el número de inodo (ext4 en Linux), la comparación de identidad (`st_dev`, `st_ino`) no distingue un fichero o carpeta borrado y vuelto a crear del original, así que allí esa protección es más débil que en macOS y Windows; necesita un proceso local con tu cuenta en el mismo sistema de ficheros, y una edición conserva la comprobación por hash del contenido (deuda conocida 25).
 - **Windows.** NOT RUN. En Windows `os.replace` sobre un fichero abierto por otro programa falla: se informa `target_busy` y no se escribe nada (simulado en macOS).
 
 ## Buscar en la carpeta de trabajo (`workspace.glob` y `workspace.grep`, rama `feature/workspace-search`, tramo B5)

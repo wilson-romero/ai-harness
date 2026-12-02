@@ -260,6 +260,13 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** aceptado; la semántica, aplazada con su disparador (decisión del dueño del 2026-12-01).
 - **Dueño:** Wilson.
 
+## 25. Linux: la identidad `(st_dev, st_ino)` no distingue un fichero borrado y vuelto a crear (encontrado por el primer run de CI en Linux, 2026-12-02)
+
+- **Qué:** la carpeta de trabajo y la memoria comparan la identidad `(st_dev, st_ino)` de un fichero o una carpeta entre la comprobación y la apertura o la publicación, para rechazar algo cambiado entre medias. Los sistemas de ficheros que reutilizan enseguida el número de inodo de lo borrado (ext4 en Linux; APFS y NTFS no lo hacen así) dan a un fichero o carpeta borrado y vuelto a crear la misma identidad que al original, y la comparación no lo ve. En esos sistemas la protección «cambiado entre la comprobación y el uso» es más débil que en macOS y Windows. Dos tests que simulaban el cambio borrando y volviendo a crear ahora apartan el original con un rename (`tests/security/test_workspace_confinement.py::test_a_file_replaced_by_another_between_the_walk_and_the_open`, `tests/unit/test_workspace_write.py::test_a_file_replaced_by_a_copy_since_it_was_read_is_not_edited`), así que en Linux ya no ejercitan el borrar y volver a crear.
+- **Riesgo:** necesita un proceso local con tu misma cuenta que gane una carrera en el mismo sistema de ficheros; el resto del confinamiento sigue igual (forma de la ruta, recorrido sin enlaces, nombres prohibidos). Una edición conserva además la defensa por el hash del contenido leído (`changed_since_read`).
+- **Decisión:** pendiente de Wilson. Las clases de arreglo: resolver la ruta componente a componente con descriptores de carpeta y sin seguir enlaces, o añadir a la identidad una marca de cambio (`st_ctime_ns`) además de `st_dev` y `st_ino`.
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:
