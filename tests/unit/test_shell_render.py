@@ -220,6 +220,7 @@ def test_the_status_line_names_project_provider_and_session():
     "```\n" * (1 << 18),
     "\x1b[" * (1 << 19),
 ])
+@pytest.mark.serial
 def test_one_mebibyte_of_adversarial_markdown_is_linear(adversarial):
     started = time.monotonic()
     foreign_rows(adversarial, 80, markdown=True)

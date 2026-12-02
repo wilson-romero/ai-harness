@@ -115,9 +115,12 @@ def test_the_home_folder_itself_is_refused_but_not_inside_it(tmp_path: Path, mon
 def test_a_filesystem_root_is_refused(tmp_path: Path):
     anchor = Path(tmp_path.anchor)
     code = refused(str(anchor), tmp_path / "data")
-    # The file-system root contains the repository, so the first rule may already catch it;
-    # with the protected folders elsewhere, the root rule itself says no.
-    assert code in ("harness_repo", "filesystem_root")
+    # A root holds the protected folders on it, and the first of them (the repository, then
+    # the data directory) already says no: the repository where it is on that root, else the
+    # data directory, always under the temporary folder (CI on windows-latest has the
+    # repository on D: and the temporary folder on C:). The root rule alone is tested below.
+    on_this_root = Path(HARNESS_REPO).resolve().is_relative_to(anchor.resolve())
+    assert code == ("harness_repo" if on_this_root else "data_dir")
 
 
 def test_the_filesystem_root_rule_alone(tmp_path: Path, monkeypatch):
@@ -484,6 +487,7 @@ def test_a_search_that_runs_out_of_time_refuses(tmp_path: Path, monkeypatch):
 POSIX_SEARCH_SHARE = 0.4
 
 
+@pytest.mark.serial
 def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path):
     # 3 000 packages of 3 folders each: 12 000 folders, all within the search's two levels.
     project = tmp_path / "project"

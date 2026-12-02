@@ -427,7 +427,7 @@ async def test_a_reply_imitating_the_chrome_cannot_pass_for_it(tmp_path):
         await _ask(tui, pilot, reply)
         block = _replies(tui)[-1]
         block.set_fold(Fold.COLLAPSED, manual=True)
-        await pilot.pause(0.1)
+        await tui.refreshed(pilot, 2)  # laid out, then drawn (not a fixed pause: CI, #82)
         line = str(block.render())
         words = f"▸ mock · {block.total} lines "
         assert line == f"{words} {FOREIGN_PREFIX}{one_line(HOSTILE_FIRST)}"
@@ -435,11 +435,11 @@ async def test_a_reply_imitating_the_chrome_cannot_pass_for_it(tmp_path):
         assert any(row == words for row in _chrome_cells(tui))
         assert not any("otra pregunta" in row or "38 more" in row for row in _chrome_cells(tui))
         block.toggle()
-        await pilot.pause(0.1)
+        await tui.refreshed(pilot, 2)
         hidden = block.hidden_rows()
         assert hidden == 0
         block.set_fold(Fold.PREVIEW, manual=True)
-        await pilot.pause(0.1)
+        await tui.refreshed(pilot, 2)
         chrome = [row for row in _chrome_cells(tui) if row]
         assert chrome == [f" {hidden_footer(block.hidden_rows())} "]
         await tui.send(pilot, "/exit")
@@ -539,6 +539,7 @@ def test_default_folds():
 # -- bounds: 500 blocks and a 1 MiB reply ------------------------------------------------------
 
 
+@pytest.mark.serial
 async def test_five_hundred_blocks_stay_responsive_and_folding_touches_one(tmp_path):
     tui = Tui(tmp_path)
     reply = foreign_rows(long_reply(40), UNCUT, markdown=True)[0]
@@ -570,6 +571,7 @@ async def test_five_hundred_blocks_stay_responsive_and_folding_touches_one(tmp_p
         await tui.send(pilot, "/exit")
 
 
+@pytest.mark.serial
 async def test_a_folded_mebibyte_reply_costs_its_preview(tmp_path):
     tui = Tui(tmp_path)
     tui.provider.answer = ("línea sintética de prueba\n" * 60_000)[: 1 << 20]

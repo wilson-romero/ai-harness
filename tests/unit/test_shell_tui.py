@@ -140,6 +140,7 @@ def test_negative_control_the_payload_is_live_when_parsed_as_markup():
     assert rows_content(rows, strip_gutter=True).plain == "[@click=app.quit]salir[/]"
 
 
+@pytest.mark.serial
 async def test_a_reply_of_one_mebibyte_is_shown_in_bounded_time(tmp_path):
     tui = Tui(tmp_path)
     tui.provider.answer = ("[x] línea de prueba con `código` y **negrita**\n" * 30_000)[: 1 << 20]
@@ -192,7 +193,7 @@ async def test_ctrl_c_interrupts_the_question_not_the_screen(tmp_path):
         await tui.ready(pilot)
         assert tui.app.is_running
         assert "uncertain" in tui.side()
-        await tui.send(pilot, "/exit")
+        await tui.leave(pilot)
     assert tui.provider.calls == 1  # never resent
     assert _query(tmp_path, "SELECT status FROM requests") == ["uncertain"]
     assert tui.app.return_value == 0

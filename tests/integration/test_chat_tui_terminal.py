@@ -28,6 +28,10 @@ select = pytest.importorskip("select")
 termios = pytest.importorskip("termios")
 fcntl = pytest.importorskip("fcntl")
 
+# `pty.fork()` from a pytest-xdist worker forks a multi-threaded process, which CPython warns
+# may deadlock the child: these run in the serial pass, in a single-threaded pytest.
+pytestmark = pytest.mark.serial
+
 DEADLINE_S = 60.0
 ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[=>78PMc]|[\x07\x08\x0f]")
 ALT_SCREEN_ON, ALT_SCREEN_OFF, CURSOR_SHOWN = "\x1b[?1049h", "\x1b[?1049l", "\x1b[?25h"

@@ -521,13 +521,52 @@ git status --porcelain          # vacío: verify.sh exige el árbol limpio
 caffeinate -i bash scripts/verify.sh
 ```
 
-Hace, en orden: `uv lock --check`, la guarda del repo público, la versión de Python, `pytest` entero, la matriz SEC, `openspec validate --all --strict` y la comprobación de que nada cambió el árbol. **PASS:** última línea `verify: PASS on <sha>`. Tarda varios minutos (261 s en el recibo de `shell-tui` 7.x; las tandas con Edge, más), por eso `caffeinate -i`.
+Hace, en orden: `uv lock --check`, la guarda del repo público, la versión de Python, `pytest` en dos pasadas, la matriz SEC, `openspec validate --all --strict` y la comprobación de que nada cambió el árbol. **PASS:** última línea `verify: PASS on <sha>`. Tarda varios minutos (las tandas con Edge, más), por eso `caffeinate -i`.
+
+Las dos pasadas de `pytest` cubren juntas los mismos tests que una sola:
+
+1. **En paralelo**, con pytest-xdist y 4 procesos: todo lo que no lleva la marca `serial`, `edge`, `copilot` ni `ea`.
+2. **De uno en uno**, en un `pytest` normal: lo marcado `serial` y, como siempre, Edge, Copilot y EA.
+
+| Variable | Efecto |
+|---|---|
+| `VERIFY_WORKERS=auto` (o un número) | Procesos de la primera pasada. Por defecto 4, para que la máquina siga usable; `auto` usa uno por núcleo. |
+| `VERIFY_SERIAL=1` | Una sola pasada sin xdist, como antes. Para descartar que un fallo dependa del paralelo. |
+
+Medido el 2026-12-02 en la Mac de desarrollo (10 núcleos, con otras tandas corriendo: carga 3–5), tanda sin Edge, Copilot ni EA (`-m "not edge and not copilot and not ea"`), mediana de cada fila:
+
+| Modo | Tiempo | Ejecuciones |
+|---|---|---|
+| Una sola pasada en serie (como antes) | 908 s (15 min) | 3: 908, 913, 901 s |
+| `VERIFY_WORKERS=4` (por defecto) | 331 s (5,5 min): 220 en paralelo + 112 en serie | 3: 331, 316, 358 s |
+| `VERIFY_WORKERS=auto` (10 procesos) | 258 s (4,3 min): 149 + 113 | 5: 287, 246, 253, 267, 258 s |
+
+Medido antes del PR #80. En 8 ejecuciones en paralelo hubo un fallo: `test_approve_waits_until_every_line_of_the_box_was_drawn[plan-100x30]`, del lector fila a fila de la caja (`_read_row_by_row`), que también falla en una sola pasada en serie y que el PR #80 arregló.
+
+**La marca `serial`.** La lleva un test con una cota de tiempo sobre trabajo que hace él mismo («es lineal: menos de 2 s»): con otros tests en los mismos núcleos esa cota mide la carga de la máquina, no el código. También dos tests de la caja de aprobación que esperan en tiempo real (uno debe verla aún sin armar en sus primeros 0,4 s; el otro espera la aprobación con Tab y Enter tras el silencio), y los que abren una pseudoterminal con `pty.fork()`, que no es seguro desde un proceso de xdist (tiene hilos). No la llevan todos los tests con una cota de reloj: unos 33 sin marca todavía tienen una (recuento de la revisión del 2026-12-02), casi todos plazos que el producto corta. Si uno empieza a fallar en paralelo, los primeros candidatos son los más justos: `tests/unit/test_workspace_search.py::test_catastrophic_backtracking_is_cut_and_its_process_is_gone` (menos de 3 s, arrancando un proceso), `tests/unit/test_shell_tui_review.py::test_ctrl_q_ends_a_running_question_at_once` (menos de 3,0 s) y `tests/unit/test_shell_render.py::test_negative_control_a_backtracking_link_pattern_is_caught` (una proporción de tiempos). La marca no afloja nada: la cota es la misma, solo cambia cuándo corre. Para ver qué tests la llevan: `uv run pytest -m serial --collect-only -q`.
 
 Por partes, cuando solo tocaste documentación:
 
 ```sh
 uv run python scripts/check_public_safety.py
 openspec validate --all --strict --no-interactive
+```
+
+### Integración continua (GitHub Actions)
+
+Cada PR a `develop` o `main`, y cada push a `develop`, ejecuta [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) en Linux, macOS y Windows con Python 3.14: `uv lock --check`, `uv sync --frozen`, las mismas dos pasadas de `pytest` sin `edge`, `copilot` ni `ea`, la matriz SEC y la comprobación de que nada cambió el árbol. En Linux, además, `openspec validate --all --strict` y la guarda del repo público **sin** la lista local de nombres: esa lista vive solo en tu máquina y nunca va a CI; allí la guarda lo avisa y comprueba el resto. El runner de Linux recibe antes el locale `en_US.ISO8859-1`, que un test de `/run` usa y la imagen de Ubuntu no trae.
+
+No cubre: Edge, Copilot real, Enterprise Architect, las demos ni la lista local de nombres. `verify.sh` sigue siendo la puerta local antes de un merge.
+
+**Windows corre pero todavía no cuenta** (`continue-on-error`): en el runner de GitHub sus tests aún fallan por suposiciones de los tests (issue #22; la mayoría las arregló el PR #80, las que quedan están en la descripción del PR que añadió el workflow). Cuando Windows salga verde, se borra la línea `continue-on-error` y se marca el check como obligatorio en la protección de la rama (eso lo cambia el dueño en GitHub).
+
+Seguridad del workflow (el repo es público): `permissions: contents: read`, ningún secreto, `pull_request` (nunca `pull_request_target`), acciones fijadas por SHA, la caché de uv solo la guarda un push a `develop`, un plazo en cada trabajo y ningún artefacto subido. Dos límites: el CLI de OpenSpec se instala con su versión fijada (`@fission-ai/openspec@2.1.1`), pero no sus dependencias, que no tienen fichero de bloqueo; lo mitigan el token de solo lectura, la falta de secretos y `--ignore-scripts`. Y la guarda del repo público corre la copia del script que trae el propio PR, solo con sus reglas generales: sirve para errores propios, no es un control frente a un PR hostil desde un fork.
+
+Ver un resultado:
+
+```sh
+gh run list --branch <rama> --limit 3
+gh run view <id> --log-failed
 ```
 
 ### Probar una rama sin riesgo

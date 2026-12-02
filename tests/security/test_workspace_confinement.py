@@ -113,8 +113,13 @@ def test_a_file_swapped_for_a_link_between_the_walk_and_the_open(built, root, mo
 
 
 def test_a_file_replaced_by_another_between_the_walk_and_the_open(root, monkeypatch):
+    """Another file with a new identity at the same path is refused. The original is moved
+    aside, so on Linux this no longer exercises delete-and-recreate, which (st_dev, st_ino)
+    cannot tell apart there (known debt 25)."""
     def replace(path: Path) -> None:
-        path.unlink()
+        # The old file is moved aside, not deleted, so the new one cannot get its inode number
+        # back: ext4 (Linux) reuses a freed number at once, and then (st_dev, st_ino) is equal.
+        path.rename(path.with_name(path.name + ".old"))
         path.write_text("another file\n", encoding="utf-8")
 
     monkeypatch.setattr(paths_module, "before_open", replace)

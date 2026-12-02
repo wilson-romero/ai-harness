@@ -21,6 +21,10 @@ from tests.skill_support import FIXTURES, GOOD_ECHO
 pty = pytest.importorskip("pty", reason="no pseudo-terminal module on this system")
 select = pytest.importorskip("select")
 
+# `pty.fork()` from a pytest-xdist worker forks a multi-threaded process, which CPython warns
+# may deadlock the child: these run in the serial pass, in a single-threaded pytest.
+pytestmark = pytest.mark.serial
+
 DEADLINE_S = 60.0  # generous: the events are ordered by what the child prints, not by time
 
 

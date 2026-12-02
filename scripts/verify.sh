@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Local merge gate: runs every check on a clean tree and prints the SHA they ran on.
 # Usage: scripts/verify.sh
+#        VERIFY_WORKERS=auto scripts/verify.sh   # one worker per core in the parallel pass
+#        VERIFY_SERIAL=1 scripts/verify.sh       # the whole suite in one pass, no pytest-xdist
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,8 +28,20 @@ uv run python scripts/check_public_safety.py
 step "python: version"
 uv run python --version
 
-step "tests"
-uv run pytest
+# Two passes cover every test once, as one `pytest` did: first, with pytest-xdist, every test
+# that can share the machine; then, one at a time, the ones that cannot (`serial`) and the ones
+# that drive Edge, Copilot or Enterprise Architect. VERIFY_WORKERS sets the workers of the
+# first pass (a number or `auto`); VERIFY_SERIAL=1 runs the whole suite in one serial pass.
+SHARED="not serial and not edge and not copilot and not ea"
+if [ "${VERIFY_SERIAL:-0}" = "1" ]; then
+  step "tests, one at a time (VERIFY_SERIAL=1)"
+  uv run pytest
+else
+  step "tests, in parallel (${VERIFY_WORKERS:-4} workers): $SHARED"
+  uv run pytest -n "${VERIFY_WORKERS:-4}" -m "$SHARED"
+  step "tests, one at a time: serial, edge, copilot and ea"
+  uv run pytest -m "not ($SHARED)"
+fi
 
 step "SEC matrix: rows, states, cited tests and requirements exist"
 uv run python scripts/check_sec_matrix.py

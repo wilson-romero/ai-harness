@@ -85,6 +85,7 @@ MULTILINE = {
 
 
 @pytest.mark.parametrize("shape", sorted(HOSTILE | MULTILINE))
+@pytest.mark.serial
 def test_one_mebibyte_line_through_the_detector_is_linear(shape):
     started = time.monotonic()
     credential_line((HOSTILE | MULTILINE)[shape])
@@ -92,6 +93,7 @@ def test_one_mebibyte_line_through_the_detector_is_linear(shape):
 
 
 @pytest.mark.parametrize("shape", sorted(HOSTILE))
+@pytest.mark.serial
 def test_one_mebibyte_line_in_an_answer_is_captured_in_linear_time(shape):
     from harness.memory import capture
 
@@ -106,6 +108,7 @@ def test_one_mebibyte_line_in_an_answer_is_captured_in_linear_time(shape):
 
 
 @pytest.mark.parametrize("shape", sorted(HOSTILE))
+@pytest.mark.serial
 def test_a_note_with_such_a_line_is_read_in_linear_time(vault, shape):
     from harness.memory.paths import FILE_MAX_BYTES
     from harness.memory.tools import read_note
@@ -204,6 +207,7 @@ def test_the_users_found_in_urls(line, found):
     assert list(_userinfo(line)) == found
 
 
+@pytest.mark.serial
 def test_the_mysql_rule_grows_linearly_with_the_line():
     """Quadratic but under 5 s at 1 MiB: a name search restarted from each name (0.26 s at
     256 KiB, 3.0 s at 1 MiB) is only caught by how the time grows. Best of five, the two sizes

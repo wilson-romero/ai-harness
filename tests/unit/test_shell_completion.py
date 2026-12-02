@@ -130,6 +130,7 @@ def test_the_list_is_bounded():
     assert len(rank("", [Item(str(n)) for n in range(5000)])) == MAX_ITEMS
 
 
+@pytest.mark.serial
 def test_ranking_is_linear():
     names = [Item("a" * 200 + str(n)) for n in range(20_000)]
     started = time.monotonic()
@@ -246,6 +247,7 @@ def test_a_path_is_offered_only_if_it_shows_and_parses_as_typed(name, ok):
     assert acceptable_path(name) is ok
 
 
+@pytest.mark.serial
 def test_a_folder_of_fifty_thousand_entries_is_listed_in_bounded_time(tmp_path):
     big = tmp_path / "grande"
     big.mkdir()

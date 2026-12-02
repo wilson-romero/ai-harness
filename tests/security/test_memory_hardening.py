@@ -141,12 +141,14 @@ SLOW_INPUTS = {
 
 
 @pytest.mark.parametrize("name", sorted(SLOW_INPUTS))
+@pytest.mark.serial
 def test_redaction_is_linear(name):
     started = time.perf_counter()
     redact(SLOW_INPUTS[name])
     assert time.perf_counter() - started < 2.0
 
 
+@pytest.mark.serial
 def test_marker_neutralisation_is_linear():
     from harness.text.safe_text import neutralise_delimiters, safe_text
 
@@ -156,6 +158,7 @@ def test_marker_neutralisation_is_linear():
     assert time.perf_counter() - started < 2.0
 
 
+@pytest.mark.serial
 def test_a_large_note_does_not_stall_memory_context(cli, vault):
     write_note(vault, "Decisiones/alpha-enorme.md", "MEMORIA " * (MIB // 9) + "ey" + "J-" * 1000,
                project_slug="demo-alpha")

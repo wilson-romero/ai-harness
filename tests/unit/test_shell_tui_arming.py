@@ -144,6 +144,10 @@ async def test_the_windows_trace_replayed_approves_nothing(tmp_path, clock, trac
         await _pending(tui, pilot, effect)
 
 
+# Its wait for the approval (`tui.until`, 10 s) and the reading of the box's rows run in real
+# time: under `-n auto` it timed out on the Linux runner (CI run 46839495891). The row reader
+# itself is fixed elsewhere.
+@pytest.mark.serial
 @pytest.mark.parametrize("after_s", [0.6, 2.0])
 @pytest.mark.parametrize("delivery", ["one chunk", "one by one"])
 async def test_tab_and_enter_after_the_silence_approve(tmp_path, clock, after_s, delivery):

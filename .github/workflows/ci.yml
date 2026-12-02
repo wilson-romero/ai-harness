@@ -1,0 +1,124 @@
+# Tests on Linux, macOS and Windows for every pull request to develop or main, and for every
+# push to develop. The same checks as scripts/verify.sh, minus what needs this machine's owner:
+# Edge, a real Copilot session, Enterprise Architect and the private denylist of the guard.
+#
+# The repository is public, so this workflow reads the code and nothing else: no secrets, a
+# read-only token, `pull_request` (never `pull_request_target`), no artifacts, and a dependency
+# cache that only a push to develop can write.
+name: ci
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Every test uses the Mock provider and synthetic data; nothing here opens a browser.
+  UV_LOCKED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    # Windows is NOT a required result yet: on the GitHub runner the suite still has failures
+    # that are test assumptions, not product faults (issue #22; PR #80 fixed most of them). Its
+    # job runs and reports, but a red Windows does not turn the workflow red. Make it required
+    # (drop this line and add the check in branch protection) once Windows is green.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python 3.14
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          # Only a push to develop saves the cache; a pull request only restores it.
+          save-cache: ${{ github.event_name == 'push' }}
+
+      - name: "lockfile: uv.lock matches pyproject.toml"
+        run: uv lock --check
+
+      - name: Install the locked environment
+        run: uv sync --frozen
+
+      # tests/unit/test_workspace_run.py runs a child under a single-byte locale,
+      # en_US.ISO8859-1. macOS ships it; the Ubuntu image has only UTF-8 locales, and a missing
+      # locale falls back to C, where Python turns UTF-8 mode on by itself.
+      - name: "linux: add the single-byte locale the tests use"
+        if: runner.os == 'Linux'
+        run: |
+          sudo localedef -i en_US -f ISO-8859-1 en_US.ISO8859-1
+          test "$(LC_ALL=en_US.ISO8859-1 python3 -c 'import locale; print(locale.getpreferredencoding(False))')" = ISO-8859-1
+
+      - name: "python: version"
+        run: uv run python --version
+
+      - name: "tests, in parallel: everything not marked serial, edge, copilot or ea"
+        run: uv run pytest -n auto -m "not serial and not edge and not copilot and not ea"
+
+      # The steps below also run when the parallel pass failed, so one run reports every check.
+      - name: "tests, one at a time: the serial marker"
+        if: ${{ !cancelled() }}
+        run: uv run pytest -m "serial and not edge and not copilot and not ea"
+
+      - name: "SEC matrix: rows, states, cited tests and requirements exist"
+        if: ${{ !cancelled() }}
+        run: uv run python scripts/check_sec_matrix.py
+
+      - name: The checks changed nothing in the tree
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "the checks changed the working tree (above); nothing may rewrite it"
+            exit 1
+          fi
+
+  repository:
+    name: openspec and public guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The guard's generic rules (secrets, runtime data, personal paths, emails, IP). Its local
+      # denylist of names lives only on the owner's machine and is never brought here: without
+      # it the guard says so in a warning and checks the rest.
+      - name: "public repository guard: generic rules, without the local denylist"
+        run: python3 scripts/check_public_safety.py
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Install the OpenSpec CLI
+        run: npm install --global --ignore-scripts @fission-ai/openspec@2.1.1
+
+      - name: "openspec: specs and changes"
+        run: openspec validate --all --strict --no-interactive

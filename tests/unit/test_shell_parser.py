@@ -125,6 +125,7 @@ def test_with_mode_and_plan_their_prefixes_run_nothing(line, message):
     assert parse_short("/mo deep") == Command("mode", ("deep",))
 
 
+@pytest.mark.serial
 def test_parsing_is_linear():
     started = time.monotonic()
     for line in ('/memory ' + '"a" ' * (1 << 17), "/" + "x" * (1 << 20), '/memory "' * (1 << 18),

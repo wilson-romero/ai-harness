@@ -61,6 +61,7 @@ def test_a_glob_pattern_outside_the_grammar_is_pattern_invalid(pattern):
     assert refused(lambda: compile_glob(pattern)) == "pattern_invalid"
 
 
+@pytest.mark.serial
 def test_glob_matching_takes_linear_time_on_a_hostile_pattern():
     started = time.monotonic()
     assert not glob_match(compile_glob("*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b"), ("a" * 255,))

@@ -218,6 +218,7 @@ def test_hostile_cells_stay_literal_and_clean():
     "| a | b |\n|---|---|\n" + "| x | y |\n" * (1 << 15),
     ("```\n" + "| a |\n") * (1 << 16),
 ])
+@pytest.mark.serial
 def test_one_mebibyte_of_adversarial_tables_is_bounded(adversarial):
     started = time.monotonic()
     foreign_rows(adversarial, 80, markdown=True)

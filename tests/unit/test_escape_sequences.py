@@ -76,6 +76,7 @@ def test_a_server_description_with_tput_output_hides_the_token():
     "\x9b" * (1 << 20),
     ("\x1b[0;" * 1000 + "x") * 200,
 ])
+@pytest.mark.serial
 def test_one_mebibyte_of_escapes_is_linear(adversarial):
     started = time.monotonic()
     drop_escape_sequences(adversarial)
