@@ -394,7 +394,7 @@ Qué propiedad de seguridad (SEC-01..SEC-17) prueba qué test, con su control ne
 
 ## Perfil dedicado de Edge (Copilot Web)
 
-Estado (2026-11-27): el proveedor de Copilot Web está en `develop` (no en `main` ni en la versión 0.2.1), probado contra la página real solo en macOS. En Windows, los tests que lanzan Edge no se han ejecutado (NOT RUN).
+Estado (2026-12-02): el proveedor de Copilot Web entra en `main` con la versión 0.3.0, probado contra la página real solo en macOS. En Windows, los tests que lanzan Edge se han ejecutado solo contra la página de prueba local (295 de 297 pasan); contra la página real, NOT RUN.
 
 El harness lanza Edge con su sandbox activado y sin las opciones de Playwright que solo apagan protecciones de fondo (bloqueo de ventanas emergentes, actualización de componentes y de listas de protección). Coste medido (macOS, Edge 158): con la red en segundo plano activa, Edge tarda unos 10 s en cerrarse en cada pregunta con `ask` (en una conversación de `main.py chat`, una vez al salir), frente a 0,1 s con `--disable-background-networking`. Volver a poner esa opción ahorra ese tiempo, pero Edge deja de actualizar en segundo plano sus listas de protección. Lo decide Wilson. Dos opciones predeterminadas de Playwright se mantienen por decisión de Wilson (2026-11-25), para conservar la sesión iniciada: `--password-store=basic` y `--use-mock-keychain`. En macOS hacen que las cookies del perfil dedicado, y con ellas la sesión de Copilot, se cifren con una clave fija en vez de con el llavero del sistema. Consecuencia: **quien pueda leer el directorio del perfil puede descifrar las cookies de sesión y usar la sesión**. Por eso:
 
