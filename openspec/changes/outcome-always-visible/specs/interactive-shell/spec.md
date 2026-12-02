@@ -64,6 +64,14 @@ En la pantalla completa la línea del resultado SHALL verse entera en el panel e
 - **WHEN** la persona aprueba una orden y falla algo una vez pedido el arranque
 - **THEN** la pantalla de 80x24 muestra `uncertain` y la línea entera, con `check the folder`
 
+#### Scenario: Un plan de varios ficheros que se para
+- **WHEN** el modelo propone 8 ficheros y el paso 1 queda incierto, o el harness lo rechaza, o el paso 3 queda incierto tras escribir los dos primeros, a 80x24 o a 60x18
+- **THEN** los pasos que no se pidieron son una sola línea (`plan: …: steps 2-8 of 8 not run (7 file change(s)): an earlier change was not written`), sin palabras de estado propias, y el resultado que paró el plan sigue a la vista con sus palabras mientras llega el resto del turno, la respuesta siguiente del bucle incluida
+
+#### Scenario: El primer resultado no hecho del turno manda
+- **WHEN** en un mismo turno llegan un resultado `uncertain` o `not done` y después otros bloques, resultados incluidos
+- **THEN** el panel deja a la vista el primer resultado `uncertain` del turno (si no hay ninguno, el primer `not done`), con su primera línea arriba, hasta que la persona envía otra línea o va al final
+
 #### Scenario: Otros tamaños
 - **WHEN** cualquiera de los casos anteriores ocurre a 100x30 o a 120x40, o el de `/run` a 60x18
 - **THEN** la línea se ve entera en el panel tras las palabras de su estado

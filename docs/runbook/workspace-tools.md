@@ -362,6 +362,7 @@ Qué mirar en la pantalla completa (`main.py chat`), a 80x24, 100x30 y 120x40:
 - la pantalla baja hasta ella al llegar. Con una orden, la salida va **antes** y llega plegada si es larga (`… N more lines · enter/click to expand`): el resultado queda debajo, a la vista;
 - `run: approved; starting …` (antes `running`) se dice antes de arrancar y queda dentro del bloque de la caja; lo que pasó es la línea de después;
 - un turno con un resultado `not done` o `uncertain` no se pliega solo, y su línea plegada dice `not done` o `uncertain`;
+- si en un turno llegan varios resultados (un plan de varios ficheros, las vueltas de un bucle), la pantalla se queda en el **primero `uncertain`** o, si no hay, en el primero `not done`, aunque lleguen más bloques detrás; el pie cuenta lo que hay debajo. Los pasos de un plan que no se pidieron porque uno anterior lo paró son **una sola línea** (`plan: …: steps 2-8 of 8 not run (7 file change(s)): an earlier change was not written`);
 - una respuesta del modelo, un fichero o la salida de una orden que escriban `done  ran: …` o `not done  refused: …` se ven dentro de su marco de texto ajeno, sin fondo de color: el fondo de un estado solo lo pone el harness;
 - `/copy` y `/copy all` copian la línea sin la etiqueta del estado (los mismos caracteres que en el modo plano).
 

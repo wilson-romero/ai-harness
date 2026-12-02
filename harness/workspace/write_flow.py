@@ -24,7 +24,7 @@ from typing import Any
 from uuid import UUID
 
 from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
-from harness.outcome import NOT_DONE, UNCERTAIN, Outcome, of_status
+from harness.outcome import UNCERTAIN, Outcome, of_status
 from harness.skills.approvals import Terminal, Verdict, decide
 from harness.text.safe_text import terminal_safe
 from harness.workspace import undo
@@ -390,6 +390,7 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
                   interrupted=interrupted, explain=setting.explain)
     results: list[StepResult] = []
+    skipped: list[int] = []
     stopped: WriteOutcome | None = None
     stopped_at: int | None = None
     for position, step in enumerate(plan.steps, start=1):
@@ -398,7 +399,7 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
         if stopped is not None:
             results.append(StepResult(position, step.id, step.server, step.tool, "not_run",
                                       detail="an earlier change was not written"))
-            view.say(Outcome(f"{where} not run: an earlier change was not written", NOT_DONE))
+            skipped.append(position)
             continue
         call = WriteCall(step.tool, step.canonical_arguments, step.arguments.get("path"),
                          PlanLink(plan_id, position))
@@ -424,6 +425,14 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
             detail=outcome.detail, call_id=outcome.call_id))
         if outcome.status != "applied":
             stopped, stopped_at = outcome, position
+    if skipped:
+        # outcome-always-visible, review of #87: one plain line for the steps an earlier one
+        # stopped (never asked, never written), so that the outcome that stopped the plan is
+        # not pushed off the screen by one block per step.
+        steps = (f"step {skipped[0]}" if len(skipped) == 1
+                 else f"steps {skipped[0]}-{skipped[-1]}")
+        view.say(f"plan: {plan_id}: {steps} of {total} not run ({len(skipped)} file "
+                 f"change(s)): an earlier change was not written")
     status = "completed" if stopped is None else "failed"
     error = None if stopped is None else (stopped.code if stopped.status == "not_approved"
                                           else "tool_error")

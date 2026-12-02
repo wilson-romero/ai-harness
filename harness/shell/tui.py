@@ -804,6 +804,10 @@ class OutcomeBlock(FoldBlock):
     def set_fold(self, fold: Fold, *, manual: bool) -> None:  # noqa: ARG002 - never folds
         return
 
+    def on_resize(self) -> None:
+        """Laid out (review of #87): when this is the outcome the pane holds, it goes to it."""
+        self.app._place_held()  # type: ignore[attr-defined]
+
     def summary(self) -> Content:
         return self.body(self.total)
 
@@ -2003,6 +2007,9 @@ class HarnessApp(App[int]):
         self._session_log: SessionLog | None = None
         self.selected: Turn | FoldBlock | None = None
         self._arriving: FoldBlock | None = None  # the newest reply the pane is placing (D6)
+        # outcome-always-visible, review of #87: the turn's first outcome not done (an
+        # uncertain one first), which what arrives after it in the same turn never moves away.
+        self._held: OutcomeBlock | None = None
         # The text width inside a foreign block (reply-rendering D1), measured on every resize;
         # until the first, that of an 80-column terminal.
         self.foreign_width = 80 - 2 * spacing.EDGE - FOREIGN_FRAME
@@ -2149,6 +2156,9 @@ class HarnessApp(App[int]):
         # The footer says how much is below whenever the pane moves (reply-rendering D6).
         self.watch(log, "scroll_y", lambda: self._show_below(), init=False)
         self.watch(log, "max_scroll_y", lambda: self._show_below(), init=False)
+        # Review of #87: the pane's content size is the reactive that changes once what
+        # arrived is laid out (`max_scroll_y` is a property, never watched in fact).
+        self.watch(log, "virtual_size", self._content_grew, init=False)
         self.query_one(PromptInput).focus()
         self.set_interval(TICK_S, self._tick)
         self.core = threading.Thread(target=self._run_core, name="conversation", daemon=True)
@@ -2196,17 +2206,51 @@ class HarnessApp(App[int]):
         up to read; sending a line or switching session always goes to the end."""
         log = self._log()
         if force:  # checked first: a line sent while browsing goes to the end too
+            self._held = None
             self._arriving = None  # a reply not placed yet no longer moves the pane
             log.anchor()
             return
-        if self._following():
+        if self._holding():
+            # Review of #87: what arrives after an outcome not done, in its turn, is laid out
+            # below it and never moves it away (`_place_held`).
+            self._place_held()
+        elif self._following():
             log.anchor()
+
+    def _content_grew(self) -> None:
+        self._place_held()
+        self._show_below()
 
     def _following(self) -> bool:
         """Whether new output may move the pane: the person is not browsing the blocks and
         has not scrolled up to read."""
         log = self._log()
-        return not self.query_one(PromptInput).browsing and log.scroll_y >= log.max_scroll_y - 1
+        return not self._holding() and not self.query_one(PromptInput).browsing and \
+            log.scroll_y >= log.max_scroll_y - 1
+
+    def _holding(self) -> bool:
+        """Whether the pane keeps an outcome not done of the newest turn in view."""
+        held = self._held
+        return held is not None and held.is_attached and held in self._turn().items
+
+    def _place_held(self) -> None:
+        """Keep the held outcome in view. While it is the newest block of its turn, or not
+        laid out yet, the pane stays anchored to its end, which keeps the end in view through
+        every layout. Once something follows it and it is laid out, the pane lets go of the
+        end and puts the outcome's first line at the top (or as near as the end allows); what
+        arrives later does not move it, and the footer counts it. Called as it arrives, as
+        anything else of its turn arrives, on its own Resize and as the content grows: never
+        from a callback scheduled for later."""
+        if not self._holding():
+            return
+        held = self._held
+        assert held is not None
+        log = self._log()
+        if self._turn().items[-1] is held or held.outer_size.height == 0:
+            log.anchor()
+            return
+        log.release_anchor()
+        log.scroll_to_widget(held, animate=False, top=True, immediate=True)
 
     def _show_start(self, block: FoldBlock, waited: int = 0) -> None:
         """A reply just laid out: whole in the pane, the end in view as before; taller than
@@ -2333,8 +2377,19 @@ class HarnessApp(App[int]):
         folded and never joined to the block of the box's notice, and the pane goes to its
         end so that it is on the screen as it arrives."""
         turn = self._turn()
-        turn.add(OutcomeBlock(rows, state=state, height_of=self._height_of(False)))
-        self._follow(force=True)
+        block = OutcomeBlock(rows, state=state, height_of=self._height_of(False))
+        turn.add(block)
+        # Review of #87: an outcome not done stays in view until the turn ends, and an
+        # uncertain one before any other; a later outcome of the same turn never hides it.
+        outcomes = [item for item in turn.items if isinstance(item, OutcomeBlock)]
+        held = next((item for item in outcomes if item.state == UNCERTAIN), None) or \
+            next((item for item in outcomes if item.state == NOT_DONE), None)
+        if held is None:
+            self._follow(force=True)
+            return
+        self._arriving = None
+        self._held = held
+        self._place_held()
 
     def show_rows(self, rows: list[Row], label: str | None) -> None:
         """Consecutive rows of one kind make one block: harness rows a plain block, foreign
@@ -2521,10 +2576,13 @@ class HarnessApp(App[int]):
         elif what == "edge" and items:
             self._select(items[-1] if args[0] else items[0])
             if args[0]:
+                self._held = None  # the person goes to the end: the pane follows again
                 self._log().scroll_end(animate=False)
         elif what == "edge":
+            self._held = None
             self._log().scroll_end(animate=False)
         elif what == "latest":
+            self._held = None
             if self.query_one(PromptInput).browsing and items:
                 self._select(items[-1], scroll=False)
             self._log().anchor()  # and it follows what arrives again
