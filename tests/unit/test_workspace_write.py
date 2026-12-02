@@ -246,6 +246,48 @@ def test_a_line_that_cannot_be_shown_as_it_is_is_refused(root, line, code):
                                           reads_of(root, "src/app.py"))) == code
 
 
+def _refusal(action) -> WorkspaceRefused:
+    with pytest.raises(WorkspaceRefused) as refused:
+        action()
+    return refused.value
+
+
+def test_crlf_line_ends_are_refused_with_a_reason_that_names_them(root):
+    """Windows run 14, C: a `--from` file saved with CRLF gave lines ending in CR, refused as
+    `invisible_in_content` by a message that never said why. Still refused, same code; the
+    detail names CRLF and what to do. Nothing is converted or written."""
+    lines = ["# Nota\r", "- sintetica\r"]
+    refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
+    assert refused.code == "invisible_in_content"
+    assert "line 1 " in refused.detail and "CRLF" in refused.detail
+    assert "save it with LF line ends" in refused.detail
+    assert not (root.path / "docs" / "new.txt").exists()
+    edit = _refusal(lambda: w.prepare_edit(root, "src/app.py", [GREET], ["x\r"],
+                                           reads_of(root, "src/app.py")))
+    assert edit.code == "invisible_in_content" and "CRLF" in edit.detail
+
+
+@pytest.mark.parametrize("lines", [
+    ["a\r", "b‮"],  # another invisible character besides the CRs
+    ["a\r", "c\tb"],  # a tab
+    ["retorno\rsuelto"],  # a CR inside a line, not at its end
+    ["a\r\r"],  # two CRs: one is not a line end
+    ["a\r", "‮b\r"],  # a bidi character in a line that also ends in CR
+])
+def test_any_other_invisible_character_keeps_the_plain_refusal(root, lines):
+    refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
+    assert refused.code == "invisible_in_content"
+    assert "CRLF" not in refused.detail
+    assert "cannot be shown as it would be written" in refused.detail
+
+
+def test_crlf_with_a_credential_or_a_non_nfc_line_is_not_called_crlf(root):
+    key = builder.fake_aws_key()
+    for lines in (["a\r", f"key = {key}\r"], ["a\r", "é\r"]):
+        refused = _refusal(lambda: w.prepare_write(root, "docs/new.txt", lines))
+        assert "CRLF" not in refused.detail, lines
+
+
 def test_a_credential_in_the_new_content_is_refused_never_masked(root):
     key = builder.fake_aws_key()
     assert code_of(lambda: w.prepare_write(root, "docs/new.txt", [f"key = {key}"])) \

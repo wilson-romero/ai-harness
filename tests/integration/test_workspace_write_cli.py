@@ -17,6 +17,9 @@ from harness.storage.database import DATABASE_NAME
 from harness.workspace import commands
 from tests.workspace_support import built, builder  # noqa: F401 - fixtures
 
+# Every input file is written with `newline="\n"`: `write_text` alone writes CRLF on Windows,
+# which the command refuses (Windows run 14, C; the CRLF case has its own test below).
+
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch):
@@ -70,7 +73,7 @@ def _sha(path: Path) -> str:
 def test_write_shows_the_whole_content_and_creates_the_file(built, env, capsys, tmp_path,
                                                            monkeypatch):
     source = tmp_path / "todo.txt"
-    source.write_text("# Pendiente\n- probar\n", encoding="utf-8")
+    source.write_text("# Pendiente\n- probar\n", encoding="utf-8", newline="\n")
     _terminal(monkeypatch, ["CODE"])
     code, out, err = run(capsys, "write", "docs/todo.md", "--root", str(built.root),
                          "--from", str(source))
@@ -82,7 +85,7 @@ def test_write_shows_the_whole_content_and_creates_the_file(built, env, capsys, 
 
 def test_write_never_overwrites(built, env, capsys, tmp_path, monkeypatch):
     source = tmp_path / "x.txt"
-    source.write_text("x\n", encoding="utf-8")
+    source.write_text("x\n", encoding="utf-8", newline="\n")
     before = _sha(built.root / "README.md")
     _terminal(monkeypatch, ["CODE"])
     code, _, err = run(capsys, "write", "README.md", "--root", str(built.root),
@@ -93,8 +96,8 @@ def test_write_never_overwrites(built, env, capsys, tmp_path, monkeypatch):
 
 def test_edit_needs_the_sha_that_read_printed(built, env, capsys, tmp_path, monkeypatch):
     old, new = tmp_path / "old.txt", tmp_path / "new.txt"
-    old.write_text('    return f"hello, {name}"\n', encoding="utf-8")
-    new.write_text('    return f"hola, {name}"\n', encoding="utf-8")
+    old.write_text('    return f"hello, {name}"\n', encoding="utf-8", newline="\n")
+    new.write_text('    return f"hola, {name}"\n', encoding="utf-8", newline="\n")
     target = built.root / "src" / "app.py"
     before = target.read_bytes()
     _terminal(monkeypatch, ["CODE"])
@@ -111,7 +114,7 @@ def test_edit_needs_the_sha_that_read_printed(built, env, capsys, tmp_path, monk
 def test_without_an_interactive_terminal_nothing_is_written(built, env, capsys, tmp_path,
                                                            monkeypatch):
     source = tmp_path / "x.txt"
-    source.write_text("x\n", encoding="utf-8")
+    source.write_text("x\n", encoding="utf-8", newline="\n")
     _terminal(monkeypatch, ["CODE"], interactive=False)
     code, _, err = run(capsys, "write", "docs/x.md", "--root", str(built.root),
                        "--from", str(source))
@@ -122,7 +125,7 @@ def test_without_an_interactive_terminal_nothing_is_written(built, env, capsys, 
 def test_a_rejection_writes_nothing_and_the_audit_holds_no_text(built, env, capsys, tmp_path,
                                                                monkeypatch):
     source = tmp_path / "x.txt"
-    source.write_text(f"{builder.SENTINEL}\n", encoding="utf-8")
+    source.write_text(f"{builder.SENTINEL}\n", encoding="utf-8", newline="\n")
     _terminal(monkeypatch, ["n"])
     code, _, err = run(capsys, "write", "docs/x.md", "--root", str(built.root),
                        "--from", str(source))
@@ -137,7 +140,7 @@ def test_a_rejection_writes_nothing_and_the_audit_holds_no_text(built, env, caps
 
 def test_a_tab_in_the_new_content_is_refused(built, env, capsys, tmp_path, monkeypatch):
     source = tmp_path / "x.txt"
-    source.write_text("a\tb\n", encoding="utf-8")
+    source.write_text("a\tb\n", encoding="utf-8", newline="\n")
     _terminal(monkeypatch, ["CODE"])
     code, _, err = run(capsys, "write", "docs/x.md", "--root", str(built.root),
                        "--from", str(source))
@@ -145,9 +148,24 @@ def test_a_tab_in_the_new_content_is_refused(built, env, capsys, tmp_path, monke
     assert not (built.root / "docs" / "x.md").exists()
 
 
+def test_a_crlf_source_is_refused_with_a_reason_that_names_crlf(built, env, capsys, tmp_path,
+                                                                monkeypatch):
+    """Windows run 14, C: a `--from` file with CRLF line ends (what `write_text` and most
+    editors save there) is refused before any box, and the line says why and what to do."""
+    source = tmp_path / "nota.txt"
+    source.write_bytes(b"# Nota\r\n- sintetica\r\n")
+    _terminal(monkeypatch, ["CODE"])
+    code, out, err = run(capsys, "write", "docs/x.md", "--root", str(built.root),
+                         "--from", str(source))
+    assert code == 1 and out == "" and "approval requested" not in err
+    assert "invisible_in_content: line 1 of the new content ends in a carriage return" in err
+    assert "CRLF" in err and "save it with LF line ends" in err
+    assert not (built.root / "docs" / "x.md").exists()
+
+
 def test_a_bad_read_sha_is_a_usage_error(built, env, capsys, tmp_path):
     old = tmp_path / "old.txt"
-    old.write_text("x\n", encoding="utf-8")
+    old.write_text("x\n", encoding="utf-8", newline="\n")
     code, _, err = run(capsys, "edit", "src/app.py", "--root", str(built.root), "--old",
                        str(old), "--new", str(old), "--read-sha256", "abc")
     assert code == 2 and "nothing was written" in err
@@ -164,7 +182,7 @@ def test_the_root_rules_of_develop_refuse_a_write_too(built, env, capsys, tmp_pa
         raise RuntimeError("Could not determine home directory.")
 
     source = tmp_path / "x.txt"
-    source.write_text("x\n", encoding="utf-8")
+    source.write_text("x\n", encoding="utf-8", newline="\n")
     for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(Path, "home", classmethod(no_home))

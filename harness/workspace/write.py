@@ -233,8 +233,27 @@ def check_lines(lines: Sequence[str]) -> None:
     for number, line in enumerate(lines, start=1):
         reason = string_refusal(line) if isinstance(line, str) else "invisible_character"
         if reason is not None:
+            detail = "cannot be shown as it would be written"
+            if reason == "invisible_character" and _only_carriage_returns(lines):
+                detail = CRLF_DETAIL
             raise WorkspaceRefused(_LINE_CODES[reason], f"line {number} of the new content "
-                                   "cannot be shown as it would be written")
+                                   f"{detail}")
+
+
+# Windows run 14, C: a file saved with CRLF line ends (`Path.write_text` there, most editors)
+# reaches `--from` as lines that end in a carriage return. Still refused, with the same code;
+# the detail says why and what to do. Converting is the owner's decision, not taken here.
+CRLF_DETAIL = ("ends in a carriage return: the text has CRLF (Windows) line ends; save it "
+               "with LF line ends and try again (a new file is written with LF, an edit "
+               "keeps the file's own line ends)")
+
+
+def _only_carriage_returns(lines: Sequence[str]) -> bool:
+    """Whether some line ends in CR and nothing else is refused once those CRs are gone."""
+    if not any(isinstance(line, str) and line.endswith("\r") for line in lines):
+        return False
+    return all(isinstance(line, str) and string_refusal(line.removesuffix("\r")) is None
+               for line in lines)
 
 
 def check_text(text: str) -> None:

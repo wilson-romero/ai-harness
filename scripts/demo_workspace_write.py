@@ -71,7 +71,10 @@ def demo() -> list[str]:
         env = base_env(HARNESS_DATA_DIR=str(data))
         folder = str(built.root)
         source = base / "nota.txt"
-        source.write_text("# Nota\n- sintetica\n", encoding="utf-8")
+        # LF, as the rule asks: `write_text` alone writes CRLF on Windows (Windows run 14, C).
+        source.write_text("# Nota\n- sintetica\n", encoding="utf-8", newline="\n")
+        crlf = base / "nota-crlf.txt"
+        crlf.write_bytes(b"# Nota\r\n- sintetica\r\n")
 
         step("(1) CLI write without a terminal: the box is shown, nothing is written")
         result = harness(env, "workspace", "write", "docs/nota.md", "--root", folder,
@@ -91,6 +94,9 @@ def demo() -> list[str]:
              "denied_component"),
             ("write in .github", ["write", ".github/workflows/x.yml", "--from", str(source)],
              "hidden_target"),
+            ("write a file with CRLF line ends", ["write", "docs/crlf.md", "--from", str(crlf)],
+             "invisible_in_content: line 1 of the new content ends in a carriage return: the "
+             "text has CRLF (Windows) line ends; save it with LF line ends"),
             ("edit without the read's sha", ["edit", "src/app.py", "--old", str(source),
                                              "--new", str(source), "--read-sha256",
                                              "0" * 12], "changed_since_read"),

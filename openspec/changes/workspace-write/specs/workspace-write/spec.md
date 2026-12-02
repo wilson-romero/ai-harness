@@ -100,6 +100,10 @@ Cada línea nueva SHALL cumplir la regla de las cadenas del plan: sin tabuladore
 - **WHEN** una línea nueva contiene U+202E
 - **THEN** se rechaza con `invisible_in_content`
 
+#### Scenario: Un fichero con fines de línea CRLF se rechaza diciendo por qué
+- **WHEN** el fichero de `--from` de `main.py workspace write` tiene fines de línea CRLF y ningún otro carácter rechazado
+- **THEN** se rechaza con `invisible_in_content`, el mensaje nombra CRLF y pide guardarlo con fines LF, no se abre ninguna caja y no se escribe nada
+
 #### Scenario: Una credencial en el contenido nuevo se rechaza
 - **WHEN** el contenido nuevo contiene un token sintético con la forma de una credencial conocida
 - **THEN** se rechaza con `credential_in_content` y no se escribe ni se muestra enmascarado
