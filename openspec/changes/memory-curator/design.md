@@ -271,12 +271,12 @@ Nunca texto ni rutas en claro. Una fila `pending` se inserta antes de escribir y
 **Qué.**
 - Capa **`resumen`**: nota directamente en una carpeta de captura, nombre de resumen, frontmatter `source: ai-harness`, `origin: curated`, `type: session`. Una falsificación solo gana la etiqueta.
 - Una lección del harness (`Lecciones/`, `source: ai-harness`, `origin: model`) se muestra como `lección (harness)`.
-- **Orden**: primero por **peso de capa**, luego como hoy (coincidencias, `updated`, ruta). Pesos: preferencia, índice, decisión, lección, contexto, resumen, memoria-cc, curado = 2; proyecto, sesión, diario, agentes, sueño, nota = 1; captura = 0. Lo curado va antes que lo crudo con las mismas palabras.
-- El orden vive en **una** función (`rank(hit) -> tuple`); una puntuación semántica futura entra ahí sin cambiar el formato de la línea.
+- **Orden** (reescrito sobre `memory-search-ranking`, que cambió el orden después de escribirse este design; la fila «Cómo ordena» de Context describe el de antes): primero la **puntuación BM25** de esa búsqueda (redondeada a 9 decimales), con su factor de capa: captura **0,75** (ya medido allí, D3), resumen **1,0** (propuesta: es contenido curado y corto; **a medir en la rebanada D2** contra 0,9 y 0,75 con capturas y resúmenes de las mismas sesiones), el resto 1,0. A igual puntuación, el **peso de capa** decide: preferencia, índice, decisión, lección, contexto, resumen, memoria-cc, curado = 2; proyecto, sesión, diario, agentes, sueño, nota = 1; captura = 0 (hoy solo existe el último escalón: una captura después de lo que no lo es). Luego `updated` desc y ruta asc. Lo curado va antes que lo crudo con la misma puntuación; una captura claramente más relevante sigue ganando.
+- El orden vive en **una** función (`_rank` de `harness/memory/tools.py`); una puntuación semántica futura entra ahí sin cambiar el formato de la línea.
 
 **Por qué.** Con la rotación, lo que queda buscable de una sesión es su resumen; antes de rotar, una captura y su resumen pueden coincidir igual y el resumen dice más con menos bytes.
 
-**Alternativas consideradas y rechazadas.** *Quitar las capturas de la búsqueda en cuanto existe su resumen*: necesita SQLite en el recorrido; la rotación ya lo consigue moviéndolas. *Orden solo por capa*: una nota cruda con 10 coincidencias perdería contra una curada con 1 aunque sea la buena; la capa es el primer criterio solo entre pesos 2/1/0, gruesos a propósito.
+**Alternativas consideradas y rechazadas.** *Quitar las capturas de la búsqueda en cuanto existe su resumen*: necesita SQLite en el recorrido; la rotación ya lo consigue moviéndolas. *Orden por capa primero y luego por relevancia*: una nota cruda con 10 coincidencias perdería contra una curada con 1 aunque sea la buena, y desharía lo medido en `memory-search-ranking` D3 (la capa como factor de 0,75 y como desempate da toda la ganancia sin enterrar una captura buena).
 
 **Dependencia.** La investigación sobre embeddings decidirá si cambia `rank`; D no la necesita ni la bloquea.
 

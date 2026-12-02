@@ -37,8 +37,12 @@ Con vault configurado y la memoria encendida, el catálogo del agente y de `/pla
 - **THEN** cuenta como una sola palabra, `configuracion`, y no como trozos
 
 #### Scenario: Un identificador se busca entero
-- **WHEN** una nota dice `uv.lock` y otra dice `uv` y `lock` por separado, y el Mock busca `uv.lock`
+- **WHEN** una nota dice `uv.lock`, otra dice `uv` y `lock` por separado y otra `xuv.lockfile`, y el Mock busca `uv.lock`
 - **THEN** solo sale la primera; buscar `lock` encuentra también la primera
+
+#### Scenario: Una credencial plegada se retiene
+- **WHEN** una nota tiene la línea `contraseña: <valor>` con la `ñ` en NFD, o `ｐａｓｓｗｏｒｄ: <valor>`, o `pássword: <valor>` con un acento combinado, y el Mock busca `contraseña` o `password`, o lee la nota
+- **THEN** la línea sale retenida (`[withheld: looked like a credential]`) y el valor no aparece; lo mismo en una captura de un turno con esa línea
 
 ### Requirement: El orden de los resultados
 `memory.search` SHALL ordenar por BM25 calculado en cada llamada sobre las notas que la búsqueda puede mostrar: una palabra que tienen pocas notas pesa más que una que tienen muchas, una nota con más de las palabras buscadas pesa más, y una nota larga no gana solo por repetir una palabra. Las palabras de la ruta de la nota SHALL contar tres veces.
@@ -77,6 +81,13 @@ La puntuación de una captura del harness SHALL contar tres cuartos, y a igual p
 - **WHEN** dos notas visibles empatan, una con `zorvex` y otra con `quilmar`, y se añade una nota oculta (por cualquiera de las cuatro razones) que repite `zorvex`
 - **THEN** las filas de `memory.search` `zorvex quilmar` son idénticas a las de antes, en el mismo orden
 
+### Requirement: Lo oculto ocupa plaza en los topes del recorrido
+El recorrido elige las 2 000 capturas más recientes y como mucho 20 000 ficheros antes de abrir ninguno; una nota que luego se oculta (una captura de la sesión en curso, un nombre de secreto) SHALL ocupar una de esas plazas, y la cola de `memory.search` SHALL decir que el recorrido dejó notas fuera.
+
+#### Scenario: Una captura de la sesión en curso en el tope
+- **WHEN** el tope de capturas es 3, hay tres capturas visibles con `quilmar` y se añade una captura más nueva de la sesión en curso
+- **THEN** la búsqueda de `quilmar` lista dos capturas y su cola dice `1 older capture(s) left out`
+
 ### Requirement: Una búsqueda acotada en tiempo
 `memory.search` SHALL leer el vault en tiempo lineal en su tamaño, sin índice ni estado en disco y sin expresiones que retrocedan sobre una línea larga.
 
@@ -87,3 +98,7 @@ La puntuación de una captura del harness SHALL contar tres cuartos, y a igual p
 #### Scenario: Dos mil notas
 - **WHEN** el vault tiene 2 000 notas
 - **THEN** una búsqueda termina en menos de 20 s
+
+#### Scenario: Notas de muchas líneas
+- **WHEN** cuatro notas tienen 330 000 líneas con la palabra buscada cada una y la mejor línea es la última
+- **THEN** la búsqueda termina en menos de 5 s, porque el fragmento deja de pesar líneas tras la primera que reúne todos los términos de la nota o tras 1 000 líneas con algún término
