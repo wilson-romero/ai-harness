@@ -501,8 +501,11 @@ def _line_weight(words: tuple[str, ...], finders: dict[str, re.Pattern[str]],
     terms it holds."""
 
     def score(line: str) -> float:
-        _, held = _held(_fold(line, table), words, finders)
-        return sum(weight.get(word, 0.0) for word in held)
+        folded = _fold(line, table)
+        if not any(word in folded for word in words):  # a plain substring test first: cheap
+            return 0.0
+        _, held = _held(folded, words, finders)
+        return sum(weight.get(word, 0.0) for word in held)  # in the query's order, always
 
     return score
 
@@ -572,7 +575,11 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
     cut = False
     for _score, item in found[:limit]:
         note, relative = item.note, item.note.relative
-        snippet, replaced = _snippet(note.text, words, line_weight)
+        # No line weighs more than every term the note holds (path included, so a term only
+        # in the path makes it unreachable and the line bound decides): summed in the query's
+        # order, as each line is.
+        most = sum(weight[word] for word in words if word in item.counts)
+        snippet, replaced = _snippet(note.text, words, line_weight, most)
         # Withheld on the whole line, then cut: a cut never shows the start of a value.
         snippet, withheld = _shown(snippet)
         snippet = _cut(snippet, SNIPPET_MAX_CHARS)

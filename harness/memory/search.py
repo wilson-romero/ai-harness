@@ -17,6 +17,7 @@ QUERY_MAX_TERMS = 10
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 200
 SNIPPET_MAX_CHARS = 160
+SNIPPET_WEIGHED_LINES = 1_000  # memory.search: lines with a term weighed for one snippet
 
 
 @dataclass(frozen=True)
@@ -109,10 +110,15 @@ def search_vault(
 
 
 def _snippet(text: str, terms: tuple[str, ...],
-             weigh: Callable[[str], float] | None = None) -> tuple[str, int]:
+             weigh: Callable[[str], float] | None = None,
+             most: float | None = None) -> tuple[str, int]:
     """The first line with a term, cleaned, redacted, and how many substitutions that took.
     With `weigh` (memory-search-ranking: `memory.search`), the first of the lines that weigh
-    most, and only a line that weighs something.
+    most, and only a line that weighs something; the search stops at the first line that
+    weighs `most` (by default the whole note's weight: the line holds every term the note
+    holds; the search passes what its ranking already counted) and after
+    SNIPPET_WEIGHED_LINES lines that weigh something (review of #81, item 3: a note of
+    330 000 lines was weighed line by line).
 
     Control characters go first, over the whole text, so that one hidden inside a credential
     cannot hide it from the redaction. A line inside a private key block (including one
@@ -123,6 +129,9 @@ def _snippet(text: str, terms: tuple[str, ...],
     key_spans = private_key_spans(text)
     start = 0
     best: tuple[float, int, int, str] | None = None
+    if weigh is not None and most is None:
+        most = weigh(text)  # no line weighs more than its note
+    weighed = 0
     for line in text.split("\n"):
         end = start + len(line)
         if weigh is None:
@@ -131,8 +140,12 @@ def _snippet(text: str, terms: tuple[str, ...],
                 break
         else:
             weight = weigh(line)
-            if weight > 0 and (best is None or weight > best[0]):
-                best = (weight, start, end, line)
+            if weight > 0:
+                if best is None or weight > best[0]:
+                    best = (weight, start, end, line)
+                weighed += 1
+                if weight >= most or weighed >= SNIPPET_WEIGHED_LINES:
+                    break
         start = end + 1
     if best is None:
         return "", 0

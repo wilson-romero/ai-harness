@@ -127,6 +127,40 @@ def test_only_stop_words_still_search(vault):
     assert search(vault, "de").code == tools.OK
 
 
+def test_stop_words_are_dropped_from_a_search_with_other_words(vault):
+    """Review of #81, M14: `de`, `la`, `the` next to a real word search nothing; a note that
+    holds only stop words is not found and the head counts the real word alone."""
+    write_note(vault, "Memoria/ruido.md", "de la de la the of")
+    write_note(vault, "Memoria/buena.md", "zorvex")
+    answer = search(vault, "zorvex de la the")
+    assert paths(answer) == ["Memoria/buena.md"]
+    assert "for 1 term(s)" in answer.text
+
+
+def test_an_identifier_is_not_found_inside_a_longer_word(vault):
+    """Review of #81, M18: `uv.lock` is not inside `xuv.lockfile`."""
+    write_note(vault, "Memoria/pegado.md", "usar xuv.lockfile y auv.lockb")
+    write_note(vault, "Lecciones/2026-11-20-lock.md", "correr uv.lock en CI")
+    assert paths(search(vault, "uv.lock")) == ["Lecciones/2026-11-20-lock.md"]
+
+
+def test_the_snippet_is_the_line_that_weighs_most(vault):
+    """Review of #81, M17: the snippet is the line with the most weight, not the first line
+    with a searched word; between lines of the same weight, the first."""
+    write_note(vault, "Memoria/varias.md",
+               "zorvex solo aquí\nzorvex quilmar juntos\nzorvex quilmar otra vez")
+    (row,) = rows(search(vault, "zorvex quilmar"))
+    assert row.endswith(": zorvex quilmar juntos")
+
+
+def test_the_matches_of_a_row_do_not_count_the_path_extra(vault):
+    """Review of #81, M20: `<matches>` is how often the note holds the terms (its path once
+    and its text), never the extra weight given to the path's words for the order."""
+    write_note(vault, "Memoria/zorvex.md", "zorvex una vez")
+    (row,) = rows(search(vault, "zorvex"))
+    assert ") 2: " in row, row
+
+
 # -- captures and curated notes --------------------------------------------------------------------
 
 
@@ -324,6 +358,49 @@ def test_a_search_over_two_thousand_notes_stays_within_its_bound(tmp_path):
     answer = tools.search_notes(root, "configuracion proxy", denied=denied)
     assert answer.code == tools.OK and answer.results == tools.SEARCH_DEFAULT_LIMIT
     assert time.perf_counter() - started < 20.0  # measured ≈0.3 s on the development Mac
+
+
+class _Counting:
+    """A snippet's `weigh` that counts its calls: each line holding `zz` weighs 1."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, line: str) -> float:
+        self.calls += 1
+        return float(line.count("zz"))
+
+
+def test_the_snippet_stops_at_a_line_that_weighs_as_much_as_the_note():
+    """Review of #81, item 3: once a line holds every term the note holds, no later line can
+    weigh more; the rest of the note is not weighed."""
+    from harness.memory.search import _snippet
+
+    weigh = _Counting()
+    snippet, _ = _snippet("zz\n" * 300_000, ("zz",), weigh, 1.0)
+    assert snippet == "zz" and weigh.calls == 1
+
+
+def test_the_snippet_weighs_a_bounded_number_of_lines():
+    """When no line reaches the note's weight (here the best line is the last one), at most
+    SNIPPET_WEIGHED_LINES lines with a term are weighed: the first heaviest of those."""
+    from harness.memory.search import SNIPPET_WEIGHED_LINES, _snippet
+
+    weigh = _Counting()
+    snippet, _ = _snippet("zz\n" * 300_000 + "zz zz", ("zz",), weigh, 2.0)
+    assert snippet == "zz" and weigh.calls == SNIPPET_WEIGHED_LINES
+
+
+def test_a_search_over_notes_of_many_lines_stays_within_its_bound(tmp_path):
+    """Review of #81, item 3: four notes of 330 000 lines each, every line with the term and
+    the best line last (measured 1.1 s on the development Mac; 0.9 s with the old search)."""
+    root = tmp_path / "lineas"
+    for n in range(4):
+        write_note(root, f"Memoria/n{n}.md", "zz\n" * 330_000 + "zz qq")
+    started = time.perf_counter()
+    answer = tools.search_notes(root, "zz qq", denied=denied)
+    assert answer.results == 4
+    assert time.perf_counter() - started < 5.0
 
 
 # -- a small deterministic benchmark (invented notes and questions) -----------------------------------
