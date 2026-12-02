@@ -282,6 +282,16 @@ def test_every_argument_of_the_search_is_still_bounded():
         assert entry.arguments[name].pattern == tools.TERMS_PATTERN
 
 
+def test_the_instructions_state_the_caps_the_search_refuses_past():
+    """Review of #81, item 6: the rule asks for the question in `terms`; a longer one is
+    refused and costs a turn, so the rule says the caps and to send key words then."""
+    from harness.memory.recall import MEMORY_RULE_TOOLS
+
+    assert f"{tools.TERMS_MAX_CHARS} caracteres por campo" in MEMORY_RULE_TOOLS
+    assert f"{tools.SEARCH_MAX_TERMS} palabras en total" in MEMORY_RULE_TOOLS
+    assert "palabras clave si no cabe" in MEMORY_RULE_TOOLS
+
+
 # -- nothing hidden moves what is shown ------------------------------------------------------------
 
 
@@ -328,6 +338,46 @@ def test_a_hidden_note_changes_neither_the_order_nor_the_rows(vault, how):
     head = re.sub(r", \d+ (preference|capture)\(s\)[^,]*", "", after.text.split("\n")[0])
     head = re.sub(r"\d+ entr(y|ies) skipped", "", head)
     assert head == re.sub(r"\d+ entr(y|ies) skipped", "", before.text.split("\n")[0])
+
+
+def test_at_the_capture_cap_a_hidden_capture_still_takes_a_slot(vault, monkeypatch):
+    """Review of #81, item 2 (the exception, pinned as it is): the walk keeps the newest
+    CAPTURE_WALK_MAX captures by name before any is read, so a capture of the session in
+    course (hidden, its session is only in its frontmatter) or a secret-named file in a
+    capture folder takes one of those places and an older visible capture is left out. The
+    tail says how many were left out. Excluding them would mean opening files the walk never
+    opens; the order of the notes that are searched is still not moved (D4)."""
+    from harness.memory import paths as vault_paths
+
+    monkeypatch.setattr(vault_paths, "CAPTURE_WALK_MAX", 3)
+    for day in (10, 11, 12):
+        write_capture(vault, f"quilmar captura {day}", moment=datetime(2026, 11, day, 12),
+                      n=day, session="0190a000-0000-7000-8000-0000000000bb")
+    other = {"session_id": "0190a000-0000-7000-8000-0000000000cc"}
+    assert len(rows(search(vault, "quilmar", **other))) == 3
+    write_capture(vault, "nada que ver", moment=datetime(2026, 11, 20, 12), n=20)
+    answer = search(vault, "quilmar", session_id=SESSION)
+    assert len(rows(answer)) == 2
+    assert "1 older capture(s) left out" in answer.text
+    assert "1 capture(s) of this session left out" in answer.text
+
+
+def test_at_the_file_cap_a_secret_named_note_still_takes_a_slot(vault, monkeypatch):
+    """The same at the walk's file cap: a name that is never read is skipped after the walk
+    took it, so it uses one of the WALK_MAX_FILES places; the tail says the walk stopped."""
+    from functools import partial
+
+    from harness.memory import paths as vault_paths
+
+    root = vault.parent / "pequeno"
+    write_note(root, "a-quilmar.md", "quilmar")
+    write_note(root, "b-quilmar.md", "quilmar")
+    monkeypatch.setattr(tools, "walk_vault", partial(vault_paths.walk_vault, max_files=2))
+    assert len(rows(search(root, "quilmar"))) == 2
+    write_note(root, "0-password.md", "nada")
+    answer = search(root, "quilmar")
+    assert len(rows(answer)) == 1
+    assert "[the vault walk stopped at" in answer.text
 
 
 # -- cost: linear, bounded ---------------------------------------------------------------------------
