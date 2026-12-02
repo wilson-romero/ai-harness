@@ -192,7 +192,7 @@ async def test_ctrl_c_interrupts_the_question_not_the_screen(tmp_path):
         await tui.ready(pilot)
         assert tui.app.is_running
         assert "uncertain" in tui.side()
-        await tui.send(pilot, "/exit")
+        await tui.leave(pilot)
     assert tui.provider.calls == 1  # never resent
     assert _query(tmp_path, "SELECT status FROM requests") == ["uncertain"]
     assert tui.app.return_value == 0
