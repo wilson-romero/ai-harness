@@ -482,7 +482,6 @@ def test_a_search_that_runs_out_of_time_refuses(tmp_path: Path, monkeypatch):
 
 
 POSIX_SEARCH_SHARE = 0.4
-WINDOWS_SEARCH_SHARE = 0.9
 
 
 def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path):
@@ -496,14 +495,18 @@ def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path)
     started = time.monotonic()
     check_root(str(project), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
     took = time.monotonic() - started
-    # A share of the product's budget (`MIRROR_SEARCH_SECONDS`, 5 s), chosen from what these
-    # 12 000 folders measured, so that the test still says something: acceptance alone only
-    # proves the search stayed under the whole budget. macOS: 0.26-0.29 s unloaded
-    # (2026-12-02), so 40% (2 s) leaves room for a loaded run and catches a regression.
-    # Windows: 3.1-4.0 s (run 14), so 90% (4.5 s); that margin is known debt 23: a real
-    # node_modules of some 15 000-19 000 folders in two levels is refused there.
-    share = WINDOWS_SEARCH_SHARE if os.name == "nt" else POSIX_SEARCH_SHARE
-    assert took < share * root_module.MIRROR_SEARCH_SECONDS, f"{took:.2f} s"
+    # Accepted: the search ran within the product's budget (`MIRROR_SEARCH_SECONDS`, 5 s), or
+    # it would have refused the folder with `too_large_to_check`. The time is printed (`-rP`
+    # shows it) so each run records it.
+    print(f"node_modules search: {took:.2f} s of {root_module.MIRROR_SEARCH_SECONDS:g} s")
+    # POSIX also asks a share of the budget, so the test still catches a regression there:
+    # macOS measured 0.26-0.29 s unloaded (2026-12-02), and 40% (2 s) leaves room for a loaded
+    # run. Windows measured 3.1-4.0 s unloaded (run 14): a second bound between that and the
+    # 5 s refusal would only be fragile in a loaded batch (second review of #80); the thin
+    # margin there is known debt 23 (a real node_modules of some 15 000-19 000 folders in two
+    # levels is refused).
+    if os.name != "nt":
+        assert took < POSIX_SEARCH_SHARE * root_module.MIRROR_SEARCH_SECONDS, f"{took:.2f} s"
 
 
 class _Entry:
