@@ -6,7 +6,13 @@ import pytest
 
 from harness.core.contracts import RequestStatus, Session, SessionStatus
 from harness.storage import repositories as repo
-from harness.storage.database import connect, migrate, open_database, transaction
+from harness.storage.database import (
+    MIGRATIONS_DIR,
+    connect,
+    migrate,
+    open_database,
+    transaction,
+)
 
 
 def _new_session(conn, name="Synthetic") -> Session:
@@ -30,7 +36,15 @@ def test_first_run_creates_the_schema(conn):
     }
     session_core = {"sessions", "requests", "messages", "audit_events", "schema_migrations"}
     assert tables == session_core | {
-        "request_context", "skill_runs", "skill_steps", "approvals", "tool_calls"
+        "request_context", "skill_runs", "skill_steps", "approvals", "tool_calls",
+        "effect_sources", "plan_runs", "loop_runs", "loop_turns", "workspace_events", "workspace_consents",
+        "workspace_writes",  # workspace-write (migration 012)
+        "workspace_undos",  # workspace-undo (migration 015)
+        "workspace_runs",  # code-run (migration 018)
+        "memory_notes",  # memory-remember (migration 019)
+        "memory_reads",  # memory-recall cut B (migration 022)
+        "memory_captures",  # memory-capture (migration 023)
+        "memory_curations", "memory_curation_sources",  # memory-curator (migration 024)
     }
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
@@ -45,7 +59,8 @@ def test_migrating_twice_changes_nothing(data_dir):
     assert migrate(second) == []
     after = second.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall()
     assert [tuple(r) for r in after] == [tuple(r) for r in before]
-    assert [r["version"] for r in after] == [1, 2, 3, 4, 5]
+    assert [r["version"] for r in after] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+                                                 20, 21, 22, 23, 24]
     assert repo.get_session(second, session.session_id) == session
     second.close()
 
@@ -205,3 +220,70 @@ def test_skill_run_needs_an_existing_session(conn):
     with pytest.raises(sqlite3.IntegrityError):
         with transaction(conn):
             _new_run(conn, Ghost)
+
+
+def test_a_remote_reference_belongs_to_one_session(conn):
+    """Review 2026-11-26 (SEC-02): binding a reference another session holds is refused
+    with a controlled error, and nothing changes."""
+    first, second = _new_session(conn, "A"), _new_session(conn, "B")
+    with transaction(conn):
+        assert repo.bind_remote_ref(conn, first.session_id, "conv-0001")
+    with pytest.raises(repo.RemoteRefTaken), transaction(conn):
+        repo.bind_remote_ref(conn, second.session_id, "conv-0001")
+    assert repo.get_session(conn, second.session_id).remote_ref is None
+    assert repo.get_session(conn, first.session_id).remote_ref == "conv-0001"
+    # Control: another reference binds as usual, and sessions with none do not conflict.
+    with transaction(conn):
+        assert repo.bind_remote_ref(conn, second.session_id, "conv-0002")
+    _new_session(conn, "C")
+    _new_session(conn, "D")
+
+
+def test_a_database_at_008_upgrades_to_009_and_keeps_its_rows(data_dir, tmp_path):
+    """response-mode (008) and code-mode (009) in order: a database left at 008 takes 009 only,
+    its sessions keep their mode, and the new table and columns are there and empty."""
+    up_to_8 = tmp_path / "migrations-008"
+    up_to_8.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("00[1-8]_*.sql")):
+        (up_to_8 / path.name).write_text(path.read_text("utf-8"), "utf-8")
+    conn = connect(data_dir)
+    assert migrate(conn, up_to_8) == [1, 2, 3, 4, 5, 6, 7, 8]
+    session = _new_session(conn, "A")
+    with transaction(conn):
+        conn.execute("UPDATE sessions SET response_mode = 'deep' WHERE name = 'A'")
+    assert migrate(conn) == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]  # 023 memory-capture; 010 (A2) keeps every plan row; 012 workspace-write
+    assert conn.execute("SELECT response_mode FROM sessions WHERE session_id = ?",
+                        (str(session.session_id),)).fetchone()[0] == "deep"
+    assert conn.execute("SELECT COUNT(*) FROM plan_runs").fetchone()[0] == 0
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(tool_calls)")}
+    assert {"plan_id", "plan_step"} <= columns
+    assert migrate(conn) == []
+    conn.close()
+
+
+def test_migration_007_unbinds_every_session_of_a_shared_reference(data_dir, tmp_path):
+    """Duplicates written before migration 007: nobody can tell whose context the remote
+    conversation holds, so every session that shares it is unbound (and audited); a
+    reference held by one session only is kept."""
+    up_to_6 = tmp_path / "migrations-006"
+    up_to_6.mkdir()
+    for path in sorted(MIGRATIONS_DIR.glob("00[1-6]_*.sql")):
+        (up_to_6 / path.name).write_text(path.read_text("utf-8"), "utf-8")
+    conn = connect(data_dir)
+    assert migrate(conn, up_to_6) == [1, 2, 3, 4, 5, 6]
+    a, b, c = _new_session(conn, "A"), _new_session(conn, "B"), _new_session(conn, "C")
+    with transaction(conn):
+        repo.bind_remote_ref(conn, a.session_id, "conv-shared")
+        repo.bind_remote_ref(conn, b.session_id, "conv-shared")  # allowed before 007
+        repo.bind_remote_ref(conn, c.session_id, "conv-own")
+    assert migrate(conn) == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]  # 023 memory-capture; 011, 012, 014, 015, 016, 018: workspace; 017 output style; 019 memory-remember; 021 memory-recall
+    refs = {r["name"]: r["remote_ref"] for r in conn.execute("SELECT name, remote_ref FROM sessions")}
+    assert refs == {"A": None, "B": None, "C": "conv-own"}
+    audited = conn.execute(
+        "SELECT session_id, outcome FROM audit_events WHERE event_type = 'session.unbound'"
+    ).fetchall()
+    assert sorted(tuple(r) for r in audited) == sorted(
+        [(str(a.session_id), "duplicate_remote_ref"), (str(b.session_id), "duplicate_remote_ref")])
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE sessions SET remote_ref = 'conv-own' WHERE name = 'A'")
+    conn.close()

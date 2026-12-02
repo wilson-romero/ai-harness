@@ -8,6 +8,7 @@ import unicodedata
 import unicodedata
 
 import mcp_types as types
+import pytest
 
 from harness.mcp.render import clean_description, render_error, render_result
 from tests.conftest import SECRET_SAMPLES
@@ -113,12 +114,14 @@ def _timed(function, *args) -> float:
     return time.perf_counter() - started
 
 
+@pytest.mark.serial
 def test_one_mebibyte_of_adversarial_text_is_rendered_in_bounded_time():
     partial = "gh" + "p_" + "A" * 30  # almost a token, many times: every pattern tries each one
     text = ("\x1b[2J​" + partial + " eyJ" + "a" * 9 + ".") * (ONE_MIB // 60)
     assert _timed(render_result, text_result(text[:ONE_MIB])) < BOUND_S
 
 
+@pytest.mark.serial
 def test_many_colliding_keys_are_rendered_in_bounded_time():
     """25 600 short keys that all clean to `k`: a naive suffix search would be quadratic
     (measured: about 50 s for this many keys on the reference Mac)."""
@@ -132,10 +135,12 @@ def test_many_colliding_keys_are_rendered_in_bounded_time():
     assert '"k (25600)": 1' in rendered.text
 
 
+@pytest.mark.serial
 def test_one_mebibyte_description_is_cleaned_in_bounded_time():
     assert _timed(clean_description, ("‮" + "sk-" + "x" * 30) * (ONE_MIB // 34)) < BOUND_S
 
 
+@pytest.mark.serial
 def test_one_mebibyte_of_broken_escape_sequences_is_cleaned_in_bounded_time():
     text = ("\x1b]" + "t" * 50 + "\x1b[" + "9" * 50) * (ONE_MIB // 104)
     assert _timed(render_result, text_result(text)) < BOUND_S

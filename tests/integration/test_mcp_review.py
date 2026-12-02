@@ -38,6 +38,7 @@ from tests.mcp_support import (
     result_lines,
     run_bounded,
     run_main_bounded,
+    unexpected_sockets,
 )
 
 STUCK_WORKER = REPO_ROOT / "tests" / "fixtures" / "mcp" / "stuck_worker.py"
@@ -188,10 +189,10 @@ def test_a_noisy_server_that_answers_completes_with_its_stderr_cut(mcp, ws, data
     code, out, err, _ = mcp("call", "synthetic", "get_project_metadata", "--args", ALPHA)
     assert code == 0, err
     assert json.loads(result_lines(out))["name"] == "Demo Alpha"
-    assert "the server wrote 8388608 bytes on stderr; only the first 1048576 were kept" in err
+    assert "warning: 7340032 of the 8388608 bytes the server wrote on stderr are not in its log" in err
     log = (data_dir / "logs" / "mcp" / "synthetic.stderr.log").read_bytes()
     assert KEEP < len(log) <= KEEP + COUNT_LINE
-    assert b"7340032 more bytes of stderr were dropped" in log
+    assert b"7340032 more bytes of stderr were dropped; the log reached its cap of" in log
     assert rows(data_dir)[0]["status"] == "completed"
     assert server.stopped()
 
@@ -204,7 +205,7 @@ def test_a_flood_after_the_answer_keeps_the_result(mcp, ws, data_dir):  # noqa: 
     code, out, err, _ = mcp("call", "synthetic", "get_project_metadata", "--args", ALPHA)
     assert code == 0, err
     assert json.loads(result_lines(out))["name"] == "Demo Alpha"
-    assert "bytes on stderr; only the first 1048576 were kept" in err
+    assert "bytes the server wrote on stderr are not in its log" in err
     assert (data_dir / "logs" / "mcp" / "synthetic.stderr.log").stat().st_size <= (
         KEEP + COUNT_LINE)
     row = rows(data_dir)[0]
@@ -349,8 +350,10 @@ def test_the_socket_oracle_accepts_the_loops_own_emulated_pair(ws, data_dir, tmp
     assert code == 0, err
     [report] = reports
     binds = [e for e in report["events"] if e["event"] == "socket.bind"]
-    assert binds and {e["address"] for e in binds} <= LOOPBACK_PORT_ZERO, report
-    assert _foreign(report) == [], report
+    assert binds, unexpected_sockets(report, report["events"])
+    outside = [e for e in binds if e["address"] not in LOOPBACK_PORT_ZERO]
+    assert outside == [], unexpected_sockets(report, outside)
+    assert _foreign(report) == [], unexpected_sockets(report, _foreign(report))
 
 
 @pytest.mark.parametrize("socketpair", ["native", "fallback"])
@@ -362,11 +365,13 @@ def test_no_socket_is_created_by_the_harness_or_its_session_process(ws, data_dir
     assert code == 0, err
     assert len(reports) == 2, [r["argv"] for r in reports]  # the CLI and its session process
     for report in reports:
-        assert _foreign(report) == [], report
-        binds = {e["address"] for e in report["events"] if e["event"] == "socket.bind"}
-        assert binds <= LOOPBACK_PORT_ZERO, report
+        assert _foreign(report) == [], unexpected_sockets(report, _foreign(report))
+        binds = [e for e in report["events"] if e["event"] == "socket.bind"]
+        outside = [e for e in binds if e["address"] not in LOOPBACK_PORT_ZERO]
+        assert outside == [], unexpected_sockets(report, outside)
         if socketpair == "fallback":
-            assert binds, report  # the emulation ran in this process and was recognised
+            # the emulation ran in this process and was recognised
+            assert binds, unexpected_sockets(report, report["events"])
     assert server.stopped()
 
 

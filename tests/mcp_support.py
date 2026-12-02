@@ -18,7 +18,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -182,11 +182,37 @@ def result_lines(out: str) -> str:
 LOOPBACK_PORT_ZERO = {"('127.0.0.1', 0)", "('::1', 0)"}
 
 
+def unexpected_sockets(report: dict, events: list[dict]) -> str:
+    """The failure message of the socket oracle (revised on 2026-11-26): the process and its
+    environment, then every unexpected event in full (what, address, why it is not the event
+    loop's own pair, its whole stack), so one failing run says what happened."""
+    lines = [f"process {report.get('argv')}: {report.get('environment')}"]
+    for event in events:
+        what = event["event"] + (f" {event['address']}" if "address" in event else "")
+        if "family" in event:
+            what += f" family={event['family']}"
+        lines.append(f"- {what}: {event.get('why', '?')}")
+        lines.extend(f"    {frame}" for frame in event.get("stack", []))
+    return "\n".join(lines)
+
+
 def child_env(**extra: str) -> dict[str, str]:
     """The environment of a harness process run by a test: a copy of this one, never built."""
     env = {k: v for k, v in os.environ.items() if k not in HARNESS_VARS}
     env["PYTHONUTF8"] = "1"
     env.update(extra)
+    return env
+
+
+def conversation_environ(settings: Mapping[str, str]) -> dict[str, str]:
+    """What a conversation built by a test or a demo reads as its environment: a copy of this
+    process's, without any harness setting (`HARNESS_*` and `HARNESS_VARS`), plus `settings`.
+    Never `settings` alone: the MCP session process and the servers start from it, and on
+    Windows a Python child without SYSTEMROOT, PATH or TEMP fails at its first socket
+    (WinError 10106)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in HARNESS_VARS and not k.startswith("HARNESS_")}
+    env.update(settings)
     return env
 
 

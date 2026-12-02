@@ -1,17 +1,20 @@
 [project]
 name = "ai-harness"
-version = "0.2.1"
+version = "0.3.0"
 description = "Local architecture copilot: Copilot Web, MCP, Skills, memory and Enterprise Architect"
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "mcp==2.3.0",
+    "playwright>=1.65.2",
     "pydantic>=2.14.4",
+    "textual==8.2.8",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.pytest.ini_options]
@@ -22,5 +25,11 @@ markers = [
     "windows: needs Windows",
     "ea: needs Enterprise Architect installed and licensed",
     "copilot: needs an authorised Copilot Web session",
+    "edge: launches the installed Microsoft Edge against local synthetic pages",
+    # A wall-clock bound on CPU work the test itself does (linear-time guards), a state the test
+    # must see within a fraction of a second (a box before it arms), or a pty.fork() (unsafe
+    # from an xdist worker, which has threads). scripts/verify.sh and CI run the rest
+    # with pytest-xdist and these afterwards, one at a time, in a plain pytest.
+    "serial: must not share the CPU with other tests or run inside a pytest-xdist worker",
 ]
 addopts = "-ra --strict-markers"

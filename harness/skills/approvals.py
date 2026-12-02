@@ -3,19 +3,21 @@
 The proposal is a small object whose content is represented by its SHA-256; its hash is the
 SHA-256 of a fixed prefix plus canonical JSON. A person grants it only at an interactive
 terminal, by typing the first 8 characters of the hash shown next to the full content. Nothing
-here reads a model output as a decision: the only input that can grant is the terminal's.
+here reads a model output as a decision: the only input that can grant is the terminal's. On the
+full screen the person presses a button instead (approval-buttons): see `decide`.
 """
 
 from __future__ import annotations
 
-import getpass
 import hashlib
 import json
-import sys
+import shutil
 import unicodedata
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
+from harness.shell.render import FOREIGN_PREFIX, wrap_rows
+from harness.shell.terminal import Terminal, TtyTerminal  # the common interface (re-exported)
 from harness.text.redaction import redact
 from harness.text.safe_text import strip_controls, terminal_safe
 
@@ -26,6 +28,39 @@ CODE_LENGTH = 8
 MAX_ATTEMPTS = 3
 
 Decision = Literal["granted", "rejected", "undecided"]
+Means = Literal["code", "button"]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What `decide` concluded and, when a person decided, how (approval-buttons D1): the
+    audit trail records whether the code was typed or a button of the full screen pressed."""
+
+    decision: Decision
+    means: Means | None = None
+
+
+@dataclass(frozen=True)
+class ButtonPress:
+    """The answer of the approval buttons of the full screen (approval-buttons D1).
+
+    It is an object, never a string: no typed line, model output, file or variable can be one.
+    `decide` accepts it only from a `ButtonApprovalTerminal`, as the return value of
+    `ask_buttons`, and only with the hash of the proposal that prompt was asked for."""
+
+    choice: Literal["approve", "reject"]
+    approval_hash: str
+
+
+@runtime_checkable
+class ButtonApprovalTerminal(Protocol):
+    """A terminal that asks the approval with buttons instead of the typed code: only the
+    full screen (harness/shell/tui.py). The plain conversation and the CLI do not have it."""
+
+    def ask_buttons(self, question: str, approval_hash: str) -> ButtonPress | None:
+        """Block until a button answers the box opened for `approval_hash`; None leaves the
+        approval undecided (Ctrl+C, leaving, the box not opened for this hash)."""
+        ...
 
 
 # Invisible code points (review 8.5, 2026-11-24). Derived with `unicodedata` only, no data file:
@@ -134,43 +169,31 @@ def proposal_hash(proposal: dict) -> str:
     return hashlib.sha256(HASH_DOMAIN + canonical.encode("utf-8")).hexdigest()
 
 
-class Terminal(Protocol):
-    """Where a person sees a proposal and answers. Tests inject a fake one."""
-
-    def is_interactive(self) -> bool: ...
-
-    def show(self, text: str) -> None: ...
-
-    def ask(self, question: str) -> str | None:  # None: end of input
-        ...
-
-    def identity(self) -> str: ...
-
-
-class TtyTerminal:
-    """The only object that reads stdin to decide an approval."""
-
-    def is_interactive(self) -> bool:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-
-    def show(self, text: str) -> None:
-        print(text, flush=True)
-
-    def ask(self, question: str) -> str | None:
-        try:
-            return input(question)
-        except EOFError:
-            return None
-
-    def identity(self) -> str:
-        return getpass.getuser()
+APPROVAL_RULE = "-" * 72
 
 
 def render_for_terminal(proposal: Proposal, approval_hash: str, expires_at: str,
-                        redactions: int = 0) -> str:
-    """Header, then the full content between two rules. The content is shown as hashed."""
-    rule = "-" * 72
-    header = [
+                        redactions: int = 0, columns: int | None = None) -> str:
+    """Header, then the full content between two rules (`skill run` and `skill resume`).
+
+    The content is shown as hashed, as foreign text (security review 2026-11-27, F-04): every
+    line starts with FOREIGN_PREFIX and is cut into rows narrower than the terminal, each
+    continuation starting with CONTINUATION_PREFIX, as the conversation does. So the model
+    cannot draw a rule or a second notice that reads as the harness's, nor pad a line so that
+    the terminal wraps it into an unmarked row. Nothing else changes: not the content, nor
+    what is hashed. `columns` None: the terminal's width (80 when it cannot be known).
+    """
+    width = columns if columns is not None else shutil.get_terminal_size().columns
+    header = approval_header(proposal, approval_hash, expires_at, redactions)
+    rows = [row for line in proposal.content.split("\n")
+            for row in wrap_rows(line, width, FOREIGN_PREFIX)]
+    return "\n".join([*header, APPROVAL_RULE, *rows, APPROVAL_RULE])
+
+
+def approval_header(proposal: Proposal, approval_hash: str, expires_at: str,
+                    redactions: int = 0) -> list[str]:
+    """The lines of the notice written by the harness (none comes from the content)."""
+    return [
         "Approval requested",
         f"  skill:    {proposal.skill_name} {proposal.skill_version} ({proposal.skill_sha256})",
         f"  run:      {proposal.run_id}",
@@ -183,26 +206,65 @@ def render_for_terminal(proposal: Proposal, approval_hash: str, expires_at: str,
         f"  hash:     {approval_hash}",
         f"  expires:  {expires_at} (UTC)",
     ]
-    return "\n".join([*header, rule, proposal.content, rule])
 
 
-def decide(terminal: Terminal, shown: str, approval_hash: str) -> Decision:
+REJECT_WORD = "reject"
+CONFIRM_QUESTION = (f"Type {REJECT_WORD} to confirm the rejection; anything else leaves the "
+                    "approval pending: ")
+
+
+BUTTON_QUESTION = "Approve applies this proposal; Reject cancels the run."
+
+
+def decide(terminal: Terminal, shown: str, approval_hash: str, *,
+           confirm_rejection: bool = False, button_question: str = BUTTON_QUESTION) -> Verdict:
+    """Show the proposal and ask for a decision: by buttons on the full screen, otherwise by
+    the typed code (approval-buttons D1). `button_question` is the line the box asks; a plan
+    of code mode says what its buttons do (code-mode D9)."""
+    if isinstance(terminal, ButtonApprovalTerminal):
+        terminal.show(shown)
+        press = terminal.ask_buttons(button_question, approval_hash)
+        # Only an object of the button type, answered to this very prompt, for this hash.
+        if not isinstance(press, ButtonPress) or press.approval_hash != approval_hash:
+            return Verdict("undecided")
+        if press.choice == "approve":
+            return Verdict("granted", "button")
+        if press.choice == "reject":  # confirmed inside the box before it is sent
+            return Verdict("rejected", "button")
+        return Verdict("undecided")
+    decision = decide_by_code(terminal, shown, approval_hash,
+                              confirm_rejection=confirm_rejection)
+    return Verdict(decision, "code" if decision != "undecided" else None)
+
+
+def decide_by_code(terminal: Terminal, shown: str, approval_hash: str, *,
+                   confirm_rejection: bool = False) -> Decision:
     """Show the proposal and ask for the code, at most MAX_ATTEMPTS times.
 
     The question blocks the session (its lock is held) until the person answers or closes the
     input; there is no timer, because a bounded wait would need platform code or a thread that
     outlives the command. The caller checks the expiry after the answer (review 8.8).
+
+    `confirm_rejection` (the conversation, interactive-shell D8, decided by Wilson on
+    2026-11-25): after `n`, the word REJECT_WORD typed in full confirms the rejection; any other
+    answer leaves the approval undecided (pending), so that an `n` typed ahead cannot reject.
     """
     terminal.show(shown)
     code = approval_hash[:CODE_LENGTH]
     question = f"Type the first {CODE_LENGTH} characters of the hash to approve, or n to reject: "
     for _ in range(MAX_ATTEMPTS):
         answer = terminal.ask(question)
-        if answer is None:
+        if not isinstance(answer, str):  # end of input, or anything that is not typed text
             return "undecided"
         answer = answer.strip().lower()
         if answer == "n":
-            return "rejected"
+            if not confirm_rejection:
+                return "rejected"
+            confirmation = terminal.ask(CONFIRM_QUESTION)
+            if confirmation is not None and confirmation.strip() == REJECT_WORD:
+                return "rejected"
+            terminal.show("Not confirmed: the approval stays pending; nothing was rejected.")
+            return "undecided"
         if answer == code:
             return "granted"
         terminal.show("That is not the start of the hash shown above.")

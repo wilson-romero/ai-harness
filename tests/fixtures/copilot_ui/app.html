@@ -1,0 +1,592 @@
+<!doctype html>
+<!--
+  Synthetic chat page for automated tests. It imitates nothing real: invented ids, invented
+  labels, invented canary strings. Behaviour is chosen with query parameters:
+    early=done_control  the done control appears halfway through the reply
+    pause_ms=N          the reply stops changing for N ms halfway through
+    never_finish=1      the reply stops halfway and never ends
+    forget=1            an existing conversation cannot be reopened
+    chunk_ms=N          delay between reply chunks (default 40)
+    id_delay_ms=N       the conversation id reaches the address N ms after the reply ends,
+                        as measured on the real page (default: as soon as the server answers)
+    id_never=1          the id never reaches the address
+    start_ms=N          the reply starts N ms after the server answers
+    ready_ms=N          the composer appears N ms after the page loads
+    chips=1             once the reply ends, a toolbar of follow-up suggestion buttons
+                        appears inside the turn, after the reply (as on the real page)
+    restore=1           the new-chat address goes to the last conversation (server redirect)
+    keepurl=1           a conversation that no longer exists shows an empty chat but keeps
+                        its id in the address; the next send opens another conversation
+    slowhist=1          an existing conversation's turns arrive 3.5 s after the page loads,
+                        inserted above anything already shown
+    deaf=1              the send button does nothing: the prompt stays in the editor
+    maxlength=N         the editor takes at most N characters
+    window=N            a reopened conversation shows only its last N questions and answers,
+                        as a virtualized list does
+    bounce=1            the server receives the prompt, the page shows an error notice as a
+                        turn and keeps the prompt in the editor (no user turn, never emptied)
+  End of reply and an open tab (change copilot-turn-speed):
+    steps=N             the reply streams in about N chunks (default 60)
+    flicker_ms=N        with pause_ms, the stop control hides for N ms in the middle of the
+                        pause and comes back; the reply then goes on
+    nostop=1            the stop control never shows
+    recreate=1          with flicker_ms, the stop control is removed from the page instead
+                        of hidden, and a new one is created when the reply goes on
+    stale_stop=1        the stop control shows from the start, before anything is sent,
+                        and hides when the reply appears (use with nostop=1, start_ms)
+    late_block_ms=N     N ms after the reply ended (stop hidden, copy control shown) another
+                        block is appended to the reply, in late_chunks parts (default 1)
+                        150 ms apart; it ends with ZZ-LATE-BLOCK-END
+    live=1              the page follows the server every 300 ms: turns added elsewhere are
+                        shown, a conversation deleted elsewhere empties the chat and goes to
+                        the new-chat address, and a session that ended shows a sign-in banner
+  Why an end-signal send never settles (copilot-turn-speed, tasks section 11):
+    tick_ms=N           once the reply ended, a counter after it (after the copy control)
+                        changes every N ms, forever: ZZ-TICK-<n>
+    tick_in=control     with tick_ms, the counter is the label of a button (default: a span)
+    status_turn=1       an element that matches the assistant turn (a "searching" card,
+                        ZZ-STATUS-CARD) shows before the reply, which comes in its own turn
+    keep_pairs=N        the thread keeps at most N questions and answers in the page while
+                        replying: older ones are removed, as a virtualized list does
+    unmount_at=W        with keep_pairs, when the oldest question and answer are removed:
+                        submit (default; the count of answers dips for a moment), reply (in
+                        the same task that adds the new answer's turn, so the count never
+                        changes) or end (once the reply ended, so it is one more until then)
+    reply_outside=1     the reply streams into an element that does not match the assistant
+                        turn (another class), after the user turn
+    nodone=1            the done (copy) control never shows
+    stop_stays=1        the stop control stays visible after the reply ended
+  A prompt that never leaves (bugfix copilot-unsent-prompt): after a reply ended the page may
+  still be switching back for a moment.
+    busy_after_ms=N     for N ms after a reply ended, sending does nothing: the prompt stays in
+                        the editor and no turn is added
+    remount_ms=N        for N ms after a reply ended, the editor shown is a leftover: sending
+                        from it does nothing, and then it is replaced by a new, empty one (what
+                        was typed in the old one is lost, never sent)
+    busy_mark=disabled  during busy_after_ms or remount_ms the send control is aria-disabled
+                        (default: nothing on the page shows it)
+    user_turn_ms=N      from the second prompt sent from this page on, the user turn shows N ms
+                        after the prompt left the editor (a slow machine); the prompt reaches
+                        the server at once
+    enter=1             Enter in the editor sends, as the send control does (Shift+Enter does not)
+  Pages that took the prompt or changed the thread though nothing shows at once (review of
+  PR #69). Each acts only once a reply ended on this page load:
+    remount_on_send=1   sending replaces the editor by a new, empty one instead of emptying it
+                        (the old one, detached, keeps the prompt); the prompt is sent
+    hold_ms=N           a send keeps the prompt in the editor for N ms, then empties it and
+                        goes on; meanwhile the send control is aria-disabled and the editor read-only
+    hold_mark=none      with hold_ms, nothing marks the send control meanwhile
+    hold_post=0         with hold_ms, nothing is sent: after N ms the prompt is still in the
+                        editor and the send control is usable again (default 1: the prompt
+                        reaches the server when the hold starts)
+    hold_ignore=0       with hold_ms, a press while holding is taken and sends the prompt again
+                        (default 1: presses are ignored while holding)
+    insert_on_send=R    a press sends nothing and inserts an older turn of role R (user or
+                        assistant) at the top of the thread 300 ms later; nothing is sent
+    mangle_on_send=1    a press sends nothing and turns the editor's text to upper case (the
+                        same length)
+  A response-mode selector, only with modes=... (change response-mode). Invented labels: the
+  options are "Synthetic automatic", "Synthetic brisk" and "Synthetic pondering" (auto, quick,
+  deep). The page posts the mode it is in with each prompt and every mode it switches to.
+    modes=menu          a button (#synthetic-mode-trigger, constant label) opens a role=menu of
+                        role=menuitemradio options marked with aria-checked
+    modes=listbox       a role=combobox button (data-testid synthetic-mode-picker) whose label
+                        is the current mode opens a role=listbox of role=option, aria-selected
+    mode_start=M        the mode the page starts in (default auto)
+    mode_persist=1      the chosen mode survives a reload (kept in the profile's storage)
+    mode_stuck=1        choosing an option closes the list and changes nothing
+    mode_late_ms=N      a chosen mode applies N ms after the click
+    mode_fallback=M     the page switches to mode M when a reply ends
+    mode_newchat=1      choosing an option also opens a new, empty chat
+    mode_sticky=1       choosing an option applies it, but the list stays open and Escape does
+                        not close it
+    mode_disabled=M     the option of mode M is aria-disabled: a click does nothing
+    mode_twice=1        every option is in the list twice
+    mode_reread_fail=1  once a reply ends, a second copy of the opener appears
+    mode_history=1      choosing an option inserts an older question and answer above the
+                        thread, as a history that arrives late
+    mode_append=1       choosing an option adds a user turn at the end of the thread
+    mode_navigate=1     choosing an option moves the address to another conversation
+    mode_label=TEXT     the opener also carries the aria-label TEXT
+  With modes=..., each prompt also tells the server whether the list was open when it was sent.
+  A reply the server sends with `html` (a prompt with ZQX-RICH-<name>) streams as text, then
+  is replaced by that HTML, as a page renders the Markdown it received.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synthetic chat ZZ-CANARY-PAGE-TITLE-6120</title>
+<style>
+  body { font-family: sans-serif; display: flex; gap: 1rem; }
+  nav { width: 12rem; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .turn { border: 1px solid #ccc; margin: .25rem 0; padding: .25rem; white-space: pre-wrap; }
+  #synthetic-composer { width: 30rem; height: 4rem; }
+</style>
+</head>
+<body>
+<nav id="synthetic-history">
+  <div id="synthetic-account">ZZ-CANARY-ACCOUNT-3391</div>
+  <a href="#" class="title">ZZ-CANARY-TITLE-7781 quarterly plan</a>
+  <a href="#" class="title">ZZ-CANARY-TITLE-7782 vendor review</a>
+</nav>
+<main>
+  <button id="synthetic-new-chat" type="button">New synthetic chat</button>
+  <section id="synthetic-thread"></section>
+  <textarea id="synthetic-composer" aria-label="Synthetic message box"></textarea>
+  <button id="synthetic-send" type="button">Send synthetic message</button>
+  <button id="synthetic-stop" type="button" hidden>Stop synthetic reply</button>
+</main>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const chunkMs = Number(params.get("chunk_ms") || 40);
+  const pauseMs = Number(params.get("pause_ms") || 0);
+  const early = params.get("early") || "";
+  const neverFinish = params.get("never_finish") === "1";
+  const forget = params.get("forget") === "1";
+  const idDelay = params.has("id_delay_ms") ? Number(params.get("id_delay_ms")) : null;
+  const idNever = params.get("id_never") === "1";
+  const startMs = Number(params.get("start_ms") || 0);
+  const readyMs = Number(params.get("ready_ms") || 0);
+  const chips = params.get("chips") === "1";
+  const keepUrl = params.get("keepurl") === "1";
+  const slowHist = params.get("slowhist") === "1";
+  const deaf = params.get("deaf") === "1";
+  const bounce = params.get("bounce") === "1";
+  const shownPairs = Number(params.get("window") || 0);
+  const steps = Number(params.get("steps") || 60);
+  const flickerMs = Number(params.get("flicker_ms") || 0);
+  const noStop = params.get("nostop") === "1";
+  const recreate = params.get("recreate") === "1";
+  const staleStop = params.get("stale_stop") === "1";
+  const lateBlockMs = params.has("late_block_ms") ? Number(params.get("late_block_ms")) : null;
+  const lateChunks = Number(params.get("late_chunks") || 1);
+  const live = params.get("live") === "1";
+  const tickMs = Number(params.get("tick_ms") || 0);
+  const tickIn = params.get("tick_in") || "text";
+  const statusTurn = params.get("status_turn") === "1";
+  const keepPairs = Number(params.get("keep_pairs") || 0);
+  const unmountAt = params.get("unmount_at") || "submit";
+  const replyOutside = params.get("reply_outside") === "1";
+  const noDone = params.get("nodone") === "1";
+  const stopStays = params.get("stop_stays") === "1";
+  const busyAfterMs = Number(params.get("busy_after_ms") || 0);
+  const remountMs = Number(params.get("remount_ms") || 0);
+  const busyMark = params.get("busy_mark") || "";
+  const userTurnMs = Number(params.get("user_turn_ms") || 0);
+  const enterSends = params.get("enter") === "1";
+  let busyUntil = 0;  // a send before this time (performance.now()) does nothing
+  let sentHere = 0;  // prompts sent from this page load
+  let answeredHere = 0;  // replies that ended on this page load
+  const remountOnSend = params.get("remount_on_send") === "1";
+  const holdMs = Number(params.get("hold_ms") || 0);
+  const holdMark = params.get("hold_mark") || "disabled";
+  const holdPost = params.get("hold_post") !== "0";
+  const holdIgnore = params.get("hold_ignore") !== "0";
+  const insertOnSend = params.get("insert_on_send") || "";
+  const mangleOnSend = params.get("mangle_on_send") === "1";
+  let holding = false;
+  let shownTurns = 0;  // turns of the server's conversation shown here (live=1)
+  let replying = false;
+  const modesShape = params.get("modes") || "";
+  const MODE_LABELS = { auto: "Synthetic automatic", quick: "Synthetic brisk", deep: "Synthetic pondering" };
+  const modeStuck = params.get("mode_stuck") === "1";
+  const modeLateMs = Number(params.get("mode_late_ms") || 0);
+  const modeFallback = params.get("mode_fallback") || "";
+  const modeNewChat = params.get("mode_newchat") === "1";
+  const modePersist = params.get("mode_persist") === "1";
+  const modeSticky = params.get("mode_sticky") === "1";
+  const modeDisabled = params.get("mode_disabled") || "";
+  const modeTwice = params.get("mode_twice") === "1";
+  const modeRereadFail = params.get("mode_reread_fail") === "1";
+  const modeHistory = params.get("mode_history") === "1";
+  const modeAppend = params.get("mode_append") === "1";
+  const modeNavigate = params.get("mode_navigate") === "1";
+  const modeLabel = params.get("mode_label") || "";
+  let mode = params.get("mode_start") || "auto";
+  if (modePersist) {
+    try { mode = localStorage.getItem("synthetic-mode") || mode; } catch (e) { /* none */ }
+  }
+  let modeTrigger = null, modeList = null;
+  const thread = document.getElementById("synthetic-thread");
+  let composer = document.getElementById("synthetic-composer");
+  const send = document.getElementById("synthetic-send");
+  let stop = document.getElementById("synthetic-stop");
+  if (staleStop) stop.hidden = false;
+  let conversation = null;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  if (params.has("maxlength")) composer.maxLength = Number(params.get("maxlength"));
+
+  function addTurn(role, text) {
+    const turn = document.createElement("div");
+    turn.className = "turn " + role;
+    turn.textContent = text;
+    thread.appendChild(turn);
+    return turn;
+  }
+  function unmount(when) {
+    if (!keepPairs || unmountAt !== when) return;
+    // At submit the new question is already in: one fewer than the pairs kept.
+    const keep = when === "submit" ? 2 * keepPairs - 1 : 2 * keepPairs;
+    while (thread.children.length > keep) thread.firstChild.remove();
+  }
+  function renderRich(turn, html) {
+    const rich = document.createElement("div");
+    rich.className = "synthetic-rich";
+    rich.style.whiteSpace = "normal";
+    rich.innerHTML = html;  // a test fixture from the local server, never page input
+    turn.appendChild(rich);
+  }
+  function addDone(turn) {
+    if (turn.querySelector(".synthetic-copy")) return;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "synthetic-copy";
+    copy.textContent = "Copy";
+    turn.appendChild(copy);
+  }
+  function showConversation(id) {
+    conversation = id;
+    history.replaceState(null, "", "/c/" + id + location.search);
+  }
+  function newChat() {
+    conversation = null;
+    thread.replaceChildren();
+    history.replaceState(null, "", "/app" + location.search);
+  }
+  async function load() {
+    const match = location.pathname.match(/^\/c\/([^/]+)$/);
+    if (!match) return;
+    const response = forget ? null : await fetch("/api/conversation/" + match[1]);
+    if (!response || !response.ok) {
+      if (keepUrl) { conversation = null; thread.replaceChildren(); return; }  // the id stays
+      newChat();
+      return;
+    }
+    const data = await response.json();
+    conversation = match[1];
+    if (slowHist) await sleep(3500);
+    const first = thread.firstChild;
+    for (const turn of shownPairs ? data.turns.slice(-2 * shownPairs) : data.turns) {
+      const element = addTurn(turn.role, turn.html ? "" : turn.text);
+      if (turn.html) renderRich(element, turn.html);
+      if (turn.role === "assistant") addDone(element);
+      if (first) thread.insertBefore(element, first);  // history goes above what is shown
+    }
+    shownTurns = data.turns.length;
+  }
+  function showSignedOut() {
+    if (document.getElementById("synthetic-unauth-banner")) return;
+    const banner = document.createElement("div");
+    banner.id = "synthetic-unauth-banner";
+    banner.textContent = "Synthetic session ended";
+    document.querySelector("main").prepend(banner);
+  }
+  function follow() {
+    if (!live) return;
+    setInterval(async () => {
+      if (replying || !conversation) return;
+      let response;
+      try { response = await fetch("/api/live/" + conversation); } catch (e) { return; }
+      if (replying) return;
+      if (response.status === 401) { showSignedOut(); return; }
+      if (response.status === 404) { newChat(); shownTurns = 0; return; }
+      if (!response.ok) return;
+      const data = await response.json();
+      for (const turn of data.turns.slice(shownTurns)) {
+        const element = addTurn(turn.role, turn.text);
+        if (turn.role === "assistant") addDone(element);
+      }
+      shownTurns = data.turns.length;
+    }, 300);
+  }
+  function renderMode() {
+    if (!modeTrigger) return;
+    if (modesShape === "listbox") modeTrigger.textContent = MODE_LABELS[mode];
+    const mark = modesShape === "menu" ? "aria-checked" : "aria-selected";
+    for (const option of modeList.children) {
+      if (option.dataset.mode === modeDisabled) option.setAttribute("aria-disabled", "true");
+      option.setAttribute(mark, option.dataset.mode === mode ? "true" : "false");
+    }
+  }
+  function setMode(next) {
+    mode = next;
+    if (modePersist) {
+      try { localStorage.setItem("synthetic-mode", next); } catch (e) { /* none */ }
+    }
+    renderMode();
+    fetch("/api/mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: next }),
+    });
+  }
+  function showModes(open) {
+    modeList.hidden = !open;
+    modeTrigger.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  function chooseMode(next) {
+    if (next === modeDisabled) return;  // a disabled option: nothing happens, the list stays
+    if (!modeSticky) showModes(false);
+    if (modeStuck) return;
+    const apply = () => {
+      setMode(next);
+      if (modeNewChat) newChat();
+      if (modeHistory) {
+        const first = thread.firstChild;
+        for (const role of ["user", "assistant"]) {
+          const old = document.createElement("div");
+          old.className = "turn " + role;
+          old.textContent = "ZZ-LATE-HISTORY " + role;
+          thread.insertBefore(old, first);
+        }
+      }
+      if (modeAppend) addTurn("user", "ZZ-MODE-TURN");
+      if (modeNavigate) history.replaceState(null, "", "/c/synthetic-other" + location.search);
+    };
+    if (modeLateMs) setTimeout(apply, modeLateMs); else apply();
+  }
+  function buildModes() {
+    const menu = modesShape === "menu";
+    modeTrigger = document.createElement("button");
+    modeTrigger.type = "button";
+    modeTrigger.setAttribute("aria-expanded", "false");
+    if (menu) {
+      modeTrigger.id = "synthetic-mode-trigger";
+      modeTrigger.setAttribute("aria-haspopup", "menu");
+      modeTrigger.textContent = "Synthetic mode";
+    } else {
+      modeTrigger.setAttribute("role", "combobox");
+      modeTrigger.setAttribute("aria-haspopup", "listbox");
+      modeTrigger.dataset.testid = "synthetic-mode-picker";
+    }
+    modeList = document.createElement(menu ? "div" : "ul");
+    modeList.setAttribute("role", menu ? "menu" : "listbox");
+    modeList.hidden = true;
+    for (const key of modeTwice ? ["auto", "quick", "deep", "auto", "quick", "deep"]
+                                : ["auto", "quick", "deep"]) {
+      const option = document.createElement(menu ? "div" : "li");
+      option.setAttribute("role", menu ? "menuitemradio" : "option");
+      option.tabIndex = -1;
+      option.dataset.mode = key;
+      option.textContent = MODE_LABELS[key];
+      option.addEventListener("click", () => chooseMode(key));
+      modeList.appendChild(option);
+    }
+    if (modeLabel) modeTrigger.setAttribute("aria-label", modeLabel);
+    modeTrigger.addEventListener("click", () => showModes(modeList.hidden));
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !modeSticky) showModes(false);
+    });
+    composer.before(modeTrigger);
+    document.body.appendChild(modeList);  // as a portal: outside the chat, at the end
+    renderMode();
+  }
+  function wire(editor) {
+    editor.addEventListener("input", () => { send.disabled = !editor.value; });
+    editor.addEventListener("keydown", (event) => {
+      if (!enterSends || event.key !== "Enter" || event.shiftKey) return;
+      event.preventDefault();
+      pressed();
+    });
+  }
+  function pressed() {
+    if (answeredHere && insertOnSend) {  // nothing is sent; the thread changes
+      setTimeout(() => {
+        const old = document.createElement("div");
+        old.className = "turn " + insertOnSend;
+        old.textContent = "ZZ-OLDER-TURN " + insertOnSend;
+        thread.insertBefore(old, thread.firstChild);
+      }, 300);
+      return;
+    }
+    if (answeredHere && mangleOnSend) {  // nothing is sent; the editor's text changes
+      composer.value = composer.value.toUpperCase();
+      return;
+    }
+    if (!deaf) submit();
+  }
+  function remountComposer() {
+    const fresh = document.createElement("textarea");
+    fresh.id = composer.id;
+    fresh.setAttribute("aria-label", composer.getAttribute("aria-label"));
+    if (composer.maxLength > 0) fresh.maxLength = composer.maxLength;
+    wire(fresh);
+    composer.replaceWith(fresh);  // the old one keeps what was typed in it, detached
+    composer = fresh;
+    send.disabled = true;
+  }
+  function stillSwitching() {
+    const ms = Math.max(busyAfterMs, remountMs);
+    if (!ms) return;
+    busyUntil = performance.now() + ms;
+    if (busyMark === "disabled") send.setAttribute("aria-disabled", "true");
+    setTimeout(() => {
+      busyUntil = 0;
+      send.removeAttribute("aria-disabled");
+      if (remountMs) remountComposer();
+    }, ms);
+  }
+  async function submit() {
+    if (performance.now() < busyUntil) return;  // still switching back: nothing happens
+    if (holding && holdIgnore) return;  // hold_ignore=0: a press while holding sends again
+    const prompt = composer.value;
+    if (!prompt) return;
+    const sentMode = modesShape ? mode : null;
+    const listOpen = modesShape ? !modeList.hidden : null;
+    if (bounce) {
+      await fetch("/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation, prompt, mode: sentMode, list_open: listOpen }),
+      });
+      addTurn("assistant notice", "ZZ-ERROR-NOTICE");
+      return;
+    }
+    const post = () => fetch("/api/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation, prompt, mode: sentMode, list_open: listOpen }),
+    });
+    let sending = null;
+    if (holdMs && answeredHere) {
+      holding = true;
+      if (holdPost) sending = post();
+      const held = composer;
+      if (holdMark === "disabled") { send.setAttribute("aria-disabled", "true"); held.readOnly = true; }
+      await sleep(holdMs);
+      send.removeAttribute("aria-disabled");
+      held.readOnly = false;
+      holding = false;
+      if (!holdPost) return;  // nothing was sent: the prompt is still in the editor
+    }
+    replying = true;
+    if (remountOnSend && answeredHere) remountComposer(); else composer.value = "";
+    send.disabled = true;
+    sentHere += 1;
+    if (userTurnMs && sentHere > 1) { sending = sending || post(); await sleep(userTurnMs); }
+    addTurn("user", prompt);
+    unmount("submit");
+    send.hidden = true;
+    if (!noStop) stop.hidden = false;
+    const response = await (sending || post());
+    const data = await response.json();
+    conversation = data.conversation;
+    if (idDelay === null && !idNever) showConversation(data.conversation);
+    if (startMs) await sleep(startMs);
+    // A reply without any structural end signal (the server says so per prompt).
+    const quiet = data.quiet === true;
+    const earlyDone = early === "done_control" || data.early_done === true;
+    if (quiet) { stop.hidden = true; send.hidden = false; }
+    if (statusTurn) addTurn("assistant synthetic-status", "ZZ-STATUS-CARD searching");
+    const turn = addTurn(replyOutside ? "synthetic-answer" : "assistant", "");
+    unmount("reply");
+    if (staleStop) stop.hidden = true;
+    // A screen-reader label, visually hidden, before the reply (as real chat pages have).
+    const label = document.createElement("h6");
+    label.className = "sr-only";
+    label.textContent = "ZZ-SR-LABEL said:";
+    const body = document.createTextNode("");
+    turn.append(label, body);
+    turn.setAttribute("aria-busy", quiet ? "false" : "true");
+    const reply = data.reply;
+    const half = Math.floor(reply.length / 2);
+    const step = Math.max(5, Math.ceil(reply.length / steps));
+    for (let i = 0; i < reply.length; i += step) {
+      if (i >= half && i - step < half) {
+        if (earlyDone && !noDone && !quiet) addDone(turn);
+        if (neverFinish) return;
+        if (pauseMs && flickerMs) {
+          const before = Math.floor((pauseMs - flickerMs) / 2);
+          await sleep(before);
+          if (recreate) {
+            stop.remove();  // the control goes away; a new element comes back later
+          } else {
+            stop.hidden = true;  // looks finished for a moment, then goes on
+          }
+          await sleep(flickerMs);
+          if (recreate) {
+            const again = document.createElement("button");
+            again.id = "synthetic-stop";
+            again.type = "button";
+            again.textContent = "Stop synthetic reply";
+            send.before(again);
+            stop = again;
+          }
+          if (!noStop && !quiet) stop.hidden = false;
+          await sleep(Math.max(0, pauseMs - before - flickerMs));
+        } else if (pauseMs) {
+          await sleep(pauseMs);
+        }
+      }
+      body.textContent = reply.slice(0, i + step);
+      await sleep(chunkMs);
+    }
+    if (data.html) { body.textContent = ""; renderRich(turn, data.html); }
+    turn.setAttribute("aria-busy", "false");
+    if (!noDone && !quiet) addDone(turn);
+    if (chips) {
+      const bar = document.createElement("div");
+      bar.setAttribute("role", "toolbar");
+      for (const n of [1, 2, 3]) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "synthetic-suggestion";
+        chip.textContent = "ZZ-CHIP-" + n + " follow-up suggestion";
+        bar.appendChild(chip);
+      }
+      turn.appendChild(bar);
+    }
+    if (modeFallback && modeTrigger) setMode(modeFallback);
+    if (modeRereadFail && modeTrigger) modeTrigger.after(modeTrigger.cloneNode(true));
+    if (tickMs) {
+      const tick = document.createElement(tickIn === "control" ? "button" : "span");
+      if (tickIn === "control") tick.type = "button";
+      tick.className = "synthetic-tick";
+      let ticks = 0;
+      tick.textContent = "ZZ-TICK-0";
+      turn.appendChild(tick);
+      setInterval(() => { ticks += 1; tick.textContent = "ZZ-TICK-" + ticks; }, tickMs);
+    }
+    unmount("end");
+    if (!stopStays) stop.hidden = true;
+    send.hidden = false;
+    stillSwitching();
+    answeredHere += 1;
+    if (idDelay !== null && !idNever) {
+      const id = data.conversation;
+      setTimeout(() => showConversation(id), idDelay);
+    }
+    if (lateBlockMs !== null) {
+      await sleep(lateBlockMs);
+      const block = document.createElement("p");
+      turn.insertBefore(block, turn.querySelector(".synthetic-copy"));
+      const words = ["ZZ-LATE-BLOCK"];
+      for (let k = 1; k <= lateChunks; k++) {
+        words.push("late" + k);
+        if (k === lateChunks) words.push("ZZ-LATE-BLOCK-END");
+        block.textContent = words.join(" ");
+        if (k < lateChunks) await sleep(150);
+      }
+    }
+    shownTurns += 2;
+    replying = false;
+  }
+
+  // Like many chat pages, sending is possible only once something is typed.
+  send.disabled = true;
+  wire(composer);
+  send.addEventListener("click", pressed);
+  document.getElementById("synthetic-new-chat").addEventListener("click", newChat);
+  if (modesShape === "menu" || modesShape === "listbox") buildModes();
+  if (readyMs) {
+    composer.hidden = true;
+    setTimeout(() => { composer.hidden = false; }, readyMs);
+  }
+  load();
+  follow();
+})();
+</script>
+</body>
+</html>

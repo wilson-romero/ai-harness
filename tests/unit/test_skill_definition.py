@@ -121,6 +121,24 @@ def test_invalid_fixtures(root, name, reason):
     assert not listing[name].valid and any(reason in r for r in listing[name].reasons)
 
 
+@pytest.mark.parametrize("relative", [
+    "run.sh",                   # a script at the root, next to SKILL.md and workflow.json
+    "helper.md",                # even a Markdown file: the root holds exactly two files
+    "templates/draft.md.py",    # a content name must match whole, not start like one
+    "templates/draft.mdx",
+    "references/notes.md.sh",
+])
+def test_a_file_outside_the_closed_list_invalidates_the_skill(root, relative):
+    """Independent review of hardening (2026-11-25): the closed list of files is exact at the
+    root and in the subfolders; a prefix match or an open root would let a script in."""
+    target = root / "demo-echo" / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("echo synthetic\n", encoding="utf-8")
+    assert f"unexpected file: {relative}" in _reasons(root, "demo-echo")
+    listing = {item.name: item for item in list_skills(root, EFFECTS)}
+    assert not listing["demo-echo"].valid
+
+
 def test_hidden_file_is_ignored_and_does_not_change_the_hash(root):
     before = load_skill(root, "demo-echo", EFFECTS).sha256
     (root / "demo-echo" / ".DS_Store").write_bytes(b"\x00\x01binario")
@@ -276,29 +294,42 @@ def test_changing_a_template_changes_the_hash(root):
 
 
 def _rewrite(folder: Path, change) -> None:
+    """Apply `change` to the text of every file, given with LF line ends whatever the checkout
+    left on disk (revised on 2026-11-26: on Windows `core.autocrlf` checks the fixtures out with
+    CRLF, and a change written for LF text turned them into CR CR LF or CR CR)."""
     for path in folder.rglob("*"):
         if path.is_file():
-            path.write_bytes(change(path.read_bytes().decode("utf-8")).encode("utf-8"))
+            text = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            path.write_bytes(change(text).encode("utf-8"))
 
 
-@pytest.mark.parametrize("checkout", ["lf", "autocrlf"])
-def test_crlf_line_ends_and_bom_give_the_same_hash(root, checkout):
-    """The copy starts as git left it: with LF, or with CRLF after a Windows checkout with
-    `core.autocrlf` (hotfix 0.2.1: the test then turned CRLF into CR CR LF itself)."""
-    folder = root / "demo-echo"
+def _check_out(folder: Path, checkout: str) -> None:
+    """The copy as git leaves it: `lf`, or `autocrlf` as a Windows checkout writes it."""
     if checkout == "autocrlf":
         _rewrite(folder, lambda text: text.replace("\n", "\r\n"))
-    _rewrite(folder, lambda text: "﻿" + text.replace("\r\n", "\n").replace("\n", "\r\n"))
+
+
+CHECKOUTS = pytest.mark.parametrize("checkout", ["lf", "autocrlf"])
+
+
+@CHECKOUTS
+def test_crlf_line_ends_and_bom_give_the_same_hash(root, checkout):
+    folder = root / "demo-echo"
+    _check_out(folder, checkout)
+    _rewrite(folder, lambda text: "\ufeff" + text.replace("\n", "\r\n"))
     assert b"\r\r" not in (folder / "SKILL.md").read_bytes()
-    assert b"\r\n" in (root / "demo-echo" / "SKILL.md").read_bytes()
+    assert b"\r\n" in (folder / "SKILL.md").read_bytes()
     assert load_skill(root, "demo-echo", EFFECTS).sha256 == DEMO_ECHO_SHA256
 
 
-def test_a_lone_carriage_return_is_a_line_end(root):
+@CHECKOUTS
+def test_a_lone_carriage_return_is_a_line_end(root, checkout):
     """D4 (revised on 2026-11-25): `\\r\\n` first, then any `\\r` left, become `\\n`. A file
     saved with old Mac line ends gives the same hash; CR CR LF is two line ends."""
     folder = root / "demo-echo"
+    _check_out(folder, checkout)
     _rewrite(folder, lambda text: text.replace("\n", "\r"))
+    assert b"\n" not in (folder / "SKILL.md").read_bytes()
     assert load_skill(root, "demo-echo", EFFECTS).sha256 == DEMO_ECHO_SHA256
     template = folder / "templates" / "draft.md"
     lines = template.read_bytes().decode("utf-8").split("\r")
