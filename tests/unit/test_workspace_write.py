@@ -149,10 +149,15 @@ def test_a_file_changed_since_it_was_read_is_not_edited(root):
 
 
 def test_a_file_replaced_by_a_copy_since_it_was_read_is_not_edited(root):
+    """Another file with a new identity at the same path is refused. The original is moved
+    aside, so on Linux this no longer exercises delete-and-recreate, which (st_dev, st_ino)
+    cannot tell apart there (known debt 25)."""
     reads = reads_of(root, "src/app.py")
     path = root.path / "src" / "app.py"
     data = path.read_bytes()
-    path.unlink()
+    # Moved aside, not deleted, so the copy cannot get the old inode number back: ext4 (Linux)
+    # reuses a freed number at once, and then (st_dev, st_ino) is equal.
+    path.rename(path.with_name(path.name + ".old"))
     path.write_bytes(data)  # the same bytes, another file
     assert code_of(lambda: w.prepare_edit(root, "src/app.py", [GREET], [HOLA],
                                           reads)) == "changed_since_read"

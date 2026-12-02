@@ -233,6 +233,7 @@ def test_inert_text_still_reads_as_what_the_model_wrote():
     assert html.unescape(shown) == text
 
 
+@pytest.mark.serial
 def test_escaping_is_linear_in_the_size_of_the_input():
     import time
 

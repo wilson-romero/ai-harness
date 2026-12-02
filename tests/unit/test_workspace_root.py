@@ -484,6 +484,7 @@ def test_a_search_that_runs_out_of_time_refuses(tmp_path: Path, monkeypatch):
 POSIX_SEARCH_SHARE = 0.4
 
 
+@pytest.mark.serial
 def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path):
     # 3 000 packages of 3 folders each: 12 000 folders, all within the search's two levels.
     project = tmp_path / "project"
