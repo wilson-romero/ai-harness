@@ -152,6 +152,21 @@ Cuando la persona lo pide (`/copy`, `/copy all`, `/copy file` o una selección c
 - **WHEN** la persona escribe `/copy` en la conversación de texto plano
 - **THEN** una línea le dice que seleccione con su terminal, y no se escribe ningún fichero
 
+### Requirement: Qué copia `/copy`
+`/copy` SHALL copiar la última respuesta del modelo que se muestra antes de esa línea: el bloque más nuevo con la respuesta del proveedor mostrada entera, venga de una pregunta de chat, del bucle del agente o de `/plan`. SHALL NOT copiar las líneas del harness que la rodean (memoria, bucle, captura) ni lo que imprimió un comando posterior. Si todavía no se ha mostrado ninguna respuesta en esta pantalla, copia el bloque más nuevo que se ve.
+
+#### Scenario: Respuesta que llegó por el bucle del agente
+- **WHEN** un mensaje normal pasa por el bucle del agente (con o sin vault, con o sin pasos de herramientas, o con `/plan`), la pantalla muestra líneas del harness antes y después de la respuesta, y la persona escribe `/copy`
+- **THEN** el portapapeles recibe exactamente el texto de la respuesta final del modelo, sin ninguna línea del harness
+
+#### Scenario: Un comando imprimió después de la respuesta
+- **WHEN** tras una respuesta la persona ejecuta un comando que imprime algo (`/status`, `/context`) y luego escribe `/copy`
+- **THEN** el portapapeles recibe la respuesta, no lo que imprimió el comando
+
+#### Scenario: Antes de cualquier respuesta
+- **WHEN** la persona escribe `/copy` y en esta pantalla todavía no se ha mostrado ninguna respuesta
+- **THEN** el portapapeles recibe el bloque más nuevo que se ve, y no se envía nada
+
 ### Requirement: Consola que no admite la pantalla completa
 Si la pantalla completa no puede arrancar en la consola, la conversación SHALL seguir en texto plano tras decirlo en una línea, sin traza, y antes de haber abierto nada.
 

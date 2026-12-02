@@ -167,7 +167,7 @@ TABLE: tuple[CommandSpec, ...] = (
     # shell-tui D7 (revised 2026-11-30): what the screen shows, as shown (redacted), to the
     # clipboard, else to a file under the data directory; nothing is sent.
     CommandSpec("copy", 0, 1, "/copy [all|file]",
-                "copy the newest block shown to the clipboard (all: this session's whole "
+                "copy the model's last answer shown to the clipboard (all: this session's whole "
                 "conversation; file: save it under the data folder instead); nothing is sent",
                 positional=(COPY,)),
     CommandSpec("exit", 0, 0, "/exit", "leave (end of input leaves too)"),

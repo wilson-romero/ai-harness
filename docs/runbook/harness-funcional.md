@@ -136,7 +136,7 @@ Dentro: `/new Prueba`, `hola`, `/status`, `/exit`. **PASS si** la respuesta sale
 La pantalla completa recibe el ratón, así que la terminal no selecciona por su cuenta. Para sacar texto (una respuesta, un aviso, la caja de aprobación) sin capturas:
 
 - **Con el ratón:** selecciona el texto dentro de la conversación o de la caja y suelta el botón. Se copia solo y un aviso dice `copy: copied N chars to the clipboard`.
-- **`/copy`:** el último bloque que se ve. **`/copy all`:** toda la conversación de esta sesión en la pantalla. **`/copy file`:** lo mismo, a un fichero.
+- **`/copy`:** la última respuesta del modelo, solo su texto: sin las líneas del harness que la rodean (`context: …`, `loop …: …`, la captura) ni lo que imprimió después un comando como `/status`. Vale igual si la respuesta llegó por el agente, tras pasos de herramientas o con `/plan`. Si aún no hay ninguna respuesta en la pantalla, copia el último bloque que se ve. **`/copy all`:** toda la conversación de esta sesión en la pantalla. **`/copy file`:** lo mismo, a un fichero.
 - Se copia lo que se ve: saneado y con las credenciales enmascaradas, nunca el texto original del proveedor. No se envía nada ni se pide aprobación.
 - Sale por la herramienta del sistema que haya (`pbcopy` en macOS, `clip` en Windows, `wl-copy` o `xclip` en Linux) y, además, por OSC 52 para las terminales que lo admiten (Terminal.app no lo admite). Si ninguna herramienta lo toma, se guarda en `HARNESS_DATA_DIR/copies/<sesión>/copy-….txt` (solo legible por ti) y la línea da la ruta: `copy: could not reach the clipboard: …; saved to …`.
 - En `--plain` la conversación es texto de la terminal: se selecciona con ella.
