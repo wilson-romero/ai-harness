@@ -399,6 +399,22 @@ def test_a_folder_swapped_after_the_publication_is_never_recorded_as_written(
     assert [p.name for p in moved.iterdir() if p.name.endswith(".md")]  # it is there, moved
 
 
+def test_each_writer_keeps_its_own_words_through_the_shared_publication(vault, monkeypatch):
+    """Second review of #86, item 3: one publication, but a capture still says "the capture
+    is published …" (its text before #86) and a digest "the digest is published …"."""
+    harness_folder(vault)
+    monkeypatch.setattr(decisions, "_drop_temp", lambda temp: False)  # held open elsewhere
+    note = capture.render_capture(
+        capture.Turn("hola", "ok"), session_id="01234567-89ab-cdef-0123-456789abcdef",
+        project="demo-alpha", machine="equipo-demo", ident=capture.new_capture_id(), number=1,
+        moment=MOMENT)
+    with pytest.raises(decisions.DecisionUncertain, match="^the capture is published but"):
+        decisions.write_capture(vault.resolve(strict=True), "demo-alpha", note.name, note.data,
+                                temp_name_for(curator.new_curation_id(), "capture"))
+    with pytest.raises(decisions.DecisionUncertain, match="^the digest is published but"):
+        write(vault)
+
+
 def test_a_read_only_folder_refuses_with_write_failed(vault):
     folder = harness_folder(vault)
     before = fingerprint(vault)

@@ -404,7 +404,8 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
         folder = again
     if not isinstance(folder, Path):
         raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ cannot be created")
-    return _write_new(root, parts, folder, name, data, temp_name, what="note")
+    return _write_new(root, parts, folder, name, data, temp_name, what="note",
+                      kind="capture")
 
 
 # -- the session digest (memory-curator D4, D7) ---------------------------------------------------
@@ -442,11 +443,12 @@ def write_digest(root: Path, project: str | None, name: str, data: bytes,
     if not isinstance(folder, Path):
         raise DecisionRefused("missing",
                               f"{'/'.join(parts)}/ does not exist: nothing to summarise there")
-    return _write_new(root, parts, folder, name, data, temp_name, what="digest")
+    return _write_new(root, parts, folder, name, data, temp_name, what="digest",
+                      kind="digest")
 
 
 def _write_new(root: Path, parts: tuple[str, ...], folder: Path, name: str, data: bytes,
-               temp_name: str, *, what: str) -> str:
+               temp_name: str, *, what: str, kind: str) -> str:
     """The publication `write_capture` and `write_digest` share (review of #86, item 6: one
     place, so a fix reaches both): `folder` is `root/<parts>`, checked by the caller. An
     exclusive hidden temporary file; before its first byte, the folder checked again and the
@@ -456,7 +458,8 @@ def _write_new(root: Path, parts: tuple[str, ...], folder: Path, name: str, data
     checked once more (review of #86, item 7), so that a folder swapped after the publication
     leaves the outcome undecided, never `applied` at a path where the file is not. Refuses
     (DecisionRefused) rather than replace, follow a link or leave its temporary file behind;
-    DecisionUncertain once the name may be published."""
+    DecisionUncertain once the name may be published. `what` and `kind` keep each writer's own
+    words (a capture says "the note" and "the capture", as before #86)."""
     where = "/".join(parts)
     target = folder / name
     if _exists(target):
@@ -491,7 +494,7 @@ def _write_new(root: Path, parts: tuple[str, ...], folder: Path, name: str, data
         raise
     if not _drop_temp(temp):
         raise DecisionUncertain(
-            f"the {what} is published but its temporary file {where}/{temp_name} cannot be "
+            f"the {kind} is published but its temporary file {where}/{temp_name} cannot be "
             "removed (another program may hold it open)")
     try:
         again = _capture_dir(root, parts)
@@ -502,7 +505,7 @@ def _write_new(root: Path, parts: tuple[str, ...], folder: Path, name: str, data
     except OSError:
         info = None
     if again != folder or info is None or (info.st_dev, info.st_ino) != identity:
-        raise DecisionUncertain(f"{where}/ changed after the {what} was published: it may not "
+        raise DecisionUncertain(f"{where}/ changed after the {kind} was published: it may not "
                                 "be where it was recorded")
     return f"{where}/{name}"
 
