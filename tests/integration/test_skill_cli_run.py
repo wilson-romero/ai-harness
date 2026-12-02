@@ -146,7 +146,15 @@ def test_process_killed_during_an_llm_step(data_dir, env):
     finally:
         process.kill()
         process.wait(timeout=10)
-    run_id = query(data_dir, "SELECT run_id FROM skill_runs")[0][0]
+    # The first read after the kill opens the database as the harness does: on Windows the
+    # killed process can keep `-shm` mapped for a moment, and a plain open then fails with
+    # "disk I/O error" (CI on windows-latest, #82); `connect` waits that transient error out.
+    from contextlib import closing
+
+    from harness.storage.database import connect
+
+    with closing(connect(data_dir)) as conn:
+        run_id = conn.execute("SELECT run_id FROM skill_runs").fetchone()[0]
     status = run_main(data_dir, "skill", "status", run_id, **env)
     assert "status: uncertain" in status.stdout
     assert "step: draft llm attempt 1 uncertain" in status.stdout
