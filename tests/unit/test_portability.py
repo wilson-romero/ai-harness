@@ -174,3 +174,51 @@ def test_the_binary_oracle_flags_what_it_must():
         "sample",
     )
     assert passed == []
+
+
+# -- a fixture compared byte for byte is checked out as committed (Windows run 14, D) ---------
+#
+# Git for Windows (`core.autocrlf`) checks a text file out with CRLF. A fixture a test compares
+# byte for byte with what the product renders must be `-text` in `.gitattributes`, or the test
+# fails only there (`tests/fixtures/memory-remember/referencia.md`, run 14). Found here, on
+# any system: a module-level name bound to a path under `tests/fixtures/<folder>` that the same
+# file reads with `.read_bytes()`.
+
+_FIXTURE_NAME = re.compile(r'^([A-Z_]+) = .*"fixtures" / "([^"]+)"', re.MULTILINE)
+
+
+def byte_exact_fixture_folders(sources: dict[str, str]) -> set[str]:
+    folders = set()
+    for text in sources.values():
+        for name, folder in _FIXTURE_NAME.findall(text):
+            if re.search(rf"\b{name}\.read_bytes\(\)", text):
+                folders.add(folder)
+    return folders
+
+
+def unconverted_fixture_folders(attributes: str) -> set[str]:
+    found = set()
+    for line in attributes.splitlines():
+        match = re.fullmatch(r"tests/fixtures/([^/\s]+)/\*\*\s+-text", line.strip())
+        if match:
+            found.add(match.group(1))
+    return found
+
+
+def test_every_fixture_compared_byte_for_byte_is_never_converted_on_checkout():
+    sources = {path.as_posix(): path.read_text(encoding="utf-8")
+               for path in sorted((REPO_ROOT / "tests").rglob("test_*.py"))}
+    folders = byte_exact_fixture_folders(sources)
+    assert {"decision-notes", "memory-remember"} <= folders  # the scan really finds them
+    attributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert folders - unconverted_fixture_folders(attributes) == set()
+
+
+def test_the_fixture_oracle_says_no():
+    sample = {"t.py": 'EXPECTED = ROOT / "tests" / "fixtures" / "notes" / "a.md"\n'
+                      "assert render() == EXPECTED.read_bytes()\n",
+              "u.py": 'OTHER = ROOT / "tests" / "fixtures" / "ui" / "x.json"\n'
+                      "OTHER.read_text()\n"}
+    assert byte_exact_fixture_folders(sample) == {"notes"}
+    assert unconverted_fixture_folders("tests/fixtures/ui/** -text\n") == {"ui"}
+    assert "notes" not in unconverted_fixture_folders("tests/fixtures/notes/** text\n")
