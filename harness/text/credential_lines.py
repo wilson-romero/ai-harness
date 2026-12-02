@@ -95,7 +95,9 @@ _ES_PASSWORD_WORDS = frozenset({"contraseña", "contraseñas", "contrasena", "co
 _ES_SECRET_WORDS = frozenset({"clave", "claves"})
 _ES_ASSIGNMENT = re.compile(
     r"^\s*(?:>\s*)*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:export\s+)?(\*\*|__)?([^\W\d][\w-]*)"
-    r"\s*(?:\1\s*)?(=|:)(?![=:])\s*(?:\1\s*)?(.*?)\s*$")
+    r"\s*(?:\1\s*)?(=|:)(?![=:])")
+# Third review of #75, R1: the pattern stops at the separator; the value is taken in Python
+# (`line[end:].strip()`), never with a lazy `(.*?)\s*$`, which is quadratic on a run of blanks.
 _ES_QUOTES = ("«»", "\"\"", "''", "“”", "‘’", "()", "[]")
 _ES_STEMS = ("incorrect", "correct", "requerid", "obligatori", "caducad", "expirad", "ningun",
              "valid", "inválid", "invalid", "válid", "segur", "nuev", "olvidad", "cambiad",
@@ -106,7 +108,9 @@ _ES_STEMS = ("incorrect", "correct", "requerid", "obligatori", "caducad", "expir
 _ES_PLACEHOLDERS = frozenset({"valor", "valores", "ejemplo", "contraseña", "contrasena", "clave",
                               "tu-clave", "tu_clave", "mi-clave", "aquí", "aqui", "pendiente",
                               "ninguno", "ninguna", "nada", "sí", "si", "no", "otra", "otro"})
-_ES_VERSION = re.compile(r"v?\d+(?:\.\d+)+[\w.+-]*", re.IGNORECASE)
+# A version: digits, a dot, a digit, then anything of `[\w.+-]`. The same strings as
+# `\d+(?:\.\d+)+[\w.+-]*`, whose parts could take the same characters (quadratic on `1.1.1…!`).
+_ES_VERSION = re.compile(r"v?\d+\.\d[\w.+-]*", re.IGNORECASE)
 
 
 def _es_status(word: str) -> bool:
@@ -126,7 +130,10 @@ def _spanish_credential(line: str) -> bool:
     match = _ES_ASSIGNMENT.match(line)
     if not match:
         return False
-    _, name, separator, value = match.groups()
+    bold, name, separator = match.groups()
+    value = line[match.end():].strip()
+    if bold and value.startswith(bold):
+        value = value[len(bold):].strip()  # `**Clave**: x` and `**Clave:** x`
     words = {part.casefold() for part in re.split(r"[_.-]+", name) if part}
     password = bool(words & _ES_PASSWORD_WORDS)
     if not (password or words & _ES_SECRET_WORDS):
