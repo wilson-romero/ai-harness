@@ -9,6 +9,7 @@ import os
 import stat
 import threading
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -251,32 +252,91 @@ def test_a_folder_swapped_for_a_link_during_the_write_is_taken_back(vault, tmp_p
     assert not [p for p in (tmp_path / "movida").iterdir() if "harness" in p.name]
 
 
-def test_a_folder_swapped_for_a_link_before_the_content_is_written_gets_no_content(
-        vault, tmp_path, monkeypatch):
-    """Review of #75, B5: the folder is checked again after the temporary file is created
-    and before any byte of the note is written into it."""
-    import shutil
+def _refuse_renaming(monkeypatch, folder: Path) -> None:
+    """What Windows does to the swap below (Windows run 15): a folder that holds a file open
+    cannot be renamed. Simulated for `folder` on any platform."""
+    real_rename = os.rename
 
+    def rename(src, dst, *args, **kwargs):
+        if os.path.abspath(src) == os.path.abspath(folder):
+            raise PermissionError(13, "Access is denied", os.fspath(src))
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+
+def _renames_a_folder_with_an_open_file(where: Path) -> bool:
+    """Whether this system renames a folder while a file in it is open (POSIX does, Windows
+    does not): measured, so the swap test knows which outcome the system must give."""
+    folder = where / "probe-rename"
+    folder.mkdir()
+    fd = os.open(folder / "open.tmp", os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0))
+    try:
+        os.rename(folder, where / "probe-renamed")
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+@pytest.mark.parametrize("refused_by_system", [False, True], ids=["as-the-system-does",
+                                                                   "rename-refused"])
+def test_a_folder_swapped_for_a_link_before_the_content_is_written_gets_no_content(
+        vault, tmp_path, monkeypatch, refused_by_system):
+    """Review of #75, B5: the folder is checked again after the temporary file is created
+    and before any byte of the note is written into it.
+
+    The swap renames the folder while the writer holds its temporary file open. POSIX allows
+    it; Windows refuses it (run 15: the test's `shutil.move` then fell back to copying the
+    folder and failed to remove the open file, inside the writer's own `os.open`, so the
+    writer said `write_failed`). The swap is a plain rename now, and what is required follows
+    what the rename did: where it happened, the write is refused as `unsafe_target` and no
+    byte reaches the moved folder; where the system refused it (Windows, or `rename-refused`
+    on any platform), nothing was swapped, and the note is written whole in its own folder
+    and nothing anywhere else."""
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    renames = _renames_a_folder_with_an_open_file(probe)
     folder = vault / HARNESS
     folder.mkdir()
     moved = tmp_path / "movida"
     real_open = os.open
+    swapped: list[bool] = []
+    if refused_by_system:
+        _refuse_renaming(monkeypatch, folder)
 
     def open_then_swap(path, flags, *args, **kwargs):
         fd = real_open(path, flags, *args, **kwargs)
         if os.fspath(path).endswith(".tmp"):
-            shutil.move(str(folder), moved)
-            make_symlink(folder, moved)
+            try:
+                os.rename(folder, moved)
+            except OSError:
+                swapped.append(False)
+            else:
+                swapped.append(True)
+                make_symlink(folder, moved)
         return fd
 
     monkeypatch.setattr(decisions.os, "open", open_then_swap)
-    monkeypatch.setattr(decisions, "_drop_temp", lambda temp: True)  # keep it, to look at it
-    with pytest.raises(DecisionRefused) as refused:
-        write(vault)
-    assert refused.value.code == "unsafe_target"
-    assert [entry.name for entry in moved.iterdir() if entry.name.endswith(".tmp")]
-    for entry in moved.iterdir():
-        assert entry.stat().st_size == 0, entry.name  # no byte of the note outside the vault
+    real_drop = decisions._drop_temp
+    # Kept where the folder was swapped, to look at it; removed as always otherwise.
+    monkeypatch.setattr(decisions, "_drop_temp", lambda temp: swapped[-1] or real_drop(temp))
+    before = fingerprint(tmp_path)
+    try:
+        relative, rendered = write(vault)
+    except DecisionRefused as refused:
+        assert swapped == [True], refused  # a refusal only where the folder was swapped
+        assert refused.code == "unsafe_target"
+        assert [entry.name for entry in moved.iterdir() if entry.name.endswith(".tmp")]
+        for entry in moved.iterdir():
+            assert entry.stat().st_size == 0, entry.name  # no byte of the note outside the vault
+    else:
+        assert swapped == [False] and not moved.exists()  # written only where nothing moved
+        written = (vault / relative).relative_to(tmp_path).as_posix()
+        assert added(before, fingerprint(tmp_path)) == {written}
+        assert (vault / relative).read_bytes() == rendered.data
+    assert swapped == [not refused_by_system and renames]
 
 
 @pytest.mark.parametrize("planted", [False, True])
