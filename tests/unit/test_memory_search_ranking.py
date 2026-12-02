@@ -153,6 +153,15 @@ def test_the_snippet_is_the_line_that_weighs_most(vault):
     assert row.endswith(": zorvex quilmar juntos")
 
 
+def test_a_line_with_only_one_of_the_terms_is_a_snippet(vault):
+    """Second review of #81: a line weighs if it holds ANY searched term (the cheap test
+    before counting is `any`, not `all`), so a note whose terms are on different lines still
+    has a snippet."""
+    write_note(vault, "Memoria/separadas.md", "solo zorvex aquí\nnada más\nsolo quilmar allí")
+    (row,) = rows(search(vault, "zorvex quilmar"))
+    assert row.endswith(": solo zorvex aquí")
+
+
 def test_the_matches_of_a_row_do_not_count_the_path_extra(vault):
     """Review of #81, M20: `<matches>` is how often the note holds the terms (its path once
     and its text), never the extra weight given to the path's words for the order."""
@@ -362,21 +371,31 @@ def test_at_the_capture_cap_a_hidden_capture_still_takes_a_slot(vault, monkeypat
     assert "1 capture(s) of this session left out" in answer.text
 
 
-def test_at_the_file_cap_a_secret_named_note_still_takes_a_slot(vault, monkeypatch):
-    """The same at the walk's file cap: a name that is never read is skipped after the walk
-    took it, so it uses one of the WALK_MAX_FILES places; the tail says the walk stopped."""
+@pytest.mark.parametrize("how", ["secret-name", "work-folder-name", "preferences-off"])
+def test_at_the_file_cap_a_hidden_note_still_takes_a_slot(vault, monkeypatch, how):
+    """The same at the walk's file cap (second review of #81): any note the walk accepts and
+    the search then hides (a secret's name, a name on the work folder's closed list, a
+    checked preference with `/recall prefs off`) uses one of the WALK_MAX_FILES places, so a
+    visible note after it in the walk is left out; the tail says the walk stopped."""
     from functools import partial
 
     from harness.memory import paths as vault_paths
 
     root = vault.parent / "pequeno"
-    write_note(root, "a-quilmar.md", "quilmar")
-    write_note(root, "b-quilmar.md", "quilmar")
-    monkeypatch.setattr(tools, "walk_vault", partial(vault_paths.walk_vault, max_files=2))
-    assert len(rows(search(root, "quilmar"))) == 2
-    write_note(root, "0-password.md", "nada")
-    answer = search(root, "quilmar")
-    assert len(rows(answer)) == 1
+    for n in range(3):
+        write_note(root, f"z/nota-{n}.md", "zorvex")  # walked after the root and `A…`, `M…`
+    monkeypatch.setattr(tools, "walk_vault", partial(vault_paths.walk_vault, max_files=3))
+    options = {"provenance": Applied()} if how == "preferences-off" else {}
+    assert len(rows(search(root, "zorvex", **options))) == 3
+    if how == "secret-name":
+        write_note(root, "0-password.md", "nada")
+    elif how == "work-folder-name":
+        write_note(root, "A/credentials.md", "nada")
+    else:
+        _, data = owner_note(root, "una preferencia cualquiera")
+        options = {"provenance": Applied(data), "prefs_off": True}
+    answer = search(root, "zorvex", **options)
+    assert len(rows(answer)) == 2
     assert "[the vault walk stopped at" in answer.text
 
 
