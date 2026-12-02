@@ -33,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness.memory.capture import capture_session, is_capture
+from harness.memory.capture import capture_session, is_capture, is_digest
 from harness.memory.notes import Note, decode, parse_frontmatter
 from harness.memory.paths import (
     ARCHIVE_DIR,
@@ -153,6 +153,14 @@ BM25_B = 0.75
 # memory-search-ranking D3: a capture of a turn is raw material of a conversation; its score
 # counts this much, so a curated note goes first unless the capture is clearly more relevant.
 CAPTURE_WEIGHT = 0.75
+# memory-curator D13 (slice D2): a session digest is curated and short; measured against 0.9
+# and 0.75 on captures and digests of the same sessions (tasks.md 2.6).
+DIGEST_WEIGHT = 1.0
+# memory-curator D13: with the same score, curated layers first, then the vault's other notes,
+# then the raw captures.
+LAYER_RANK = {"preferencia": 2, "índice": 2, "decisión": 2, "lección": 2, "contexto": 2,
+              "resumen": 2, "memoria-cc": 2, "curado": 2, "proyecto": 1, "sesión": 1,
+              "diario": 1, "agentes": 1, "sueño": 1, "nota": 1, "captura": 0}
 # memory-search-ranking D1: the words of a note's path (its name says what it is about) are
 # counted this many more times, so a name word weighs three times one of the text.
 PATH_EXTRA = 2
@@ -304,12 +312,16 @@ def _is_preference(note: Note, raw: bytes, provenance: Provenance | None) -> boo
     return provenance(raw, ident if isinstance(ident, str) else None, note.relative) == APPLIED
 
 
-def layer(relative: str, preference: bool = False, captured: bool = False) -> str:
+def layer(relative: str, preference: bool = False, captured: bool = False,
+          digest: bool = False) -> str:
     """Which layer of the vault's structure a note belongs to, by its path; `captured`: the
     harness's capture of a turn (memory-capture D9), material of a conversation, never a
-    preference."""
+    preference; `digest`: the harness's digest of a closed session (memory-curator D13; a
+    forgery only wins the label)."""
     if captured:
         return "captura"
+    if digest:
+        return "resumen"
     parts = relative.split("/")
     top = parts[0]
     if relative == "_index.md" or (top == PREFERENCE_DIR and len(parts) == 2 and (
@@ -454,6 +466,7 @@ class _Visible:
     length: int
     counts: dict[str, int]  # the name's words counted PATH_EXTRA more times (D1)
     matches: int  # what the row shows: how often the note holds the searched terms
+    digest: bool = False  # memory-curator D13: a session digest of the harness
 
 
 def _weights(visible: list[_Visible], words: tuple[str, ...]) -> dict[str, float]:
@@ -465,11 +478,16 @@ def _weights(visible: list[_Visible], words: tuple[str, ...]) -> dict[str, float
             for word, count in holding.items() if count}
 
 
+def _layer_of(item: _Visible) -> str:
+    return layer(item.note.relative, item.preference, item.captured, item.digest)
+
+
 def _rank(visible: list[_Visible], words: tuple[str, ...],
           weight: dict[str, float]) -> list[tuple[float, _Visible]]:
     """BM25 over the visible notes only (D1, D4): a note's score falls with its length
-    against the visible average; a capture's counts CAPTURE_WEIGHT (D3). Only notes with a
-    searched word."""
+    against the visible average; a capture's counts CAPTURE_WEIGHT (D3), a digest's
+    DIGEST_WEIGHT (memory-curator D13). Only notes with a searched word. The only place the
+    order of a search is decided."""
     if not visible:
         return []
     average = sum(item.length for item in visible) / len(visible) or 1.0
@@ -485,12 +503,15 @@ def _rank(visible: list[_Visible], words: tuple[str, ...],
                 score += weight[word] * freq * (BM25_K1 + 1) / (freq + norm)
         if item.captured:
             score *= CAPTURE_WEIGHT
+        elif item.digest:
+            score *= DIGEST_WEIGHT
         ranked.append((score, item))
-    # D5: score desc (rounded, so that the last bit of a logarithm never decides), a capture
-    # after a note that is not one, `updated` desc, path asc. Stable sorts, least key first.
+    # D5 and memory-curator D13: score desc (rounded, so that the last bit of a logarithm
+    # never decides), the layer's rank desc (curated, then the rest, then a capture),
+    # `updated` desc, path asc. Stable sorts, least key first.
     ranked.sort(key=lambda hit: hit[1].note.relative)
     ranked.sort(key=lambda hit: hit[1].note.updated or "", reverse=True)
-    ranked.sort(key=lambda hit: hit[1].captured)
+    ranked.sort(key=lambda hit: LAYER_RANK[_layer_of(hit[1])], reverse=True)
     ranked.sort(key=lambda hit: round(hit[0], 9), reverse=True)
     return ranked
 
@@ -565,7 +586,9 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
             length += PATH_EXTRA * name_length
             for word, count in in_name.items():
                 held[word] = held.get(word, 0) + PATH_EXTRA * count
-        visible.append(_Visible(note, preference, is_capture(note), length, held, matches))
+        captured = is_capture(note)
+        visible.append(_Visible(note, preference, captured, length, held, matches,
+                                digest=not captured and is_digest(note)))
     weight = _weights(visible, words)
     found = _rank(visible, words, weight)
     line_weight = _line_weight(words, finders, weight, table)
@@ -585,7 +608,7 @@ def search_notes(root: Path, terms: str, limit: int = SEARCH_DEFAULT_LIMIT, *,
         snippet = _cut(snippet, SNIPPET_MAX_CHARS)
         path, path_count = _shown_path(relative)
         kind, kind_count = _meta(note, "type")
-        row = (f"| {layer(relative, item.preference, item.captured)} {path} {handle(relative)} "
+        row = (f"| {_layer_of(item)} {path} {handle(relative)} "
                f"({kind}, {note.updated or '-'}) {item.matches}: {snippet}")
         if used + _bytes(row) + 1 > SEARCH_MAX_OUTPUT_BYTES - 384:  # room for the other lines
             cut = True
@@ -747,8 +770,9 @@ def read_note(root: Path, *, path: str | None = None, ident: str | None = None,
     shown_path, path_count = _shown_path(file.relative)
     kind, kind_count = _meta(note, "type")
     redactions = cleaned.count + withheld + path_count + kind_count
-    meta = (f"read: {shown_path} ({layer(file.relative, preference, is_capture(note))}, {kind}, "
-            f"{note.updated or '-'})")
+    captured = is_capture(note)
+    shown_layer = layer(file.relative, preference, captured, not captured and is_digest(note))
+    meta = f"read: {shown_path} ({shown_layer}, {kind}, {note.updated or '-'})"
     # The header counts in the bound: its fixed part now, and room for its span, its count
     # and the continuation line.
     budget = READ_MAX_OUTPUT_BYTES - _bytes(meta) - 256

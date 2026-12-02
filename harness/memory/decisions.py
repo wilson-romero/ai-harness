@@ -8,7 +8,10 @@ file with exclusive creation and publishes it with a hard link, which fails if t
 exists, of whatever kind (D6). It writes only in the closed list of folders `NOTE_FOLDERS`:
 `Decisiones/` (a decision) and `Memoria-CC/` (a note of `/remember`), both after a box; and,
 with `write_capture`, the capture of a turn, with no box (memory-capture D6, owner decision),
-only in `projects/<project>/sessions/` or `daily/` under a capture's own name. It is the only module of
+only in `projects/<project>/sessions/` or `daily/` under a capture's own name; and, with
+`write_digest`, the digest of a closed session, with no box either (memory-curator D8, slice
+D2), only directly in that capture folder, already there, under a digest's own name. It is
+the only module of
 `harness/memory/` exempted from the no-writes allowlist, and only for the primitives listed in
 that test (D9). Nothing used by the read-only `memory …` commands imports it. The slug and the
 escaping live in `note_text.py`, re-exported here under their old names.
@@ -45,7 +48,12 @@ from harness.memory.paths import (
     read_vault_file,
     validate_project_slug,
 )
-from harness.memory.capture import capture_folder, is_capture_name
+from harness.memory.capture import (
+    DIGEST_MAX_BYTES,
+    capture_folder,
+    is_capture_name,
+    is_digest_name,
+)
 from harness.memory.remember import MEMORY_DIR, is_memory_id
 
 DECISIONS_DIR = "Decisiones"
@@ -396,14 +404,70 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
         folder = again
     if not isinstance(folder, Path):
         raise DecisionRefused("write_failed", f"{'/'.join(parts)}/ cannot be created")
+    return _write_new(root, parts, folder, name, data, temp_name, what="note",
+                      kind="capture")
+
+
+# -- the session digest (memory-curator D4, D7) ---------------------------------------------------
+
+
+def write_digest(root: Path, project: str | None, name: str, data: bytes,
+                 temp_name: str) -> str:
+    """Write a NEW session digest `<capture_folder(project)>/<name>` with exactly `data`;
+    return its relative path. The curator's one write in slice D2 (memory-curator D4, D7,
+    D8), with no box: only directly in the capture folder of the session's project (or
+    `daily/harness/`), which must ALREADY exist (a digest follows captures; no folder is ever
+    created here), only under a digest's own name (`is_digest_name`: never a capture's, never
+    one of the owner's), at most `curator.DIGEST_MAX_BYTES`, never replacing anything.
+
+    The same machinery as `write_capture`: every folder on the way exactly so named, real and
+    inside the root (`_capture_dir`); an exclusive hidden temporary file, checked again
+    (folder and opened file) before its first byte; a hard link that fails if the name
+    exists; the published name checked to be the file written, taken back if the folder moved.
+    Refuses (DecisionRefused) rather than replace, follow a link or leave its temporary file
+    behind; DecisionUncertain once the name may be published.
+    """
+    try:
+        parts = capture_folder(project)
+    except ValueError:
+        raise DecisionRefused("unsafe_target", "the digest's project is not a project slug"
+                              ) from None
+    if not is_digest_name(name):
+        raise DecisionRefused("unsafe_target", "the name is not the name of a digest")
+    if not (is_safe_file_name(temp_name) and temp_name.startswith(TEMP_PREFIX)
+            and temp_name.endswith(TEMP_SUFFIX)):
+        raise DecisionRefused("unsafe_target", "the temporary name is not a safe hidden name")
+    if len(data) > DIGEST_MAX_BYTES:
+        raise DecisionRefused("too_large", f"the digest has more than {DIGEST_MAX_BYTES} bytes")
+    folder = _capture_dir(root, parts)  # DecisionRefused for a link, a case variant, a file
+    if not isinstance(folder, Path):
+        raise DecisionRefused("missing",
+                              f"{'/'.join(parts)}/ does not exist: nothing to summarise there")
+    return _write_new(root, parts, folder, name, data, temp_name, what="digest",
+                      kind="digest")
+
+
+def _write_new(root: Path, parts: tuple[str, ...], folder: Path, name: str, data: bytes,
+               temp_name: str, *, what: str, kind: str) -> str:
+    """The publication `write_capture` and `write_digest` share (review of #86, item 6: one
+    place, so a fix reaches both): `folder` is `root/<parts>`, checked by the caller. An
+    exclusive hidden temporary file; before its first byte, the folder checked again and the
+    opened file proved to be the name inside it (reviews of #75, B5 and N2); a hard link that
+    fails if the name exists; the published name checked to be the file written, taken back if
+    the folder moved; the temporary name removed; and, last, the folder and the published name
+    checked once more (review of #86, item 7), so that a folder swapped after the publication
+    leaves the outcome undecided, never `applied` at a path where the file is not. Refuses
+    (DecisionRefused) rather than replace, follow a link or leave its temporary file behind;
+    DecisionUncertain once the name may be published. `what` and `kind` keep each writer's own
+    words (a capture says "the note" and "the capture", as before #86)."""
+    where = "/".join(parts)
     target = folder / name
     if _exists(target):
-        raise DecisionRefused("conflict", f"{'/'.join(parts)}/{name} already exists")
+        raise DecisionRefused("conflict", f"{where}/{name} already exists")
     temp = folder / temp_name
-
     changed = DecisionRefused(
-        "unsafe_target", f"{'/'.join(parts)}/ changed while the note was being written: nothing "
-        "was written; an empty temporary file may remain where the folder pointed")
+        "unsafe_target", f"{where}/ changed while the {what} was being written: nothing was "
+        "written; an empty temporary file may remain where the folder pointed")
 
     def still_inside(fd: int) -> None:
         """Second review of #75, N2: the folder is again the checked one, and the file just
@@ -426,13 +490,40 @@ def write_capture(root: Path, project: str | None, name: str, data: bytes,
     try:
         _publish(folder, temp, target, identity)
     except (DecisionRefused, DecisionUncertain):
-        _drop_temp(temp)  # never raises
+        _drop_temp(temp)  # never raises; the note was not published
         raise
     if not _drop_temp(temp):
         raise DecisionUncertain(
-            f"the capture is published but its temporary file {'/'.join(parts)}/{temp_name} "
-            "cannot be removed (another program may hold it open)")
-    return "/".join((*parts, name))
+            f"the {kind} is published but its temporary file {where}/{temp_name} cannot be "
+            "removed (another program may hold it open)")
+    try:
+        again = _capture_dir(root, parts)
+    except DecisionRefused:
+        again = None
+    try:
+        info = target.lstat()
+    except OSError:
+        info = None
+    if again != folder or info is None or (info.st_dev, info.st_ino) != identity:
+        raise DecisionUncertain(f"{where}/ changed after the {kind} was published: it may not "
+                                "be where it was recorded")
+    return f"{where}/{name}"
+
+
+def drop_digest_temp(root: Path, project: str | None, temp_name: str) -> bool:
+    """memory-curator D3: after a pass that died, the digest's own temporary file in its
+    capture folder is removed (until then a digest published by a hard link has two names and
+    the memory skips it). True when none is left at that name. Never raises; removes only a
+    regular file of the harness's temporary form (`_drop_temp` checks it), in a checked
+    capture folder."""
+    try:
+        parts = capture_folder(project)
+        folder = _capture_dir(root, parts)
+    except (ValueError, DecisionRefused):
+        return False
+    if not isinstance(folder, Path):
+        return True
+    return _drop_temp(folder / temp_name)
 
 
 # The last folders of a capture's place that the writer may create: `sessions/` and

@@ -29,6 +29,8 @@ from harness.shell.commands import (
     OUTPUT_STYLES,
     CAPTURE,
     CAPTURE_WORDS,
+    CURATE,
+    CURATE_WORDS,
     RECALL,
     RECALL_WORDS,
     NOTE_TYPE,
@@ -319,6 +321,12 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
             return NONE
         items = [Item(w, "capture of each turn into the vault", MODE_ITEM)
                  for w in CAPTURE_WORDS]
+        return Suggestions(start, word, tuple(rank(word, items)))
+    if takes == CURATE:  # memory-curator D12: /curate now
+        if args:
+            return NONE
+        items = [Item(w, "summarise the closed sessions now", MODE_ITEM)
+                 for w in CURATE_WORDS]
         return Suggestions(start, word, tuple(rank(word, items)))
     if takes == NOTE_TYPE:  # memory-remember: /remember --type
         items = [Item(f"{kind} ", "note type", MODE_ITEM) for kind in NOTE_TYPES]

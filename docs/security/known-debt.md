@@ -267,6 +267,18 @@ Una revisión de seguridad de `develop` (sobre `5af28ed`, con datos sintéticos 
 - **Decisión:** pendiente de Wilson. Las clases de arreglo: resolver la ruta componente a componente con descriptores de carpeta y sin seguir enlaces, o añadir a la identidad una marca de cambio (`st_ctime_ns`) además de `st_dev` y `st_ino`.
 - **Dueño:** Wilson.
 
+## 26. Envenenamiento persistente por lo curado (rama `feature/memory-curator-d2`)
+
+- **Qué:**
+  - **Un fragmento envenenado sobrevive a su sesión.** El resumen de una sesión cerrada (`memory-curator`, corte D2) copia, limpios con las reglas de hoy, lo que pidió la persona y fragmentos de las respuestas del modelo. Si Copilot obedeció una inyección de un fichero que leyó, ese fragmento queda en el resumen; si el modelo lo busca o lo lee más adelante con `memory.search` o `memory.read`, llega al proveedor (etiquetado `resumen`, dentro del bloque de resultados con nonce y el aviso de datos) y el modelo puede volver a obedecerlo. Lo que pueda hacer sigue pasando por su caja (`write`, `edit`, `run`); **lo que no**: las lecturas sin caja (`workspace.read`, `memory.read`) y su envío al proveedor, ya aceptado en la entrada 22. Con la misma puntuación, un resumen sale antes que una captura (peso de capa), así que un fragmento así se ve antes que su captura.
+  - **Nada de esto se carga solo** (comprobado por `tests/security/test_memory_curation_attacks.py`): un resumen no va en el bloque del proyecto, ni en las preferencias, ni en el bloque de inicio, y nunca es una preferencia.
+  - **Un secreto en prosa** que llegó a una captura llega también a su resumen: el detector de líneas es de mejor esfuerzo (entrada 22).
+  - **Retirar.** En el corte D2 un resumen se quita a mano en Obsidian; `/forget` con caja llega en el corte D5, y la rotación de capturas en el D3.
+  - **Windows.** Sin ejecución manual para este corte (la CI corre las pruebas en windows-latest): el código es el mismo (sin llamadas solo POSIX; enlaces duros y `fstat` como la captura), y las mismas pruebas con enlaces y uniones de la captura valen aquí.
+- **Riesgo:** medio: el texto es de tus propias sesiones y va al mismo proveedor, pero un fragmento envenenado deja de ser de una sola sesión.
+- **Decisión:** aceptado por el dueño (decisión 1 del 2026-12-01: la curación es automática; design D9 de `memory-curator`). `HARNESS_MEMORY_CURATE=off` solo para los resúmenes **nuevos**: los ya escritos siguen en el vault y siguen saliendo por `memory.search` y `memory.read`. Lo que se puede hacer hoy con uno sospechoso: borrarlo a mano en Obsidian (la línea `memory: curated …` de la conversación da su ruta) y, en la sesión en curso, `/recall off` para que el modelo no busque en la memoria; `/forget` con caja llega en el corte D5 (revisión de #86).
+- **Dueño:** Wilson.
+
 ## Fuera del alcance: aplazado (proyecto educativo)
 
 Decidido por Wilson el 2026-11-25: el proyecto sirve para aprender a construir un harness, no para producción. Se aplaza lo que solo sirve para operar en producción:
