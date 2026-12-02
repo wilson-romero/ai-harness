@@ -58,6 +58,7 @@ from harness.memory.recall import (
     _withheld,
 )
 from harness.memory.search import _snippet
+from harness.text.fold import FoldTable, fold
 from harness.text.safe_text import neutralise_delimiters, safe_line, safe_text, terminal_safe
 
 OK = "ok"
@@ -384,27 +385,16 @@ def _bytes(text: str) -> int:
 # -- memory.search --------------------------------------------------------------------------------
 
 
-class _FoldTable(dict):
-    """`str.translate`'s table for one call: each character to its NFKD form without its
-    marks (Mn, Mc, Me) and without invisible format characters (Cf: a soft hyphen or a
-    zero-width space inside a word), worked out the first time the call meets it. Built anew
-    on every call: no state is kept between searches."""
-
-    def __missing__(self, code: int) -> str:
-        plain = "".join(char for char in unicodedata.normalize("NFKD", chr(code))
-                        if not unicodedata.category(char).startswith("M")
-                        and unicodedata.category(char) != "Cf")
-        self[code] = plain
-        return plain
+_FoldTable = FoldTable  # built anew on every call: no state is kept between searches
 
 
-def _fold(text: str, table: _FoldTable) -> str:
-    """A text as the search compares it (D1): NFKC, case folded, then each character in NFKD
-    without its marks, so `Configuración`, `configuracion` and the NFD spelling are one word.
-    The same on the note and on the terms; never what is shown."""
-    if text.isascii():
-        return text.lower()
-    return unicodedata.normalize("NFKC", text).casefold().translate(table)
+def _fold(text: str, table: FoldTable) -> str:
+    """A text as the search compares it (D1, `harness.text.fold`): NFKC, case folded, then
+    each character in NFKD without its marks or format characters, so `Configuración`,
+    `configuracion` and the NFD spelling are one word. The same on the note and on the terms;
+    never what is shown. The credential line detector looks at a line folded the same way
+    (review of #81, item 1)."""
+    return fold(text, table)
 
 
 def _identifier(word: str) -> re.Pattern[str] | None:
