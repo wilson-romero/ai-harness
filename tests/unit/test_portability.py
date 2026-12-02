@@ -176,23 +176,41 @@ def test_the_binary_oracle_flags_what_it_must():
     assert passed == []
 
 
-# -- a fixture compared byte for byte is checked out as committed (Windows run 14, D) ---------
+# -- a fixture read as bytes is checked out as committed (Windows run 14, D) ------------------
 #
-# Git for Windows (`core.autocrlf`) checks a text file out with CRLF. A fixture a test compares
-# byte for byte with what the product renders must be `-text` in `.gitattributes`, or the test
-# fails only there (`tests/fixtures/memory-remember/referencia.md`, run 14). Found here, on
-# any system: a module-level name bound to a path under `tests/fixtures/<folder>` that the same
-# file reads with `.read_bytes()`.
+# Git for Windows (`core.autocrlf`) checks a text file out with CRLF. A fixture a test reads as
+# bytes (to compare with what the product renders) must be `-text` in `.gitattributes`, or the
+# test fails only there (`tests/fixtures/memory-remember/referencia.md`, run 14). Found here,
+# on any system, in every module of `tests/` (support modules and conftest too) and of
+# `scripts/`: `.read_bytes()` on a name bound to a path under `tests/fixtures/<folder>` (in the
+# same module, or an upper-case name of another module, which can be imported), on
+# `(NAME / ...)`, or on such a path written inline. Not seen: a path built in a helper
+# function and returned, or read with `open(..., "rb")`.
 
-_FIXTURE_NAME = re.compile(r'^([A-Z_]+) = .*"fixtures" / "([^"]+)"', re.MULTILINE)
+_BOUND = re.compile(r'^\s*([A-Za-z_]\w*)\s*(?::[^=\n]+)?=\s*[^\n]*?'
+                    r'(?:"fixtures"\s*/\s*"([^"/]+)"|["\']tests/fixtures/([^/"\']+))', re.MULTILINE)
+_INLINE = re.compile(r'(?:"fixtures"\s*/\s*"([^"/]+)"|["\']tests/fixtures/([^/"\']+))'
+                     r'[^\n]*\.read_bytes\(\)')
+# Read as bytes, never compared: their line ends do not change any result.
+READ_AS_BYTES_ONLY = {
+    "copilot_ui": "served as-is by the synthetic Copilot page (tests/copilot_app.py)"}
 
 
 def byte_exact_fixture_folders(sources: dict[str, str]) -> set[str]:
-    folders = set()
-    for text in sources.values():
-        for name, folder in _FIXTURE_NAME.findall(text):
-            if re.search(rf"\b{name}\.read_bytes\(\)", text):
-                folders.add(folder)
+    exported: dict[str, set[str]] = {}
+    local: dict[str, dict[str, set[str]]] = {}
+    for label, text in sources.items():
+        local[label] = {}
+        for name, quoted, written in _BOUND.findall(text):
+            local[label].setdefault(name, set()).add(quoted or written)
+            if name.isupper():
+                exported.setdefault(name, set()).add(quoted or written)
+    folders: set[str] = set()
+    for label, text in sources.items():
+        folders.update(quoted or written for quoted, written in _INLINE.findall(text))
+        for name, named in {**exported, **local[label]}.items():
+            if re.search(rf"\b{name}\b(?:\s*/\s*[^)\n]+)?\)?\.read_bytes\(\)", text):
+                folders |= named
     return folders
 
 
@@ -205,20 +223,28 @@ def unconverted_fixture_folders(attributes: str) -> set[str]:
     return found
 
 
-def test_every_fixture_compared_byte_for_byte_is_never_converted_on_checkout():
-    sources = {path.as_posix(): path.read_text(encoding="utf-8")
-               for path in sorted((REPO_ROOT / "tests").rglob("test_*.py"))}
+def test_every_fixture_read_as_bytes_is_never_converted_on_checkout():
+    paths = [*sorted((REPO_ROOT / "tests").rglob("*.py")),
+             *sorted((REPO_ROOT / "scripts").glob("*.py"))]
+    sources = {path.as_posix(): path.read_text(encoding="utf-8") for path in paths
+               if path != Path(__file__).resolve()}  # its own samples are not fixtures
     folders = byte_exact_fixture_folders(sources)
-    assert {"decision-notes", "memory-remember"} <= folders  # the scan really finds them
+    assert {"decision-notes", "memory-remember", "copilot_ui"} <= folders  # the scan finds them
     attributes = (REPO_ROOT / ".gitattributes").read_text(encoding="utf-8")
-    assert folders - unconverted_fixture_folders(attributes) == set()
+    assert folders - unconverted_fixture_folders(attributes) - set(READ_AS_BYTES_ONLY) == set()
 
 
 def test_the_fixture_oracle_says_no():
-    sample = {"t.py": 'EXPECTED = ROOT / "tests" / "fixtures" / "notes" / "a.md"\n'
-                      "assert render() == EXPECTED.read_bytes()\n",
-              "u.py": 'OTHER = ROOT / "tests" / "fixtures" / "ui" / "x.json"\n'
-                      "OTHER.read_text()\n"}
-    assert byte_exact_fixture_folders(sample) == {"notes"}
+    sample = {
+        "t.py": 'EXPECTED = ROOT / "tests" / "fixtures" / "notes" / "a.md"\n'
+                "assert render() == EXPECTED.read_bytes()\n",
+        "u.py": 'OTHER = ROOT / "tests" / "fixtures" / "ui" / "x.json"\nOTHER.read_text()\n',
+        "support.py": 'REFS = Path(__file__).parent / "fixtures" / "refs"\n',
+        "uses.py": "from tests.support import REFS\nassert x == (REFS / 'a.md').read_bytes()\n",
+        "inline.py": "data = Path('tests/fixtures/inline/a.md').read_bytes()\n",
+        "local.py": 'def t():\n    ref = ROOT / "fixtures" / "local" / "a"\n'
+                    "    assert ref.read_bytes() == b''\n",
+    }
+    assert byte_exact_fixture_folders(sample) == {"notes", "refs", "inline", "local"}
     assert unconverted_fixture_folders("tests/fixtures/ui/** -text\n") == {"ui"}
     assert "notes" not in unconverted_fixture_folders("tests/fixtures/notes/** text\n")
