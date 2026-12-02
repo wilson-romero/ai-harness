@@ -440,12 +440,43 @@ FLOWS = {
 }
 
 
+# Second review of #86, item 1: `sqlite3` is allowed for its types and errors, not as a way to
+# write a file: `sqlite3.connect` (any `.connect`, any `connect` imported) opens a database at
+# any path, and `VACUUM INTO` and `ATTACH` write one through the connection the flow is given.
+SQLITE_FILE_WRITES = re.compile(r"VACUUM\s+INTO|\bATTACH\b", re.IGNORECASE)
+
+
+def _pieces(expr: ast.AST) -> str:
+    """The text of every string constant inside `expr`, joined in order: a statement built
+    from visible pieces (`"VAC" + "UUM INTO"`, an f-string, `" ".join([...])`) reads whole."""
+    return "".join(node.value for node in ast.walk(expr)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str))
+
+
+def sqlite_file_writes(source: str) -> list[str]:
+    """Every way the source could make SQLite write a file: a `connect`, or SQL text with
+    `VACUUM INTO` or `ATTACH`, alone or built from pieces."""
+    problems = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr == "connect":
+            problems.append(f"{node.lineno}: .connect")
+        elif isinstance(node, ast.Name) and node.id == "connect":
+            problems.append(f"{node.lineno}: connect")
+        elif isinstance(node, ast.ImportFrom) and any(a.name == "connect" for a in node.names):
+            problems.append(f"{node.lineno}: from {node.module} import connect")
+        elif isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call)):
+            if SQLITE_FILE_WRITES.search(_pieces(node)):
+                problems.append(f"{node.lineno}: SQL that writes a file")
+    return sorted(set(problems))
+
+
 def flow_problems(source: str, extra: frozenset[str],
                   names: dict[str, set[str]]) -> list[str]:
     """`check_source`, strict, with `extra` modules allowed, and every `from M import` of a
     module in `names` limited to those names (a module of the allowlist too: the vault
-    writer's)."""
+    writer's); and no way to make SQLite write a file (`sqlite_file_writes`)."""
     problems = check_source(source, extra | frozenset(names), strict=True)
+    problems += sqlite_file_writes(source)
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.ImportFrom) and node.module in names:
             problems += [f"{node.lineno}: from {node.module} import {alias.name}"
@@ -462,7 +493,35 @@ def test_a_flow_that_calls_a_writer_has_no_other_write_path(relative):
     assert flow_problems(_source(relative), extra, names) == []
 
 
+def test_the_plan_of_a_pass_makes_sqlite_write_no_file():
+    assert sqlite_file_writes(_source(CURATION_PLAN)) == []
+
+
 FLOW_MUTATIONS = [
+    # Second review of #86, item 1: the reviewer's three probes through SQLite, and pieces.
+    ("harness/curation_flow.py",
+     "            _finish_digest(conn, ident, \"refused\", \"write_failed\", moment)\n",
+     "            conn.execute(\"VACUUM INTO ?\", (str(root / 'daily' / 'copia.md'),))\n"
+     "            _finish_digest(conn, ident, \"refused\", \"write_failed\", moment)\n"),
+    ("harness/curation_flow.py",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n"
+     "    sqlite3.connect('vault/daily/copia.md')\n"),
+    ("harness/curation_flow.py",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n"
+     "    conn.execute(\"ATTACH DATABASE 'vault/daily/x.md' AS x\")\n"),
+    ("harness/curation_flow.py",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n"
+     "    conn.execute(\"VAC\" + \"UUM   into \" + \"'x.md'\")\n"),
+    ("harness/curation_flow.py",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n",
+     "def _project(folder: tuple[str, ...]) -> str | None:\n"
+     "    conn.execute(f\"att{''}ach database '{folder}' as x\")\n"),
+    ("harness/capture_flow.py",
+     "import hmac\n",
+     "import hmac\nfrom sqlite3 import connect\n"),
     # The review's mutant: a second note written where a dead pass's row is resolved.
     ("harness/curation_flow.py",
      "            _finish_digest(conn, ident, \"refused\", \"write_failed\", moment)\n",
@@ -655,15 +714,15 @@ MUTATIONS = {
     ),
     # memory-capture D6: the same placements hold for the capture's write.
     "unlink every note while capturing": (
-        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\",\n                      kind=\"capture\")\n",
         "    for stale in sorted(root.rglob('*.md')):\n        stale.unlink()\n"
-        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\",\n                      kind=\"capture\")\n",
     ),
     # Review of #86, item 6: a writing helper called by a writer itself, beside the shared one.
     "a writing helper called by the capture itself": (
-        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\",\n                      kind=\"capture\")\n",
         "    _drop_temp(folder / name)\n"
-        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\")\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"note\",\n                      kind=\"capture\")\n",
     ),
     "a second mkdir while capturing": (
         "    folder = _capture_dir(root, parts)\n    for _ in range(_CREATABLE):",
@@ -700,9 +759,9 @@ MUTATIONS = {
         "    os.mkdir(root / 'otra')\n",
     ),
     "publish a digest twice": (
-        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"digest\")\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"digest\",\n                      kind=\"digest\")\n",
         "    _publish(folder, folder / temp_name, folder / 'x.md', (0, 0))\n"
-        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"digest\")\n",
+        "    return _write_new(root, parts, folder, name, data, temp_name, what=\"digest\",\n                      kind=\"digest\")\n",
     ),
     "drop any file after a pass that died": (
         "    if not isinstance(folder, Path):\n        return True\n    return _drop_temp(folder / temp_name)\n",
