@@ -27,6 +27,10 @@ def verify_passes(script: str) -> tuple[str, str]:
                        script, re.MULTILINE)
     expressions = {bool(workers): expression.replace("$SHARED", shared)
                    for workers, expression in found}
+    assert len(found) == 2 == len(expressions), found
+    # The two passes and VERIFY_SERIAL=1's single one: a third pass would go unchecked.
+    every = re.findall(r"^\s*uv run pytest\b.*$", script, re.MULTILINE)
+    assert len(every) == 3 and sum(line.strip() == "uv run pytest" for line in every) == 1, every
     return expressions[True], expressions[False]
 
 
