@@ -648,7 +648,7 @@ def test_one_long_path_is_counted_not_taken_for_a_cut_trace():
 
 
 def test_a_long_tool_name_and_a_long_program_are_counted_too():
-    turn = made(1, tools=("t" * 200,), commands=(capture.Command("p" * 64 + "&" * 40, 0),))
+    turn = made(1, tools=("t" * 200,), commands=(capture.Command("p" * 24 + "&" * 40, 0),))
     assert turn.trace_ok and len(turn.tools) == 1 and len(turn.commands) == 1
 
 
@@ -708,3 +708,26 @@ def test_no_generated_message_leaves_a_live_link(seed):
         line = bullet_of(made(1, message=message))
         assert not LIVE_LINK.search(line), (message, line)
         parsed(line)
+
+
+def _actions_of(**fields) -> dict[str, str]:
+    note = capture.render_capture(
+        capture.Turn(message="m", answer="a", **fields), session_id=SID, project=None,
+        machine=MACHINE, ident="cap-0000000000000001", number=1,
+        moment=datetime(2026, 12, 1, 9, 0, 1))
+    return {head: line.removeprefix(head) for line in note.text.splitlines()
+            for head in ("- Herramientas: ", "- Ficheros escritos: ", "- Órdenes: ")
+            if line.startswith(head)}
+
+
+def test_each_item_cut_at_its_bound_is_marked_as_an_item_cut_and_stays_in_its_bound():
+    lines = _actions_of(tools=("t" * 200, "u…"), files=("d" * 300,),
+                        commands=(capture.Command("p" * 24 + "&" * 40, 0),))
+    tool, other = lines["- Herramientas: "].split(", ")
+    assert tool.endswith("&#8230;×1") and len(tool.removesuffix("×1").encode()) <= 80
+    assert other == "u&#8230;×1"
+    path = lines["- Ficheros escritos: "]
+    assert path.endswith("&#8230;") and "…" not in path and len(path.encode()) <= 160
+    program = lines["- Órdenes: "].removesuffix(" → exit 0")
+    assert program.endswith("&#8230;") and "…" not in program
+    assert len(program.encode()) <= capture.COMMAND_MAX_CHARS
