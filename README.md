@@ -123,7 +123,7 @@ Dentro, escribe estas líneas **tal cual**, una cada vez (el Mock busca estas pa
 
 **Cómo se aprueba una caja:** al final de la caja hay una línea `hash:` con un código largo. Teclea sus **8 primeros caracteres** y pulsa Enter. Para rechazar: `n` y después la palabra `reject`.
 
-Lo que se vio al ejecutarlo en macOS el 2026-12-02 (líneas recortadas; los códigos cambian cada vez):
+Lo que se vio al ejecutarlo con la versión 0.3.0 en macOS el 2026-12-02 (líneas recortadas; los códigos cambian cada vez):
 
 ```text
 provider: mock
@@ -288,8 +288,12 @@ Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `arch
 
 ## Límites conocidos de 0.3.0
 
-- **Terminal pequeña:** en una ventana pequeña, el resultado de una aprobación puede quedar plegado y no verse. Usa una ventana grande (se arregla en la versión siguiente). En la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
-- **Windows:** los tests sin Edge corren en cada PR en GitHub Actions, pero ese trabajo aún no cuenta para el resultado (issue #22). Edge contra la página real de Copilot **nunca** se ha probado en Windows. La primera prueba con el Mock pide `python3`, que en Windows puede no existir (`command_not_found`): pide entonces `python -m unittest`.
+- **Terminal pequeña:** en 0.3.0, en una ventana pequeña, el resultado de una aprobación puede quedar plegado y no verse. Usa una ventana grande. Está arreglado en `develop` (después de publicar 0.3.0) y llegará en 0.3.1. En la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
+- **Windows:**
+  - En un PC real con Windows 11, la tanda entera sin Edge pasó: 0 fallos de 5 628 tests, medido el 2026-12-02 sobre la rama que pasó a ser 0.3.0 (issue #22).
+  - En el runner de Windows de GitHub, unos cuatro tests de la pantalla completa (TUI) aún fallan a veces. Por eso ese trabajo corre en cada PR pero todavía no cuenta para el resultado.
+  - Edge contra la página real de Copilot **nunca** se ha probado en Windows.
+  - La primera prueba con el Mock pide `python3`, que en Windows puede no existir (`command_not_found`): pide entonces `python -m unittest`.
 - **Linux:** solo lo prueban los tests automáticos de GitHub Actions; nadie lo ha usado a mano.
 - **`scripts/demo_memory_remember.py`:** su última comprobación está desfasada y termina en `demo: FAIL - the next question did not count the note`. La función `/remember` no está rota; la demo no se ha puesto al día.
 - Copilot real se probó en macOS con una cuenta de prueba. Lo que propone y lo que tarda puede cambiar de una pregunta a otra.
