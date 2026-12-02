@@ -481,6 +481,10 @@ def test_a_search_that_runs_out_of_time_refuses(tmp_path: Path, monkeypatch):
     check_root(str(big), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
 
 
+POSIX_SEARCH_SHARE = 0.4
+WINDOWS_SEARCH_SHARE = 0.9
+
+
 def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path):
     # 3 000 packages of 3 folders each: 12 000 folders, all within the search's two levels.
     project = tmp_path / "project"
@@ -491,10 +495,15 @@ def test_a_project_with_a_large_node_modules_is_accepted_quickly(tmp_path: Path)
     (project / "src").mkdir()
     started = time.monotonic()
     check_root(str(project), data_dir=tmp_path / "data", environ=HOME_ENVIRON)
-    # The product's own budget, not a second number: past it the search refuses the folder
-    # (`too_large_to_check`), so acceptance already proves it ran within it. Windows run 14
-    # measured 3.1-4.0 s for these 12 000 folders (a 2 s bound failed 3 of 3 there).
-    assert time.monotonic() - started < root_module.MIRROR_SEARCH_SECONDS
+    took = time.monotonic() - started
+    # A share of the product's budget (`MIRROR_SEARCH_SECONDS`, 5 s), chosen from what these
+    # 12 000 folders measured, so that the test still says something: acceptance alone only
+    # proves the search stayed under the whole budget. macOS: 0.26-0.29 s unloaded
+    # (2026-12-02), so 40% (2 s) leaves room for a loaded run and catches a regression.
+    # Windows: 3.1-4.0 s (run 14), so 90% (4.5 s); that margin is known debt 23: a real
+    # node_modules of some 15 000-19 000 folders in two levels is refused there.
+    share = WINDOWS_SEARCH_SHARE if os.name == "nt" else POSIX_SEARCH_SHARE
+    assert took < share * root_module.MIRROR_SEARCH_SECONDS, f"{took:.2f} s"
 
 
 class _Entry:
