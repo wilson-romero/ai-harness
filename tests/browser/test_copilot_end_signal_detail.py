@@ -30,6 +30,10 @@ from tests.copilot_app import CANARIES, make_reply
 pytestmark = pytest.mark.edge
 
 TAB_REUSE = {"questions": 1, "measured_at": "2026-11-28T00:00:00Z"}
+# How long the synthetic page waits after the server's answer before it adds the answer's turn
+# (`start_ms`): long against the probe's sampling interval (0.1 s), so a state that lasts
+# until then is sampled on any machine.
+START_MS = 1000
 
 
 @pytest.fixture
@@ -186,9 +190,13 @@ def test_a_list_that_unmounts_old_turns_while_replying_is_still_read(only, copil
     assistant turns never grows past the count before it (it even dips for a moment). The
     probe finds the reply as the provider does, as the first answer after the new user turn,
     so it reads it, and the line says the count did not grow (bugfix/probe-long-prompts: it
-    used to read the turn at the old count, found none and ended as quiet)."""
+    used to read the turn at the old count, found none and ended as quiet).
+
+    The dip lasts from the submit to the new answer's turn: `START_MS`, far longer than the
+    probe's sampling interval. Without it the dip lasted one local round trip, shorter than
+    the first sample on a slow machine (Windows runs 14 and 15: `min 2`)."""
     probe, data, run = only
-    code, out, result = run(copilot_app.url(keep_pairs="2"), "1,2,3")
+    code, out, result = run(copilot_app.url(keep_pairs="2", start_ms=str(START_MS)), "1,2,3")
     assert code == 0, out
     third = details(result)[2]
     assert third["end"] == "settled", send_lines(out, 3)
@@ -280,14 +288,20 @@ def test_a_reply_outside_the_assistant_turns_says_what_follows_the_user_turn(onl
 
 
 def test_a_done_control_that_never_shows_and_a_stop_that_stays_are_named(only, copilot_app):
+    """The answer's turn comes `START_MS` after the submit, so the first samples have no turn
+    and the done control is unreadable there. Without that wait the turn was already there at
+    the first sample on a slow machine: the control was absent in every sample, never changed,
+    and its last change was None (Windows runs 14 and 15)."""
     probe, data, run = only
-    code, out, result = run(copilot_app.url(nodone="1", stop_stays="1"), "5")
+    code, out, result = run(copilot_app.url(nodone="1", stop_stays="1", start_ms=str(START_MS)),
+                            "5")
     assert code == 0, out
     (d,) = details(result)
     assert d["end"] == "settled"
     assert d["signals"]["stop_visible"]["final"] is True
     # Unreadable until the turn exists, then absent for good: its last change is that moment.
-    assert d["signals"]["done"]["final"] is False and d["signals"]["done"]["last_change_ms"] < 2000
+    assert d["signals"]["done"]["final"] is False
+    assert START_MS <= d["signals"]["done"]["last_change_ms"] < START_MS + 2000
     assert d["rules"]["stop_hidden+500"] == "busy, never done after"
     assert d["rules"]["done_control+500"] == "busy, never done after"
     block = send_lines(out, 1)

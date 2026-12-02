@@ -176,10 +176,15 @@ def test_a_name_that_is_not_utf8_never_breaks_a_python_child_and_stays_visible(r
     Docker) a Python child's stdout keeps `surrogateescape` on its own, and plain
     `PYTHONIOENCODING=utf-8` made it `strict`: printing a file name that is not UTF-8 went
     from exit 0 to UnicodeEncodeError. With `:backslashreplace` it exits 0, the byte is shown
-    as a visible escape, and the output still goes through the credential redaction."""
+    as a visible escape, and the output still goes through the credential redaction.
+
+    The name is decoded as POSIX decodes a file name (`surrogateescape`), on every platform:
+    `os.fsdecode` is strict UTF-8 on Windows, where it raised before printing anything (CI on
+    windows-latest, PR #82)."""
     token = "ghp_" + "d" * 36
-    name = script(folder, "name.py", "import os, sys\nprint(sys.stdout.errors)\n"
-                  f"print(os.fsdecode(b'caf\\xff.txt'), 'token {token}')\n")
+    name = script(folder, "name.py", "import sys\nprint(sys.stdout.errors)\n"
+                  "print(b'caf\\xff.txt'.decode('utf-8', 'surrogateescape'), "
+                  f"'token {token}')\n")
     result = execute(command(root, ["python", name], environ=run_environ(PATH, **C_LOCALE)))
     shown = run.render(result)
     assert result.exit_code == 0, shown.text
