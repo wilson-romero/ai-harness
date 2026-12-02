@@ -249,12 +249,12 @@ def _finish_digest(conn: sqlite3.Connection, ident: str, state: str, code: str,
 def _held(conn: sqlite3.Connection) -> set[str]:
     """Captures a digest comes from, may come from (a row not resolved yet), or must never be
     summarised again (refused with a code of NOT_RETRIED)."""
-    marks = ", ".join("?" for _ in NOT_RETRIED)
+    unsafe, changed = NOT_RETRIED  # two codes; the statement stays literal (sqlmodel D9)
     found = conn.execute(
         "SELECT s.capture_id FROM memory_curation_sources AS s JOIN memory_curations AS c "
         "ON c.curation_id = s.curation_id WHERE c.kind = 'digest' AND (c.state IN "
-        f"('applied', 'pending', 'uncertain') OR (c.state = 'refused' AND c.code IN ({marks})))",
-        NOT_RETRIED).fetchall()
+        "('applied', 'pending', 'uncertain') OR (c.state = 'refused' AND c.code IN (?, ?)))",
+        (unsafe, changed)).fetchall()
     return {row[0] for row in found}
 
 
@@ -354,14 +354,14 @@ def _digest(conn: sqlite3.Connection, root: Path, key: bytes, group: curator.Ses
     sources = digest.captures
     stamp = _stamp(moment)
     with transaction(conn):
-        marks = ", ".join("?" for _ in sources)
-        (taken,) = conn.execute(
-            "SELECT COUNT(*) FROM memory_curation_sources AS s JOIN memory_curations AS c ON "
-            "c.curation_id = s.curation_id WHERE c.kind = 'digest' AND c.state IN "
-            f"('applied', 'pending', 'uncertain') AND s.capture_id IN ({marks})",
-            sources).fetchone()
-        if taken:
-            return None
+        for source in sources:  # one literal statement per source (sqlmodel D9)
+            (taken,) = conn.execute(
+                "SELECT COUNT(*) FROM memory_curation_sources AS s JOIN memory_curations AS c "
+                "ON c.curation_id = s.curation_id WHERE c.kind = 'digest' AND c.state IN "
+                "('applied', 'pending', 'uncertain') AND s.capture_id = ?",
+                (source,)).fetchone()
+            if taken:
+                return None
         conn.execute(
             "INSERT INTO memory_curations (curation_id, kind, session_id, state, code, "
             "path_hmac, content_hmac, note_bytes, day, created_at, updated_at) VALUES (?, "
