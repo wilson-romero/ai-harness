@@ -68,6 +68,7 @@ from harness.memory import recall as memory_recall
 from harness.memory_provenance import checker as provenance_checker
 from harness.memory_server import SERVER as MEMORY_SERVER
 from harness.memory_server import with_memory
+from harness.outcome import DONE, NOT_DONE, UNCERTAIN, Outcome
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
 from harness.shell import output
@@ -102,6 +103,7 @@ from harness.shell.terminal import (
     ConversationTerminal,
     CopyingTerminal,
     FoldingTerminal,
+    OutcomeTerminal,
     PanelState,
     ShellState,
     StyledTerminal,
@@ -446,8 +448,14 @@ class Conversation:
 
     def _say(self, text: str) -> None:
         """A harness line (or lines). Its first row never starts with `|`; a row that continues
-        it starts with CONTINUATION_PREFIX."""
-        self._emit(harness_rows(text.split("\n"), self._deps.columns()))
+        it starts with CONTINUATION_PREFIX. An `Outcome` (what became of an approval) goes to
+        a terminal that draws it as a block of its own (outcome-always-visible); any other
+        terminal prints its characters like any harness line."""
+        rows = harness_rows(text.split("\n"), self._deps.columns())
+        if isinstance(text, Outcome) and isinstance(self._terminal, OutcomeTerminal):
+            self._terminal.show_outcome(rows, text.state)
+            return
+        self._emit(rows)
 
     def _harness_rows(self, lines: list[str]) -> list[str]:
         return plain_rows(harness_rows(lines, self._deps.columns()))
@@ -2099,9 +2107,11 @@ class Conversation:
                 asker=asker, busy=busy, recheck=recheck)
         finally:
             self._plan_busy = busy
-        self._say(run_flow.outcome_line(outcome))
+        # The output first, then the outcome (outcome-always-visible): however long the
+        # output, the last thing said of the run is what became of it.
         if outcome.shown is not None:
             self._foreign(outcome.shown.text)
+        self._say(run_flow.outcome_line(outcome))
 
     # -- /remember (memory-remember) -----------------------------------------------------------
 
@@ -2201,17 +2211,28 @@ class Conversation:
         return inputs
 
     def _skill_report(self, outcome: RunOutcome) -> None:
-        if outcome.message:
-            self._say(f"skill: {outcome.run_id}: {safe_line(outcome.message).text}")
+        """How a skill run ended, its output and what it applied. The lines after the output
+        are one `Outcome` (outcome-always-visible): completed is done, uncertain uncertain,
+        anything else (cancelled, failed, awaiting an approval) not done; the run's message
+        goes with them when there is no output to show between them."""
+        message = (f"skill: {outcome.run_id}: {safe_line(outcome.message).text}"
+                   if outcome.message else None)
+        lines: list[str] = []
         if outcome.status == "completed":
+            if message is not None:
+                self._say(message)
             if outcome.output is not None:
                 self._foreign(outcome.output, markdown=True)
-            for target in outcome.applied:
-                self._say(f"applied: {safe_line(target).text}")
-        self._say(f"skill: run {outcome.run_id} is {outcome.status}")
+            lines += [f"applied: {safe_line(target).text}" for target in outcome.applied]
+        elif message is not None:
+            lines.append(message)
+        lines.append(f"skill: run {outcome.run_id} is {outcome.status}")
         if outcome.status == "awaiting_approval":
-            self._say("nothing was applied; `skill resume` continues it once this conversation "
-                      "has left the session (/new, /resume or /exit)")
+            lines.append("nothing was applied; `skill resume` continues it once this "
+                         "conversation has left the session (/new, /resume or /exit)")
+        state = (DONE if outcome.status == "completed" else
+                 UNCERTAIN if outcome.status == "uncertain" else NOT_DONE)
+        self._say(Outcome("\n".join(lines), state))
 
 
 class _PlanScreen:

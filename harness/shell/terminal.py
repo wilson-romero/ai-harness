@@ -148,6 +148,16 @@ class FoldingTerminal(Protocol):
 
 
 @runtime_checkable
+class OutcomeTerminal(Protocol):
+    """A terminal that draws what became of an approval as a block of its own
+    (outcome-always-visible): `rows` are the harness's lines of an `Outcome`, `state` its
+    state (`done`, `not_done`, `uncertain`). Any other terminal prints the same characters
+    as any harness line: there nothing folds, and the line is the last one said."""
+
+    def show_outcome(self, rows: list[Row], state: str) -> None: ...
+
+
+@runtime_checkable
 class StyledTerminal(Protocol):
     """A conversation terminal that shows styles, a working indicator and a status line
     (shell-appearance). The conversation uses these only when the terminal has them; any

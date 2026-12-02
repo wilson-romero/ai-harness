@@ -30,6 +30,12 @@ ROLES: dict[str, str] = {
     # The chrome of a folded block (collapsible-blocks D4): the one fill a row style has.
     "fold-text": "$foreground",
     "fold-fill": "$panel-lighten-1",
+    # What became of an approval (outcome-always-visible): the bar and the fill of the words
+    # of its state, and the text on that fill. Statuses of the harness only.
+    "done-bar": "$success",
+    "not-done-bar": "$warning",
+    "uncertain-bar": "$error",
+    "outcome-text": "$background",
     # Row styles: statuses of the harness only...
     "error-text": "$text-error",
     "warning-text": "$text-warning",

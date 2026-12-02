@@ -24,6 +24,7 @@ from typing import Any
 from uuid import UUID
 
 from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
+from harness.outcome import NOT_DONE, UNCERTAIN, Outcome, of_status
 from harness.skills.approvals import Terminal, Verdict, decide
 from harness.text.safe_text import terminal_safe
 from harness.workspace import undo
@@ -335,16 +336,19 @@ def _apply(change: Change, root: Root, conn, call_id: str, data_dir: Path, folde
     return WriteOutcome("applied", OK, f"{applied.size} bytes", call_id, applied.sha256)
 
 
-def outcome_line(where: str, outcome: WriteOutcome) -> str:
+def outcome_line(where: str, outcome: WriteOutcome) -> Outcome:
     """What the harness says of one change: never file text."""
+    state = of_status(outcome.status)
     if outcome.status == "applied":
-        return f"written: {where}, sha256 {outcome.sha256[:12]}, {outcome.detail}"
+        return Outcome(f"written: {where}, sha256 {outcome.sha256[:12]}, {outcome.detail}",
+                       state)
     if outcome.status == "not_approved":
-        return f"not written: {where}: {outcome.code}; nothing was written"
+        return Outcome(f"not written: {where}: {outcome.code}; nothing was written", state)
     if outcome.status == "uncertain":
-        return (f"uncertain: {where}: {outcome.detail}; it is never written again on its own; "
-                "check the file")
-    return f"refused: {where}: {outcome.code}: {outcome.detail}; nothing was written"
+        return Outcome(f"uncertain: {where}: {outcome.detail}; it is never written again on "
+                       "its own; check the file", state)
+    return Outcome(f"refused: {where}: {outcome.code}: {outcome.detail}; nothing was written",
+                   state)
 
 
 # -- a plan of writes (`/plan`) -------------------------------------------------------------------
@@ -394,7 +398,7 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
         if stopped is not None:
             results.append(StepResult(position, step.id, step.server, step.tool, "not_run",
                                       detail="an earlier change was not written"))
-            view.say(f"{where} not run: an earlier change was not written")
+            view.say(Outcome(f"{where} not run: an earlier change was not written", NOT_DONE))
             continue
         call = WriteCall(step.tool, step.canonical_arguments, step.arguments.get("path"),
                          PlanLink(plan_id, position))
@@ -454,8 +458,8 @@ def finish_plan(conn, plan_id: str, now: datetime, status: str, stopped_at: int 
     try:
         _plan_finished(conn, plan_id, now, status, stopped_at, error)
     except Exception as exc:  # noqa: BLE001 - the steps' own rows are right: say it, go on
-        say(f"uncertain: the plan's own row could not be closed ({type(exc).__name__}); what "
-            "each step did is in its own rows")
+        say(Outcome(f"uncertain: the plan's own row could not be closed ({type(exc).__name__}); "
+                    "what each step did is in its own rows", UNCERTAIN))
         return False
     return True
 

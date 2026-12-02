@@ -50,6 +50,7 @@ from harness.shell.blocks import (
     DETAIL,
     KEEP_OPEN_TURNS,
     NOTICE,
+    OUTCOME,
     REPLY,
     RESULT,
     SKILL,
@@ -115,6 +116,7 @@ from harness.shell.clipboard import deliver as deliver_copy
 from harness.shell.palette import ROLES
 from harness.shell.palette import css_variables as palette_css
 from harness.shell.terminal import PanelState, ShellState, WaitInterrupted
+from harness.outcome import DONE, NOT_DONE, UNCERTAIN
 from harness.skills.approvals import ButtonPress
 from harness.text.safe_text import terminal_safe
 
@@ -190,6 +192,14 @@ STYLES: dict[str, str] = {
 # style with a background. No style of STYLES has one, and foreign text only ever gets a style
 # of STYLES, so no foreign text can look like it (collapsible-blocks D4).
 CHROME = f"bold {ROLES['fold-text']} on {ROLES['fold-fill']}"
+# outcome-always-visible: what became of an approval starts with its state in words, on the
+# fill of that state, and the block has a bar of the same colour. Like CHROME, these styles
+# have a background, which no style of STYLES has: no foreign text can look like them.
+OUTCOME_WORDS = {DONE: "done", NOT_DONE: "not done", UNCERTAIN: "uncertain"}
+OUTCOME_BADGE = {state: f"bold {ROLES['outcome-text']} on {ROLES[f'{name}-bar']}"
+                 for state, name in ((DONE, "done"), (NOT_DONE, "not-done"),
+                                     (UNCERTAIN, "uncertain"))}
+OUTCOME_CLASS = {DONE: "-done", NOT_DONE: "-not-done", UNCERTAIN: "-uncertain"}
 EXCERPT_STYLE = "italic"
 TYPED_MARK = "› "  # before an excerpt of what the person typed
 CLOSED = "▸"
@@ -242,8 +252,8 @@ def plain(text: str, style: str = "") -> Content:
 CORE_CALLS = frozenset({
     "bind_completion", "bind_state", "close_approval", "copy_shown", "exit", "open_approval",
     "open_session_picker",
-    "set_ready", "set_working", "show_approval_header", "show_folded", "show_panel",
-    "show_rows",
+    "set_ready", "set_working", "show_approval_header", "show_folded", "show_outcome",
+    "show_panel", "show_rows",
 })
 
 
@@ -344,6 +354,10 @@ class TuiTerminal:
         if any(_is_foreign(row) for row in rows):
             self._label = None
         self._post("show_rows", rows, label)
+
+    def show_outcome(self, rows: list[Row], state: str) -> None:
+        """What became of an approval (outcome-always-visible): a block of its own."""
+        self._post("show_outcome", rows, state)
 
     def copy_shown(self, which: str) -> None:
         """`/copy` (shell-tui D7, revised): the screen copies what it shows."""
@@ -763,6 +777,34 @@ class NoticeBlock(FoldBlock):
         return Content.assemble(content, "\n", (hidden_footer(hidden), CHROME))
 
 
+class OutcomeBlock(FoldBlock):
+    """What became of an approval (outcome-always-visible): the harness's lines of an
+    `Outcome`, after the words of its state on that state's fill, in a block with a bar of
+    the same colour. Never folded, never joined to another block, never selectable: it is on
+    the screen whole as soon as it arrives. Only `show_outcome` makes one, and only the core
+    calls it, with an `Outcome` the harness built: no foreign text is ever drawn here."""
+
+    def __init__(self, rows: list[Row], *, state: str,
+                 height_of: HeightOf | None = None) -> None:
+        self.state = state
+        super().__init__(rows, kind=OUTCOME, who="outcome", preview=UNCUT,
+                         classes=f"harness outcome {OUTCOME_CLASS[state]}", height_of=height_of)
+
+    @property
+    def toggleable(self) -> bool:
+        return False
+
+    def set_fold(self, fold: Fold, *, manual: bool) -> None:  # noqa: ARG002 - never folds
+        return
+
+    def summary(self) -> Content:
+        return self.body(self.total)
+
+    def body(self, count: int) -> Content:
+        return Content.assemble((f" {OUTCOME_WORDS[self.state]} ", OUTCOME_BADGE[self.state]),
+                                " ", rows_content(self.rows[:count]))
+
+
 class Turn(Vertical):
     """A turn of the conversation (collapsible-blocks D2): the line the person sent (none for
     what was shown before the first one) and the blocks shown after it. Closed, the turn is
@@ -813,17 +855,22 @@ class Turn(Vertical):
         """The lines a turn's state is read from: the harness's own alerts and skill steps,
         never a block that can carry a vault path or a listing (review 2026-11-27)."""
         return [row_text(row) for block in self.items
-                if not block.foreign and block.kind in (ALERT, SKILL, RESULT)
+                if not block.foreign and block.kind in (ALERT, SKILL, RESULT, OUTCOME)
                 for row in block.rows]
+
+    def _outcomes(self) -> tuple[str, ...]:
+        """The states of the outcomes of its approvals (outcome-always-visible)."""
+        return tuple(block.state for block in self.items if isinstance(block, OutcomeBlock))
 
     @property
     def has_alert(self) -> bool:
-        return turn_has_alert(self._state_lines())
+        return turn_has_alert(self._state_lines(), self._outcomes())
 
     def refresh_summary(self) -> None:
         harness = self._state_lines()
         replies = [block for block in self.items if block.kind == REPLY]
-        state = turn_state(harness, bool(replies), any(b.truncated for b in self.items))
+        state = turn_state(harness, bool(replies), any(b.truncated for b in self.items),
+                           self._outcomes())
         who = turn_who(self.line, replies[-1].who if replies else None)
         words = f"{who} · {plural(self.total(), 'line')} · {state}"
         if self.line is not None:
@@ -1856,6 +1903,12 @@ class HarnessApp(App[int]):
            background: $you-fill; }
     .harness { color: $chrome-muted; margin: $row 0 0 0; padding: 0 $space-2; }
     Screen.-short .harness, .harness.-lead { margin: 0; }
+    /* outcome-always-visible: what became of an approval, on the text column like a
+       person's message (a bar and the inset), in the colour of its state. */
+    .harness.outcome { color: $foreground; padding: 0 $inset; }
+    .harness.outcome.-done { border-left: thick $done-bar; }
+    .harness.outcome.-not-done { border-left: thick $not-done-bar; }
+    .harness.outcome.-uncertain { border-left: thick $uncertain-bar; }
     .foreign { margin: $row 0 0 0; padding: 0 $inset; border: round $foreign-frame;
                border-title-color: $foreign-frame; border-title-style: bold;
                border-subtitle-color: $fold-text; border-subtitle-background: $fold-fill;
@@ -2267,6 +2320,14 @@ class HarnessApp(App[int]):
                              folded=(summary, one_line(excerpt)))
         turn.add(block)
         self._follow()
+
+    def show_outcome(self, rows: list[Row], state: str) -> None:
+        """What became of an approval (outcome-always-visible): a block of its own, never
+        folded and never joined to the block of the box's notice, and the pane goes to its
+        end so that it is on the screen as it arrives."""
+        turn = self._turn()
+        turn.add(OutcomeBlock(rows, state=state, height_of=self._height_of(False)))
+        self._follow(force=True)
 
     def show_rows(self, rows: list[Row], label: str | None) -> None:
         """Consecutive rows of one kind make one block: harness rows a plain block, foreign
