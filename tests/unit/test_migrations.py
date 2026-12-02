@@ -112,6 +112,7 @@ def test_a_digest_row_and_its_sources(tmp_path):
     {"session_id": "no es una sesión"},
     {"kind": "run", "session_id": SID},
     {"kind": "digest", "session_id": None},
+    {"kind": "lesson", "session_id": None},
 ])
 def test_the_checks_refuse_what_is_not_in_their_closed_lists(tmp_path, values):
     conn = _fresh(tmp_path)
@@ -136,17 +137,80 @@ def test_a_session_id_is_a_uuid_by_its_own_check(tmp_path, session):
         _digest_row(conn, session_id=session)
 
 
-def test_a_lesson_names_the_session_of_its_one_source_digest(tmp_path):
-    """Decided in the review of #79 (item 8), against D16: each lesson has ONE `source`, the
-    digest its evidence is quoted from, so it belongs to that digest's session; the five of a
-    `/curate distill` are five rows. Only a pass (`run`) has no session."""
+# Second review of #79, item 1: every row the design names for D2-D7, by kind, session and
+# outcome. Only a pass has no session; a lesson that was refused or is uncertain may have none
+# (an answer off the format, an uncertain distill turn, a `source` that is not one of the
+# digests sent: there is no source digest, so no session), and a written lesson always has the
+# session of its one source digest (D16). `running` is a pass's state only.
+ACCEPTED = [
+    ("run", None, "running", "running"),
+    ("run", None, "applied", "ok"),
+    ("run", None, "refused", "busy"),
+    ("run", None, "uncertain", "uncertain"),
+    ("digest", SID, "pending", "pending"),
+    ("digest", SID, "applied", "ok"),
+    ("digest", SID, "refused", "unsafe_target"),
+    ("digest", SID, "refused", "conflict"),
+    ("digest", SID, "refused", "write_failed"),
+    ("digest", SID, "refused", "too_large"),
+    ("digest", SID, "refused", "cap_day"),
+    ("digest", SID, "refused", "credential"),
+    ("digest", SID, "uncertain", "uncertain"),
+    ("context", SID, "pending", "pending"),
+    ("context", SID, "applied", "ok"),
+    ("context", SID, "refused", "conflict_context"),
+    ("context", SID, "refused", "lost"),
+    ("context", SID, "uncertain", "uncertain"),
+    ("archive", SID, "pending", "pending"),
+    ("archive", SID, "applied", "ok"),
+    ("archive", SID, "refused", "changed_outside"),
+    ("archive", SID, "refused", "missing"),
+    ("lesson", SID, "pending", "pending"),
+    ("lesson", SID, "applied", "ok"),
+    ("lesson", SID, "refused", "evidence"),
+    ("lesson", SID, "refused", "credential"),
+    ("lesson", None, "refused", "format"),
+    ("lesson", None, "refused", "evidence"),
+    ("lesson", None, "uncertain", "uncertain"),
+    ("forget", SID, "pending", "pending"),
+    ("forget", SID, "applied", "ok"),
+    ("forget", SID, "refused", "declined"),
+    ("forget", SID, "refused", "changed_outside"),
+]
+REJECTED = [
+    ("run", SID, "running", "running"),
+    ("run", SID, "applied", "ok"),
+    ("digest", None, "applied", "ok"),
+    ("digest", None, "refused", "conflict"),
+    ("context", None, "applied", "ok"),
+    ("archive", None, "refused", "missing"),
+    ("forget", None, "applied", "ok"),
+    ("lesson", None, "applied", "ok"),
+    ("lesson", None, "pending", "pending"),
+    ("digest", SID, "running", "running"),
+    ("lesson", None, "running", "running"),
+]
+
+
+def _row(kind, session, state, code) -> dict:
+    written = state in ("pending", "applied") and kind != "run"
+    return {"curation_id": "cur-00000000000000aa", "kind": kind, "session_id": session,
+            "state": state, "code": code, "path_hmac": HEX if written else None,
+            "content_hmac": HEX if written else None, "note_bytes": 700 if written else None}
+
+
+@pytest.mark.parametrize(("kind", "session", "state", "code"), ACCEPTED)
+def test_each_row_the_design_names_is_taken(tmp_path, kind, session, state, code):
     conn = _fresh(tmp_path)
-    _digest_row(conn, curation_id="cur-00000000000000aa", kind="lesson")
+    _digest_row(conn, **_row(kind, session, state, code))
+
+
+@pytest.mark.parametrize(("kind", "session", "state", "code"), REJECTED)
+def test_a_row_without_its_session_or_with_one_it_cannot_have_is_refused(
+        tmp_path, kind, session, state, code):
+    conn = _fresh(tmp_path)
     with pytest.raises(sqlite3.IntegrityError):
-        _digest_row(conn, curation_id="cur-00000000000000bb", kind="lesson", session_id=None)
-    _digest_row(conn, curation_id="cur-00000000000000cc", kind="run", session_id=None,
-                state="running", code="running", path_hmac=None, content_hmac=None,
-                note_bytes=None)
+        _digest_row(conn, **_row(kind, session, state, code))
 
 
 def test_archived_takes_only_its_states(tmp_path):

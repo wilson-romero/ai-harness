@@ -6,7 +6,7 @@
 -- of recent context (`context`), the archive of a capture (`archive`), a lesson of
 -- `/curate distill` (`lesson`) and a `/forget` (`forget`). Each has its own identifier
 -- (`cur-` + 16 hex), its session (none for a pass; a lesson's is that of its one source
--- digest), its state and the exact code of its
+-- digest, and none for a lesson refused before it had one), its state and the exact code of its
 -- outcome from a closed list, the local day (the bound of digests per day counts these rows),
 -- and the vault path and bytes written only as keyed hashes (HMAC-SHA-256 with the
 -- `mcp-args.key` key and the domains `ai-harness/curation-path/v1` and
@@ -55,9 +55,17 @@ CREATE TABLE memory_curations (
                   '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]+00:00'
                   OR updated_at GLOB
                   '[0-9][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9][0-9][0-9][0-9][0-9][0-9]+00:00'),
-    -- Only a pass has no session. A lesson has one: the session of the ONE digest it was
-    -- distilled from (its `source`, D16), and a `/forget` the session of what it retires.
-    CHECK ((kind = 'run') = (session_id IS NULL)),
+    -- A pass has no session; a digest, a line of context, an archive and a `/forget` have
+    -- the session of what they are about. A lesson written or about to be (`pending`,
+    -- `applied`) has the session of the ONE digest it was distilled from (its `source`, D16);
+    -- a lesson `refused` or `uncertain` may have none: an answer off the format, an uncertain
+    -- distill turn or a `source` that is not a digest sent has no source digest (second
+    -- review of #79, item 1). Only a pass is ever `running`.
+    CHECK (CASE kind
+           WHEN 'run' THEN session_id IS NULL
+           WHEN 'lesson' THEN session_id IS NOT NULL OR state IN ('refused', 'uncertain')
+           ELSE session_id IS NOT NULL END),
+    CHECK (state <> 'running' OR kind = 'run'),
     CHECK ((state = 'applied') = (code = 'ok')),
     CHECK ((state = 'pending') = (code = 'pending')),
     CHECK ((state = 'running') = (code = 'running'))
