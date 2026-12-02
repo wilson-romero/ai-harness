@@ -244,28 +244,54 @@ class StaleOnce:
         return result
 
 
-class TornTwice:
-    """After the offset moves, two stale reads that differ: first the rows composed before
-    the move, then those rows with only the bottom one redrawn (a refresh half done); from
-    the third read on, the rows of now. The offset is already the new one in all three, so
-    only comparing the rows tells a settled screen (second review of #80, R14)."""
+class _Offset:
+    def __init__(self) -> None:
+        self.y = 0
 
-    def __init__(self, tui) -> None:
-        self.tui, self.offset, self.old, self.reads, self.stale = tui, None, None, 0, 0
 
-    def __call__(self, area) -> list[str]:
-        rows = _area_rows(self.tui, area)
-        offset = area.scroll_offset.y
-        if offset != self.offset:
-            if self.offset is not None:
-                self.reads = 0
-            self.offset, self.old = offset, (self.old if self.offset is not None else rows)
-        if self.old is not None and self.reads < 2 and self.old != rows:
-            self.reads += 1
-            self.stale += 1
-            return self.old if self.reads == 1 else [*self.old[:-1], rows[-1]]
-        self.old = rows
-        return rows
+class SyntheticRegion:
+    """A scrolling region with no screen and no clock: `lines` seen through `height` rows.
+    The offset moves at once with a scroll; what each read after a move returns is the
+    `script`, decided here and not by timing: "old" is the rows composed at the offset before
+    the move, "torn" those rows with only the bottom one redrawn (a refresh half done); once
+    the script is spent, the rows of now. The reads are counted (`stale`, how many were not
+    the rows of now)."""
+
+    def __init__(self, lines: list[str], height: int, script: tuple[str, ...]) -> None:
+        self.lines, self.height, self.script = lines, height, script
+        self.scroll_offset, self.max_scroll_y = _Offset(), len(lines) - height
+        self.before, self.reads, self.stale = 0, len(script), 0
+
+    def _rows(self, top: int) -> list[str]:
+        return self.lines[top:top + self.height]
+
+    def scroll_to(self, *, y: int, animate: bool) -> None:
+        y = max(0, min(y, self.max_scroll_y))
+        if y != self.scroll_offset.y:
+            self.before, self.reads = self.scroll_offset.y, 0
+            self.scroll_offset.y = y
+
+    def query_one(self, kind) -> SyntheticRegion:  # it stands for the box and its region
+        return self
+
+    def __call__(self, area) -> list[str]:  # one read of the rows
+        now = self._rows(self.scroll_offset.y)
+        if self.reads >= len(self.script):
+            return now
+        step, self.reads = self.script[self.reads], self.reads + 1
+        self.stale += 1
+        old = self._rows(self.before)
+        return old if step == "old" else [*old[:-1], now[-1]]
+
+
+class InstantPilot:
+    """A pause that lets nothing happen: the region's script alone decides each read."""
+
+    async def pause(self, delay: float | None = None) -> None:
+        await asyncio.sleep(0)
+
+
+SYNTHETIC = [f"line {n:02d} of the box" for n in range(30)]
 
 
 async def _read_once(tui, pilot, box, rows_of) -> str:
@@ -285,35 +311,50 @@ async def _read_once(tui, pilot, box, rows_of) -> str:
     return "\n".join(drawn[n] for n in sorted(drawn))
 
 
-async def test_the_row_reader_survives_a_read_of_the_old_composition(tmp_path, box_of):
-    """Review of #80, F: a read that takes the rows composed before the scroll lost a header
-    line in the one-read reader (the Windows signature); the settling reader keeps it."""
+async def _synthetic(reader, script: tuple[str, ...], **options) -> tuple[list[str], int]:
+    region = SyntheticRegion(SYNTHETIC, 10, script)
+    read = await reader(None, InstantPilot(), region, rows_of=region, **options)
+    return read.split("\n"), region.stale
+
+
+async def test_the_row_reader_survives_a_read_of_the_old_composition():
+    """Review of #80, F: a read that takes the rows composed before the scroll lost a line in
+    the one-read reader (the Windows signature); the settling reader keeps every line. Which
+    read is stale is scripted, not left to the machine's timing (the control was flaky when
+    it depended on the real repaint)."""
+    # With no stale read, both readers read the region exactly: the loss below is the stale read.
+    assert (await _synthetic(_read_once, ()))[0] == SYNTHETIC
+    assert (await _synthetic(_read_row_by_row, ()))[0] == SYNTHETIC
+    # The first read after each scroll is of the old composition: the one-read reader puts each
+    # row one place down and never holds the last line (the control fails); the settling one
+    # reads every line in its place.
+    lost, stale = await _synthetic(_read_once, ("old",))
+    assert stale == SyntheticRegion(SYNTHETIC, 10, ()).max_scroll_y
+    assert SYNTHETIC[-1] not in lost and lost != SYNTHETIC
+    drawn, stale = await _synthetic(_read_row_by_row, ("old",))
+    assert stale > 0 and drawn == SYNTHETIC
+    # R14: two stale reads that differ, the offset already new. Settling on the offset alone
+    # keeps the second (the control fails); comparing the rows waits them out.
+    lost, stale = await _synthetic(_read_row_by_row, ("old", "torn"),
+                                   key=lambda reading: reading[0])
+    assert stale > 0 and SYNTHETIC[-2] not in lost and lost != SYNTHETIC
+    drawn, stale = await _synthetic(_read_row_by_row, ("old", "torn"))
+    assert stale > 0 and drawn == SYNTHETIC
+
+
+async def test_the_row_reader_keeps_every_line_of_the_real_screen_through_a_stale_read(
+        tmp_path, box_of):
+    """End to end on the real screen: with the first read after each scroll taken from the
+    composition before it, the settling reader still holds every line of the box."""
     header, content, details = box_of("run")
     tui = Tui(tmp_path / "tui", arm_s=0.05, mcp_config=lambda: LoadedConfig(None))
     async with tui.app.run_test(size=(80, 24)) as pilot:
         box = await _open(tui, pilot, header, content, details)
         assert box.query_one(ProposalArea).max_scroll_y > 0  # it scrolls: reads can go stale
         stale = StaleOnce(tui)
-        lost = _flat(await _read_once(tui, pilot, box, stale))
-        assert stale.stale > 0
-        expected = [*header, *details, content[0], content[-1]]
-        assert any(_flat(line) not in lost for line in expected)  # the control fails
-        stale = StaleOnce(tui)
         drawn = _flat(await _read_row_by_row(tui, pilot, box, rows_of=stale))
         assert stale.stale > 0
-        for line in expected:
-            assert _flat(line) in drawn, line
-        # R14: two stale reads that differ, the offset already new. Settling on the offset
-        # alone keeps the second (the control fails); comparing the rows waits them out.
-        torn = TornTwice(tui)
-        lost = _flat(await _read_row_by_row(tui, pilot, box, rows_of=torn,
-                                            key=lambda reading: reading[0]))
-        assert torn.stale > 0
-        assert any(_flat(line) not in lost for line in expected)  # the control fails
-        torn = TornTwice(tui)
-        drawn = _flat(await _read_row_by_row(tui, pilot, box, rows_of=torn))
-        assert torn.stale > 0
-        for line in expected:
+        for line in [*header, *details, content[0], content[-1]]:
             assert _flat(line) in drawn, line
         await _close(tui, pilot)
 

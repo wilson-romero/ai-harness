@@ -408,6 +408,7 @@ def test_at_the_file_cap_a_hidden_note_still_takes_a_slot(vault, monkeypatch, ho
     "a." * 250_000 + "b" * 500_000,
     "á" * 500_000 + "-",
 ])
+@pytest.mark.serial
 def test_the_words_of_a_huge_line_are_found_in_linear_time(text):
     """No regular expression that backtracks over a long run (the credential detector had
     one): a megabyte of the worst shapes is read in well under the bound."""
@@ -418,6 +419,7 @@ def test_the_words_of_a_huge_line_are_found_in_linear_time(text):
     assert time.perf_counter() - started < 5.0
 
 
+@pytest.mark.serial
 def test_a_search_over_two_thousand_notes_stays_within_its_bound(tmp_path):
     root = tmp_path / "grande"
     for n in range(2_000):
@@ -460,6 +462,7 @@ def test_the_snippet_weighs_a_bounded_number_of_lines():
     assert snippet == "zz" and weigh.calls == SNIPPET_WEIGHED_LINES
 
 
+@pytest.mark.serial
 def test_a_search_over_notes_of_many_lines_stays_within_its_bound(tmp_path):
     """Review of #81, item 3: four notes of 330 000 lines each, every line with the term and
     the best line last (measured 1.1 s on the development Mac; 0.9 s with the old search)."""

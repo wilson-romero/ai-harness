@@ -616,6 +616,7 @@ def _seconds(action) -> float:
     return best
 
 
+@pytest.mark.serial
 def test_the_files_of_a_session_are_listed_in_linear_time(monkeypatch):
     """A capture lists at most 10 files, so a session has at most 1 000; this goes past
     that to see the shape: quadrupling the files about quadruples the time, and a list

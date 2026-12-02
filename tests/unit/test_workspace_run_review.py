@@ -89,7 +89,9 @@ def test_the_frozen_pathext_finds_a_windows_program_and_the_live_one_is_ignored(
 
 
 def test_a_name_with_its_extension_is_looked_up_as_it_is(root, tmp_path):
-    tool(tmp_path / "bin", "lint.EXE")
+    # The file is named as the word is written: a case-sensitive file system (Linux) has no
+    # `lint.exe` when the file is `lint.EXE`. The extension still differs in case from PATHEXT.
+    tool(tmp_path / "bin", "lint.exe")
     environ = {"PATH": str(tmp_path / "bin"), "PATHEXT": ".EXE"}
     found = run.prepare(root, ["lint.exe"], cwd=None, timeout_s=5, environ=environ)
     assert found.program.found.name.casefold() == "lint.exe"

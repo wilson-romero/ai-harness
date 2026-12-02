@@ -539,6 +539,7 @@ def test_default_folds():
 # -- bounds: 500 blocks and a 1 MiB reply ------------------------------------------------------
 
 
+@pytest.mark.serial
 async def test_five_hundred_blocks_stay_responsive_and_folding_touches_one(tmp_path):
     tui = Tui(tmp_path)
     reply = foreign_rows(long_reply(40), UNCUT, markdown=True)[0]
@@ -570,6 +571,7 @@ async def test_five_hundred_blocks_stay_responsive_and_folding_touches_one(tmp_p
         await tui.send(pilot, "/exit")
 
 
+@pytest.mark.serial
 async def test_a_folded_mebibyte_reply_costs_its_preview(tmp_path):
     tui = Tui(tmp_path)
     tui.provider.answer = ("línea sintética de prueba\n" * 60_000)[: 1 << 20]

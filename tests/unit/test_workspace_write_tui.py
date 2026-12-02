@@ -5,6 +5,8 @@ Mock; nothing real is read or written."""
 
 from __future__ import annotations
 
+import pytest
+
 from harness.mcp.config import LoadedConfig
 from tests.plan_support import plan_reply
 from tests.tui_support import SIZE, Tui
@@ -18,6 +20,9 @@ WRITE = {"id": "w", "server": "workspace", "tool": "write",
          "args": {"path": "docs/larga.md", "lines": LINES}}
 
 
+# It must see the box still arming within its first 0.4 s; a loaded macOS runner (CI,
+# 2026-12-02) took longer than that to get from the box to the check.
+@pytest.mark.serial
 async def test_a_long_diff_arms_late_and_approves_only_once_its_end_is_shown(tmp_path):
     built = builder.build(tmp_path / "base")
     data_dir = tmp_path / "datos"
