@@ -11,7 +11,7 @@ Una revisión independiente encontró que, en la pantalla completa (`main.py cha
 
 La causa: `run_flow.outcome_line` da `ran:`, `not run:`, `uncertain:` y `refused: … nothing was run`; `blocks.category` los clasifica como `NOTICE` (no están en `_ALERT_WORDS`) y se juntan al bloque del aviso de la caja, que llega plegado cuando el panel tiene menos filas que la caja más su margen (`preview_lines` = alto del panel − 7, mínimo 8): siempre a 80x24; a 100x40 llegaba entero. Pasa con cada `/run` y cada orden del modelo (`run_step.py:249`). Por lectura del código, lo mismo con las escrituras (`written:`, `refused: … nothing was written`, `uncertain: … check the file`), `/undo`, `/remember` y el final de un plan.
 
-Los 25 tests de pantalla nuevos (`test_outcome_screen.py`), ejecutados sobre `5e3a807`, fallan en la pantalla (ver tasks 1.2): el resultado no está en el panel tras las palabras de su estado.
+Los 26 tests de pantalla de `test_outcome_screen.py` (los que había al medir), ejecutados sobre `5e3a807`, fallan los 26 (tasks 1.1). Medido con su ayudante cambiado para anotar en lugar de fallar: de 82 resultados, **44 no estaban en el panel** (80x24: 22 de 28; 100x30: 16 de 26; 120x40: 4 de 26; 60x18: 2 de 2); los otros 38, sin su estado.
 
 Riesgo para la persona: creer que algo corrió y no dio salida cuando no corrió, o no enterarse nunca de que un resultado es incierto.
 
