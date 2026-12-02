@@ -8,12 +8,12 @@ Es el corte C de la hoja de ruta de `memory-recall` («Hoja de ruta: captura aut
 
 ## What Changes
 
-- **Tras cada turno completado** de la conversación (un mensaje, `/agent` o `/plan` por el agente, y el chat simple), el harness escribe **sin caja** una nota nueva en el vault: `projects/<proyecto>/sessions/AAAA-MM-DD-HHMMSS-harness-<id8>.md` si la sesión tiene proyecto, o `daily/AAAA-MM-DD-HHMMSS-harness-<id8>.md` si no. Una nota por turno, como el `Stop` del dueño, con su frontmatter (`type: session`, `machine`, `session_id`, `project_slug`, `created`, `updated`, `tags`) y los campos de procedencia del harness (`source: ai-harness`, `origin: capture`, `capture_id`, `turn`).
+- **Tras cada turno completado** de la conversación (un mensaje, `/agent` o `/plan` por el agente, y el chat simple), el harness escribe **sin caja** una nota nueva en el vault: `projects/<proyecto>/sessions/harness/AAAA-MM-DD-HHMMSS-harness-<id8>.md` si la sesión tiene proyecto, o `daily/harness/AAAA-MM-DD-HHMMSS-harness-<id8>.md` si no (una subcarpeta propia que los scripts del dueño no listan). Una nota por turno, como el `Stop` del dueño, con su frontmatter (`type: session`, `machine`, `session_id`, `project_slug`, `created`, `updated`, `tags`) y los campos de procedencia del harness (`source: ai-harness`, `origin: capture`, `capture_id`, `turn`).
 - **Qué lleva**: el mensaje de la persona (hasta 1 200 bytes), la respuesta (hasta 2 000 bytes) y una traza corta de acciones (herramientas usadas con su número, ficheros escritos en la carpeta de trabajo, órdenes corridas con su código de salida), hasta 1 200 bytes; la nota entera, como mucho 6 KiB. Nunca resultados de herramientas, ni el contenido de un adjunto, ni lo que una lectura devolvió.
 - **Qué nunca lleva**: líneas que parecen credenciales (retenidas con `harness/text/credential_lines.py`), credenciales de forma conocida (redactor), controles; todo el texto va inerte para Obsidian como el de `/remember`.
 - **Topes**: 100 capturas por sesión y 200 por día en este directorio de datos.
 - **Un solo camino de escritura nuevo**, nombrado y fijado por un test de estructura (como el portapapeles de `/copy`): el escritor del vault de siempre (`decisions.py`: temporal oculto exclusivo y enlace duro, nunca sustituye) gana `write_capture`, que solo escribe en esas dos carpetas, con nombres que elige el harness, sin seguir enlaces ni salir del vault.
-- **Datos, nunca órdenes**: una captura nunca es preferencia (no está en `Memoria-CC/`, no tiene fila en `memory_notes`, dice `origin: capture`); `memory.search` la muestra con la capa `captura`; las capturas de la sesión en curso no vuelven en su propio bloque del proyecto ni en su búsqueda (eco).
+- **Datos, nunca órdenes**: una captura nunca es preferencia (no está en `Memoria-CC/`, no tiene fila en `memory_notes`, dice `origin: capture`); `memory.search` la muestra con la capa `captura`; ninguna captura va en el bloque del proyecto, y las de la sesión en curso no vuelven en su búsqueda (eco).
 - **Interruptores**: `/capture off|on` por sesión (columna de `sessions`, migración 023), `HARNESS_MEMORY_CAPTURE=off` para todo; la línea `memory:` al abrir dice que los turnos se escriben en el vault (o por qué no), y `/status`, el panel y `/context` dicen el estado.
 - **Nunca rompe el turno**: un vault de solo lectura, una carpeta que es un enlace o un fallo cualquiera deja el turno como estaba y se dice **una vez** por conversación.
 
@@ -42,7 +42,7 @@ Es el corte C de la hoja de ruta de `memory-recall` («Hoja de ruta: captura aut
 
 ### Modified Capabilities
 
-Ninguna de `openspec/specs/`. Deltas sobre los changes sin archivar: `memory-recall` (una captura nunca es preferencia; las de la sesión en curso no van en su bloque del proyecto) y `memory-tools` (la capa `captura`; la búsqueda deja fuera las de la sesión en curso), en `specs/memory-recall/spec.md` y `specs/memory-tools/spec.md` de este change.
+Ninguna de `openspec/specs/`. Deltas sobre los changes sin archivar: `memory-recall` (una captura nunca es preferencia ni va en el bloque del proyecto) y `memory-tools` (la capa `captura`; la búsqueda deja fuera las de la sesión en curso), en `specs/memory-recall/spec.md` y `specs/memory-tools/spec.md` de este change.
 
 ## Impact
 

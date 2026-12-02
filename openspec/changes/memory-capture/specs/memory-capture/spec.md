@@ -9,18 +9,18 @@ Con un vault configurado, `HARNESS_MEMORY_MACHINE` válida, `HARNESS_MEMORY_CAPT
 
 #### Scenario: Un mensaje en una sesión de proyecto
 - **WHEN** en una sesión de `demo-alpha` la persona escribe una pregunta y el Mock responde sin plan
-- **THEN** el vault tiene un fichero más, en `projects/demo-alpha/sessions/`, y ninguno cambiado ni borrado
+- **THEN** el vault tiene un fichero más, en `projects/demo-alpha/sessions/harness/`, ninguno nuevo directamente en `projects/demo-alpha/sessions/`, y ninguno cambiado ni borrado
 
 #### Scenario: Tres turnos, tres notas
 - **WHEN** la persona hace tres preguntas seguidas en la misma sesión
 - **THEN** hay tres notas nuevas, con `turn` 1, 2 y 3
 
 ### Requirement: Dónde se escribe
-La nota SHALL llamarse `AAAA-MM-DD-HHMMSS-harness-<8 hexadecimales>.md` (fecha y hora locales) y SHALL estar en `projects/<proyecto>/sessions/` si la sesión tiene proyecto, o en `daily/` si no. Ningún texto de la persona, del modelo o del vault SHALL intervenir en la carpeta ni en el nombre.
+La nota SHALL llamarse `AAAA-MM-DD-HHMMSS-harness-<8 hexadecimales>.md` (fecha y hora locales) y SHALL estar en `projects/<proyecto>/sessions/harness/` si la sesión tiene proyecto, o en `daily/harness/` si no; nunca directamente en `sessions/` ni en `daily/`, que los scripts de `claude-memory-system` listan. Ningún texto de la persona, del modelo o del vault SHALL intervenir en la carpeta ni en el nombre.
 
 #### Scenario: Sin proyecto
 - **WHEN** una sesión sin proyecto completa un turno
-- **THEN** la nota nueva está directamente en `daily/` y su nombre acaba en `-harness-` y 8 hexadecimales seguidos de `.md`
+- **THEN** la nota nueva está directamente en `daily/harness/` y su nombre acaba en `-harness-` y 8 hexadecimales seguidos de `.md`
 
 #### Scenario: Un mensaje que nombra rutas
 - **WHEN** el mensaje dice `../../Memoria-CC/feedback_x.md`, `CON` y `.harness-x-capture.tmp`
@@ -38,11 +38,15 @@ La nota SHALL abrir con un frontmatter con `type: session`, `machine`, `session_
 - **THEN** la nota tiene solo `\n` como fin de línea y ningún `\r`
 
 ### Requirement: Qué se escribe de un turno
-La nota SHALL llevar el mensaje que la persona tecleó, la respuesta final que se le mostró y la traza de acciones: cada herramienta usada con su número de usos, la ruta de cada fichero que el agente escribió o editó en la carpeta de trabajo y las palabras de cada orden corrida con su código de salida. SHALL NOT llevar lo que devolvió ninguna herramienta, los argumentos de una lectura, ni el contenido de un fichero adjunto con `/file`.
+La nota SHALL llevar el mensaje que la persona tecleó, la respuesta final que se le mostró y la traza de acciones: cada herramienta usada con su número de usos, la ruta de cada fichero que el agente escribió o editó en la carpeta de trabajo y, de cada orden corrida, solo el nombre del programa (sin carpeta) con su código de salida. SHALL NOT llevar un argumento de una orden, lo que devolvió ninguna herramienta, los argumentos de una lectura, ni el contenido de un fichero adjunto con `/file`.
 
 #### Scenario: Un bucle que lee, escribe y corre
 - **WHEN** el agente lee `src/app.py`, crea `docs/todo.md` con caja aprobada, corre una orden aprobada que sale con 0 y responde
-- **THEN** la nota dice `workspace.read`, `workspace.write`, `workspace.run` con su número, `docs/todo.md` y la orden con `exit 0`, y no contiene ninguna línea de `src/app.py` ni de la salida de la orden
+- **THEN** la nota dice `workspace.read`, `workspace.write`, `workspace.run` con su número, `docs/todo.md` y el programa de la orden con `exit 0`, y no contiene ninguna línea de `src/app.py` ni de la salida de la orden
+
+#### Scenario: Una contraseña en los argumentos de una orden
+- **WHEN** el agente corre `docker login -u me -p Hunter2024` (o `sshpass -p`, `curl -u admin:…`, `redis-cli -a`, `htpasswd -b`, `aws configure set aws_secret_access_key …`)
+- **THEN** la traza dice `docker → exit 0` y `Hunter2024` no está en la nota
 
 #### Scenario: Un adjunto
 - **WHEN** la persona adjunta un fichero con `/file` y pregunta
@@ -54,6 +58,14 @@ Todo texto de la nota SHALL pasar por la limpieza de controles, el redactor de c
 #### Scenario: Una credencial en el mensaje y en la respuesta
 - **WHEN** el mensaje contiene `DB_PASSWORD=hunter2-sintetico` y la respuesta un token de forma conocida
 - **THEN** la nota no contiene ni el valor ni el token, y «Metadatos» cuenta lo retenido y lo enmascarado
+
+#### Scenario: Nombres en español
+- **WHEN** la respuesta tiene las líneas `contraseña: Hunter2024!`, `clave: Hunter2024`, `- clave_api=abc123def` y `la clave del éxito es la constancia`
+- **THEN** las tres primeras quedan retenidas y la última se escribe tal cual
+
+#### Scenario: Una regla con espacios
+- **WHEN** la respuesta tiene una línea `- - -`, `* * *` o `_ _ _`
+- **THEN** esa línea queda escapada en la nota
 
 #### Scenario: Envío apagado
 - **WHEN** con `/workspace send off` y un proveedor externo el agente lee un fichero con un canario
@@ -74,8 +86,19 @@ El mensaje SHALL ocupar como mucho 1 200 bytes, la respuesta 2 000 y la traza 1 
 - **WHEN** la sesión ya tiene 100 capturas escritas y completa otro turno
 - **THEN** no se escribe ninguna nota y la conversación dice `cap_session` una vez
 
+#### Scenario: Dos procesos en el tope
+- **WHEN** a la sesión le queda sitio para una captura y otro proceso cuenta mientras la primera se escribe
+- **THEN** el segundo ve la fila `pending` de la primera, acaba en `cap_session` y solo se escribe una nota
+
+### Requirement: Las capturas nunca ahogan al resto del vault
+La lectura del vault SHALL recorrer las carpetas de captura después de todas las demás notas y SHALL aceptar de ellas solo las 2 000 de nombre más alto; las demás SHALL contarse y no leerse, ninguna SHALL borrarse, y `memory.search` SHALL decir cuántas dejó fuera.
+
+#### Scenario: Veinte mil capturas
+- **WHEN** `daily/harness/` tiene 20 000 capturas
+- **THEN** todas las demás notas del vault siguen leídas, el recorrido no se trunca, se leen las 2 000 más recientes y las 20 000 siguen en el disco
+
 ### Requirement: Un turno que no se completó no deja nota
-Un turno incierto o fallido, un bucle parado o interrumpido SHALL NOT escribir nada en el vault.
+Un turno incierto o fallido, una respuesta leída solo en parte, un bucle parado o interrumpido SHALL NOT escribir nada en el vault.
 
 #### Scenario: Una caja rechazada
 - **WHEN** el agente propone una escritura y la persona la rechaza, y el bucle se para
@@ -85,8 +108,12 @@ Un turno incierto o fallido, un bucle parado o interrumpido SHALL NOT escribir n
 - **WHEN** el Mock responde que la solicitud quedó `uncertain`
 - **THEN** el vault no cambia
 
+#### Scenario: Una respuesta leída en parte
+- **WHEN** el proveedor avisa de que solo leyó parte de la respuesta, con el agente o en una pregunta simple
+- **THEN** la respuesta se muestra y el vault no cambia
+
 ### Requirement: Un único camino de escritura, confinado
-La captura SHALL escribir solo con el escritor del vault (fichero temporal oculto exclusivo y enlace duro, que nunca sustituye), solo en `projects/<proyecto>/sessions/` o `daily/` de la raíz real, y SHALL rechazar la escritura si alguna carpeta del camino es un enlace, una unión, no es una carpeta, tiene otras mayúsculas o sale de la raíz, sin escribir nada fuera.
+La captura SHALL escribir solo con el escritor del vault (fichero temporal oculto exclusivo y enlace duro, que nunca sustituye), solo en `projects/<proyecto>/sessions/harness/` o `daily/harness/` de la raíz real, y SHALL rechazar la escritura si alguna carpeta del camino es un enlace, una unión, no es una carpeta, tiene otras mayúsculas o sale de la raíz, sin escribir nada fuera.
 
 #### Scenario: La carpeta de sesiones es un enlace
 - **WHEN** `projects/demo-alpha/sessions` es un enlace simbólico a una carpeta fuera del vault y se completa un turno
@@ -95,6 +122,17 @@ La captura SHALL escribir solo con el escritor del vault (fichero temporal ocult
 #### Scenario: `daily` es un enlace a `Memoria-CC`
 - **WHEN** `daily` es un enlace a `Memoria-CC/` y una sesión sin proyecto completa un turno
 - **THEN** `Memoria-CC/` no cambia
+
+#### Scenario: `harness` es un enlace o tiene otras mayúsculas
+- **WHEN** `daily/harness` es un enlace a una carpeta fuera del vault, o existe `projects/demo-alpha/sessions/Harness`
+- **THEN** no se escribe nada y la captura acaba en `unsafe_target`
+
+### Requirement: El camino se comprueba otra vez antes de escribir
+El camino de la carpeta de captura SHALL comprobarse otra vez tras crear cada carpeta que faltaba y tras crear el temporal, antes de escribir en él un byte; si cambió, el temporal vacío SHALL borrarse y nada SHALL escribirse.
+
+#### Scenario: La carpeta cambia antes de escribir
+- **WHEN** la carpeta de captura se cambia por un enlace justo después de crear el temporal
+- **THEN** ningún byte de la nota se escribe fuera del vault y la captura acaba en `unsafe_target`
 
 ### Requirement: Dos conversaciones a la vez
 Dos conversaciones que capturan en el mismo vault SHALL escribir cada una su fichero completo; ninguna SHALL sustituir, cortar ni mezclar el de la otra.
@@ -130,7 +168,7 @@ Si la captura falla (vault ausente o de solo lectura, carpeta rechazada, sistema
 - **THEN** no se escribe nada y no se dice nada de captura
 
 ### Requirement: La persona sabe que se escribe
-Con un vault configurado, la línea `memory:` al abrir SHALL decir que cada turno completado se escribe en el vault sin preguntar y dónde, y cómo pararlo, o por qué no se escribe; `/status`, el panel y `/context` SHALL decir el estado.
+Con un vault configurado, la línea `memory:` al abrir SHALL decir que cada turno completado se escribe en el vault sin preguntar y dónde, y cómo pararlo, o por qué no se escribe; `/status`, el panel y `/context` SHALL decir el estado. SHALL NOT prometer una carpeta a la que no se escribirá.
 
 #### Scenario: Al abrir
 - **WHEN** se abre una conversación con vault y máquina configurados
@@ -140,8 +178,12 @@ Con un vault configurado, la línea `memory:` al abrir SHALL decir que cada turn
 - **WHEN** falta `HARNESS_MEMORY_MACHINE`
 - **THEN** la línea dice que los turnos no se escriben y por qué, y el vault no cambia tras una pregunta
 
+#### Scenario: La carpeta del proyecto falta
+- **WHEN** la carpeta `projects/demo-beta/` desaparece del vault durante una sesión de `demo-beta`
+- **THEN** `/status` dice `capture: off (the session's project has no folder projects/demo-beta/ in the vault)`, `/context` dice que los turnos no se escriben y por qué, ninguna línea nombra `projects/demo-beta/sessions/harness/` y el vault no recibe ninguna captura
+
 ### Requirement: Auditoría sin texto
-Cada intento de escribir (con vault, máquina e interruptores encendidos, y la carpeta del proyecto presente) SHALL dejar una fila en `memory_captures` con sesión, turno, día, estado, código, HMAC de la ruta y de los bytes y tamaño; ninguna columna SHALL guardar texto ni rutas en claro.
+Cada intento de escribir (con vault, máquina e interruptores encendidos, y la carpeta del proyecto presente) SHALL dejar una fila en `memory_captures` con sesión, turno, día, estado, código, HMAC de la ruta y de los bytes y tamaño; ninguna columna SHALL guardar texto, rutas ni órdenes en claro. La fila SHALL insertarse `pending` en la misma transacción que cuenta los topes, antes de escribir, y SHALL contar contra ellos hasta tomar su resultado.
 
 #### Scenario: La fila de una captura
 - **WHEN** se captura un turno con un canario en el mensaje
