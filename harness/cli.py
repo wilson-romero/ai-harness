@@ -10,6 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from harness import user_settings
 from harness.config import Settings
 from harness.core.answer_style import with_notice
 from harness.core.contracts import RequestStatus, Session
@@ -60,8 +61,20 @@ BROWSER_SHUTDOWN_S = 25.0
 WATCHDOG_MARGIN_S = 15.0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="main.py", description="ai-harness")
+def version() -> str:
+    """The installed version (pyproject.toml's, through the package's metadata)."""
+    from importlib.metadata import PackageNotFoundError
+    from importlib.metadata import version as installed
+
+    try:
+        return installed("ai-harness")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def build_parser(prog: str = "main.py") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description="ai-harness")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version()}")
     commands = parser.add_subparsers(dest="command", required=True)
 
     session = commands.add_parser("session", help="create and list sessions")
@@ -90,6 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
     copilot = commands.add_parser("copilot", help="Copilot Web: manual login")
     copilot_commands = copilot.add_subparsers(dest="copilot_command", required=True)
     copilot_commands.add_parser("login", help="open the dedicated Edge profile to sign in by hand")
+    # The same sign-in under a short name (installable command).
+    commands.add_parser("login", help="sign in to Copilot Web by hand (same as copilot login)")
 
     memory = commands.add_parser("memory", help="the local Markdown memory: read it, or remember a note after its approval")
     memory_commands = memory.add_subparsers(dest="memory_command", required=True)
@@ -143,14 +158,21 @@ def _utf8_output() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def run() -> int:
+    """The `ai-harness` command (pyproject.toml, [project.scripts])."""
+    return main(prog="ai-harness")
+
+
+def main(argv: Sequence[str] | None = None, prog: str = "main.py") -> int:
     _utf8_output()
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw and stdio_is_terminal():
         raw = ["chat"]  # at a console, the program alone opens the conversation (D1)
-    args = build_parser().parse_args(raw)
+    args = build_parser(prog).parse_args(raw)
     try:
-        return _run(args)
+        # Without HARNESS_DATA_DIR, the default data folder, for the time of this command only.
+        with user_settings.applied(os.environ, user_settings.home_folder()):
+            return _run(args)
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -172,7 +194,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "workspace":  # workspace-tools slice B1
         return run_workspace_command(args)
     settings = Settings.from_env(os.environ)
-    if args.command == "copilot":
+    if args.command in ("copilot", "login"):
         return _copilot_login(settings)
     if args.command == "memory":
         return _memory(args)

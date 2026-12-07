@@ -16,6 +16,19 @@ Un harness que da manos a un modelo web que solo sabe chatear: Microsoft 365 Cop
 | Aislado | El harness nunca dice que lo esté. Una escritura aprobada se escribe con tu cuenta. |
 | Privado frente al proveedor | Lo que el modelo lee (ficheros de la carpeta de trabajo, notas de la memoria, salida de las órdenes) **se envía al proveedor**. Con Copilot, sale de tu equipo. |
 
+## Instalar (una orden)
+
+Necesitas [uv](https://docs.astral.sh/uv/). Igual en macOS, Linux y Windows (PowerShell):
+
+```sh
+uv tool install git+https://github.com/wilson-romero/ai-harness@develop
+ai-harness --version
+```
+
+Si la terminal no encuentra `ai-harness`: `uv tool update-shell` y abre otra terminal. Para usarlo, entra en la carpeta de tu proyecto y escribe `ai-harness` (abre la conversación; sin nada más, con el Mock). Iniciar sesión en Copilot: `ai-harness login`. Actualizar: `uv tool upgrade ai-harness`.
+
+Los datos van a `~/ai-harness-data` si existe; si no, a `~/Library/Application Support/ai-harness` (macOS), `~/.local/share/ai-harness` (Linux) o `%LOCALAPPDATA%\ai-harness` (Windows). `HARNESS_DATA_DIR` sigue mandando.
+
 Versión: **0.3.0** (`pyproject.toml`). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
 
 **En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.3.0](#límites-conocidos-de-030) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)

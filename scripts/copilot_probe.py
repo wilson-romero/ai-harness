@@ -60,6 +60,7 @@ for _path in (ROOT, ROOT / "scripts"):
 from playwright.async_api import BrowserContext, ElementHandle, Locator, Page  # noqa: E402
 from playwright.async_api import Error as PlaywrightError  # noqa: E402
 
+from harness import user_settings  # noqa: E402
 from harness.browser.edge import EdgeLauncher, edge_version  # noqa: E402
 from harness.browser.login import recorded_ready_path  # noqa: E402
 from harness.browser.page_state import (  # noqa: E402
@@ -2846,7 +2847,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)  # anything extra is refused here, before a browser
     result = new_result(args.step)
     try:
-        settings = Settings.from_env(os.environ)
+        # change installable-command: the data folder and the address of the settings file,
+        # as `ai-harness` uses them, so the probe and the command share one data folder.
+        settings = Settings.from_env(user_settings.effective_environ(
+            os.environ, user_settings.home_folder()))
         probe = Probe(settings, settings.require_copilot_url(), settings.data_dir / MEASUREMENT_DIR,
                       session=getattr(args, "session", None),
                       questions=getattr(args, "questions", SPEED_QUESTIONS),
