@@ -4,7 +4,7 @@ Este runbook es para ti, Wilson, en tu equipo y con tu login. Nada de lo que hag
 
 Un solo camino: **`login` → `measure` → `login-state`**. La sonda encuentra sola los controles de Copilot; codegen solo hace falta si ella te pide un control concreto (anexo).
 
-**Sin clon del repo** (comando instalado): `ai-harness login` hace los tres pasos cuando aún no hay `ui.json` en la carpeta de datos. Abre Edge para que inicies sesión y pulses Enter, dice cuántos prompts fijos enviará la medición (hasta 18) y pregunta `[y/N]`; con `n` no mide nada y la sesión queda guardada. La sonda vive en `harness/probe/`; `scripts/copilot_probe.py` solo la llama, para los pasos sueltos de abajo.
+**Sin clon del repo** (comando instalado): `copilot_web` es el proveedor por defecto (el Mock solo con `HARNESS_PROVIDER=mock`), y la primera vez `ai-harness` (la conversación) hace lo mismo que `ai-harness login` antes de abrirse; si no termina con la medición, no se abre ni usa el Mock. `ai-harness login` hace los tres pasos cuando aún no hay `ui.json` en la carpeta de datos. Abre Edge para que inicies sesión y pulses Enter, dice cuántos prompts fijos enviará la medición (hasta 18) y pregunta `[y/N]`; con `n` no mide nada y la sesión queda guardada. La sonda vive en `harness/probe/`; `scripts/copilot_probe.py` solo la llama, para los pasos sueltos de abajo.
 
 ## Qué hace la sonda y qué no
 

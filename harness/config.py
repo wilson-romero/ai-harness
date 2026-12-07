@@ -14,6 +14,8 @@ from harness.core.errors import InvalidInput
 # A deep answer reasons before it writes: without a measured duration (the probe sends nothing
 # in deep mode), it gets three times the normal deadline by default (response-mode D6).
 DEEP_TIMEOUT_FACTOR = 3.0
+# Without HARNESS_PROVIDER, the real model (login-first-time); the Mock only when asked for.
+DEFAULT_PROVIDER = "copilot_web"
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,7 @@ class Settings:
                 )
         return cls(
             data_dir=data_dir,
-            provider=env.get("HARNESS_PROVIDER") or "mock",
+            provider=env.get("HARNESS_PROVIDER") or DEFAULT_PROVIDER,
             request_timeout_s=request_timeout_s,
             deep_timeout_s=deep_timeout_s,
             mock_behavior=env.get("HARNESS_MOCK_BEHAVIOR") or "ok",

@@ -18,29 +18,25 @@ Un harness que da manos a un modelo web que solo sabe chatear: Microsoft 365 Cop
 
 ## Instalar (una orden)
 
-Necesitas [uv](https://docs.astral.sh/uv/). Igual en macOS, Linux y Windows (PowerShell):
+Necesitas [uv](https://docs.astral.sh/uv/), Edge y una cuenta con Microsoft 365 Copilot. Igual en macOS, Linux y Windows (PowerShell). Entra en la carpeta de tu proyecto y escribe:
 
 ```sh
-uv tool install git+https://github.com/wilson-romero/ai-harness@v0.4.0
-ai-harness --version
+uv tool install git+https://github.com/wilson-romero/ai-harness
+ai-harness
 ```
 
-Si la terminal no encuentra `ai-harness`: `uv tool update-shell` y abre otra terminal. Para usarlo, entra en la carpeta de tu proyecto y escribe `ai-harness` (abre la conversación; sin nada más, con el Mock). Actualizar: `uv tool upgrade ai-harness`.
+La primera vez, `ai-harness` abre Edge: inicia sesión y vuelve a la terminal a pulsar **Enter**. Luego dice cuántos prompts de prueba fijos enviará para medir la página (hasta 18) y pregunta `y` o `n`. Con `y` mide (de 10 a 20 minutos, sin tocar la ventana) y abre la conversación con Copilot. Con `n` no abre nada y dice cómo seguir otro día (`ai-harness login`). Si la sesión caduca, `ai-harness login`.
 
-Con Copilot, en un equipo nuevo, dos líneas: la primera abre Edge para iniciar sesión y mide la página (una vez); la segunda pregunta a Copilot.
+Si la terminal no encuentra `ai-harness`: `uv tool update-shell` y abre otra terminal. Actualizar: `uv tool upgrade ai-harness`.
 
-macOS o Linux:
+**Para desarrollar o probar sin cuenta**, el Mock (un modelo de prueba sintético: nada sale del equipo):
 
 ```sh
-ai-harness login
-HARNESS_PROVIDER=copilot_web ai-harness
+HARNESS_PROVIDER=mock ai-harness
 ```
-
-Windows (PowerShell):
 
 ```powershell
-ai-harness login
-$env:HARNESS_PROVIDER = "copilot_web"; ai-harness
+$env:HARNESS_PROVIDER = "mock"; ai-harness
 ```
 
 Los datos van a `~/ai-harness-data` si existe; si no, a `~/Library/Application Support/ai-harness` (macOS), `~/.local/share/ai-harness` (Linux) o `%LOCALAPPDATA%\ai-harness` (Windows). `HARNESS_DATA_DIR` sigue mandando.
@@ -197,6 +193,8 @@ La carpeta de datos (la misma que arriba, en «Instalar») guarda el perfil de E
 
 ### Una vez por equipo: iniciar sesión y medir
 
+La primera vez lo hace `ai-harness` solo. También se puede hacer aparte:
+
 ```sh
 ai-harness login
 ```
@@ -209,19 +207,12 @@ Opcional, desde un clon del repo, para que cada pregunta vaya más rápida: `uv 
 
 La carpeta desde la que arrancas es la **carpeta de trabajo**: lo único que el modelo puede leer y cambiar. Cambia `~/mi-proyecto` por la tuya (no vale tu carpeta personal entera ni el repo del harness).
 
-macOS o Linux:
-
 ```sh
 cd ~/mi-proyecto
-HARNESS_PROVIDER=copilot_web ai-harness
+ai-harness
 ```
 
-Windows (PowerShell):
-
-```powershell
-cd $HOME\mi-proyecto
-$env:HARNESS_PROVIDER = "copilot_web"; ai-harness
-```
+(PowerShell: `cd $HOME\mi-proyecto` y `ai-harness`.) La pantalla de inicio dice `provider: copilot_web`; con el Mock añade que es un modelo de prueba sintético.
 
 Si una pregunta termina con `authentication_required`, la sesión de Copilot caducó: sal con `/exit`, ejecuta `ai-harness login` y vuelve a arrancar.
 
@@ -384,7 +375,7 @@ uv run python main.py history SESSION_ID
 
 ## Copilot Web
 
-Con `HARNESS_PROVIDER=copilot_web`, cada sesión pregunta a Microsoft Copilot Web en su propia conversación, a través de un Edge con un **perfil dedicado** (nunca tu Edge personal). Requisitos: Microsoft Edge instalado, haber ejecutado una vez `ai-harness login`, que inicia sesión y, la primera vez, mide la interfaz (`ui.json`). Los pasos, en [`docs/runbook/copilot.md`](docs/runbook/copilot.md).
+Con `copilot_web` (el proveedor por defecto: `HARNESS_PROVIDER` sin poner), cada sesión pregunta a Microsoft Copilot Web en su propia conversación, a través de un Edge con un **perfil dedicado** (nunca tu Edge personal). Requisitos: Microsoft Edge instalado, haber ejecutado una vez `ai-harness login`, que inicia sesión y, la primera vez, mide la interfaz (`ui.json`). Los pasos, en [`docs/runbook/copilot.md`](docs/runbook/copilot.md).
 
 ```sh
 export HARNESS_PROVIDER=copilot_web
@@ -1061,7 +1052,7 @@ Por variables de entorno (ver `.env.example`):
 | Variable | Por defecto | Para qué |
 |---|---|---|
 | `HARNESS_DATA_DIR` | `./data` | Dónde viven SQLite, los bloqueos, la clave de los HMAC de MCP (`keys/`), los logs de stderr de los servidores MCP (`logs/mcp/`) y, con Copilot, el perfil dedicado de Edge (`edge-profile/`) y `copilot/`. En macOS y Linux, lo que el harness crea ahí (la carpeta y las que le falten por encima, la base y sus `-wal`/`-shm`, `locks/` y sus ficheros, `copilot/login.json`) es solo de su dueño (`0700`/`0600`); lo que ya existía conserva sus permisos. En Windows esos modos no se usan: lo creado hereda los permisos de la carpeta y el harness no fija ninguna ACL. Debe ser un **disco local**: en una unidad de red los bloqueos de fichero no son fiables. No puede estar dentro de `HARNESS_VAULT_ROOT`. |
-| `HARNESS_PROVIDER` | `mock` | Proveedor de las sesiones nuevas: `mock` o `copilot_web`. |
+| `HARNESS_PROVIDER` | `copilot_web` | Proveedor de las sesiones nuevas: `copilot_web` (el modelo real) o `mock` (modelo de prueba sintético, para desarrollar y para los tests). |
 | `HARNESS_REQUEST_TIMEOUT_S` | `120` | Plazo de cada pregunta. Con Copilot cubre todo: esperar el navegador, arrancarlo, enviar y recibir la respuesta. La sonda propone un valor. |
 | `HARNESS_DEEP_REQUEST_TIMEOUT_S` | el triple de `HARNESS_REQUEST_TIMEOUT_S` | Plazo de una pregunta en modo `deep` (`/mode deep`, `ask --mode deep`), que razona antes de responder. No puede ser menor que `HARNESS_REQUEST_TIMEOUT_S`. Los estados no cambian: `timeout` si vence antes de enviar, `uncertain` después, sin reenvío. El triple es una cota sin medir: la sonda no envía en `deep`. Un paso de Skill conserva su propio plazo. |
 | `HARNESS_COPILOT_URL` | (vacía) | Dirección del chat de Copilot, la que se abre para una conversación nueva. Solo en tu `.env` local. |

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.config import Settings
-from harness.core.errors import UsageError
+from harness.core.errors import HarnessError, UsageError
 from harness.core.service import SessionService, parse_session_id
 from harness.memory.config import (
     ensure_data_dir_outside_vault,
@@ -148,6 +148,7 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
     if args.project is not None:
         validate_project_slug(args.project)
     settings = Settings.from_env(os.environ)
+    ensure_copilot_ready(settings)
     if args.project is not None:
         # Before the database is opened: it would be created inside the vault.
         ensure_data_dir_outside_vault(settings.data_dir, load_memory_settings(os.environ).vault_root)
@@ -174,6 +175,29 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
             return asyncio.run(run)
 
     return converse(args, settings, terminal, in_main, launch, launch is None)
+
+
+FIRST_RUN = ("First time with Copilot on this computer: Edge opens for you to sign in, then "
+             "you choose whether to measure the page with a few fixed test prompts; then the "
+             "conversation opens.")
+NOT_READY = ("Copilot is not ready on this computer (not signed in or not measured); nothing "
+             "was asked. To try again, run: ai-harness login")
+
+
+def ensure_copilot_ready(settings: Settings) -> None:
+    """login-first-time: the real provider without a measurement runs the first-time setup
+    (sign-in, then the measurement if the person agrees) before the conversation opens. If it
+    does not end with a measurement the conversation does not open: never the Mock instead."""
+    if settings.provider != "copilot_web":
+        return
+    from harness.providers.copilot_ui import measurement_path
+
+    if measurement_path(settings.data_dir).exists():
+        return
+    from harness.probe.first_time import first_time_login  # Playwright loads only here
+
+    if first_time_login(intro=FIRST_RUN) != 0 or not measurement_path(settings.data_dir).exists():
+        raise HarnessError(NOT_READY)
 
 
 def converse(args: argparse.Namespace, settings: Settings, terminal: ConversationTerminal,

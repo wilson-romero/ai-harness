@@ -1687,7 +1687,7 @@ def _lost() -> RemoteConversationLost:
 
 def _sign_in_needed() -> AuthenticationRequired:
     return AuthenticationRequired(
-        "Copilot asks to sign in again; nothing was sent. Run `main.py copilot login`, sign in "
+        "Copilot asks to sign in again; nothing was sent. Run `ai-harness login`, sign in "
         "in the Edge window, and ask again"
     )
 

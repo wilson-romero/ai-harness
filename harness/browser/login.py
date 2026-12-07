@@ -78,7 +78,7 @@ async def manual_login(settings: Settings, launcher: EdgeLauncher | None = None)
             if state is None or state is PageState.CLOSED:
                 raise NotSignedIn(
                     "the Edge window was closed, or the browser stopped, before Copilot was "
-                    "ready: not signed in. Run `copilot login` again and sign in in that window"
+                    "ready: not signed in. Run `ai-harness login` again and sign in in that window"
                 )
             if state is PageState.READY:
                 break

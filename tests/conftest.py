@@ -27,7 +27,8 @@ from tests.copilot_app import SyntheticCopilot
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS_VARS = [
     "HARNESS_DATA_DIR",
-    "HARNESS_PROVIDER",
+    # HARNESS_PROVIDER is not cleared here: every test starts with it set to the Mock
+    # (_isolated_environment), and clearing lists keep it so (the default is the real model).
     "HARNESS_REQUEST_TIMEOUT_S",
     "HARNESS_DEEP_REQUEST_TIMEOUT_S",
     "HARNESS_MOCK_BEHAVIOR",
@@ -60,6 +61,7 @@ HARNESS_VARS = [
 VAULT_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "vault-synthetic"
 # Where a test's default Copilot address points: a local port nothing listens on.
 NO_COPILOT_URL = "http://127.0.0.1:9/chat"
+TEST_PROVIDER = "mock"
 
 # Credentials of each known format, assembled at run time so that no versioned file contains
 # one. Keys are the redaction kinds.
@@ -97,6 +99,9 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
     for name in HARNESS_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HARNESS_TEST_HEADLESS", "1")
+    # The default provider is the real one (login-first-time): a test asks for it explicitly;
+    # the Mock reaches every process a test starts through this environment.
+    monkeypatch.setenv("HARNESS_PROVIDER", TEST_PROVIDER)
     # No test reaches a real data folder (the per-user one, or ~/ai-harness-data): XDG_DATA_HOME
     # wins on every system and reaches the processes a test starts; the home folder is a
     # function of this process, replaced here (a test starting `main.py` sets HARNESS_DATA_DIR,
@@ -345,6 +350,7 @@ def subprocess_env(data_dir: Path, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in HARNESS_VARS}
     env["HARNESS_DATA_DIR"] = str(data_dir)
     env["HARNESS_COPILOT_URL"] = NO_COPILOT_URL  # a separate process never gets the real default
+    env["HARNESS_PROVIDER"] = TEST_PROVIDER  # and never the real model unless a test says so
     env.update(extra)
     return env
 
