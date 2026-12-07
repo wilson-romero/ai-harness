@@ -94,6 +94,7 @@ from harness.mcp.plan_flow import (
 from harness.mcp.plan_prompt import build_catalogue, loop_instructions
 from harness.memory.context import new_nonce
 from harness.mcp.plan_run import PLAN_SKILL_NAME
+from harness.outcome import NOT_DONE, Outcome
 from harness.skills.approvals import Proposal, Terminal, Verdict, decide
 from harness.storage import repositories as repo
 from harness.storage.database import transaction
@@ -557,8 +558,8 @@ class _Loop:
             state = "expired"  # answered after the approval expired: it grants nothing
         self.record.consent(state, verdict.means, approval_hash)
         if state != "granted":
-            self.view.say(f"{self.tag}: the results were not approved to be sent ({state}); "
-                          "nothing was sent and the loop stops")
+            self.view.say(Outcome(f"{self.tag}: the results were not approved to be sent "
+                                  f"({state}); nothing was sent and the loop stops", NOT_DONE))
             raise _Stop("stopped", "send_not_approved")
         self.consented = True
         self.view.say(f"{self.tag}: approved; this turn goes to {self.provider_name} as shown, "

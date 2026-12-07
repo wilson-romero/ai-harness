@@ -528,7 +528,7 @@ def test_a_single_hung_step_ends_as_its_own_timeout(conn, data_dir, tmp_path, ha
     assert mcp.calls() == ["call get_project_metadata"]
     assert mcp.server.stopped()
     assert _plans(conn) == [("failed", "consumed", "code", "timeout", 1)]
-    assert "deadline" not in terminal.text.split("approved; running")[1]
+    assert "deadline" not in terminal.text.split("approved; starting")[1]
 
 
 def test_what_is_shown_of_the_results_is_bounded(conn, data_dir, mcp, monkeypatch):

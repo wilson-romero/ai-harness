@@ -50,6 +50,7 @@ from harness.shell.blocks import (
     DETAIL,
     KEEP_OPEN_TURNS,
     NOTICE,
+    OUTCOME,
     REPLY,
     RESULT,
     SKILL,
@@ -115,6 +116,7 @@ from harness.shell.clipboard import deliver as deliver_copy
 from harness.shell.palette import ROLES
 from harness.shell.palette import css_variables as palette_css
 from harness.shell.terminal import PanelState, ShellState, WaitInterrupted
+from harness.outcome import DONE, NOT_DONE, UNCERTAIN
 from harness.skills.approvals import ButtonPress
 from harness.text.safe_text import terminal_safe
 
@@ -190,6 +192,14 @@ STYLES: dict[str, str] = {
 # style with a background. No style of STYLES has one, and foreign text only ever gets a style
 # of STYLES, so no foreign text can look like it (collapsible-blocks D4).
 CHROME = f"bold {ROLES['fold-text']} on {ROLES['fold-fill']}"
+# outcome-always-visible: what became of an approval starts with its state in words, on the
+# fill of that state, and the block has a bar of the same colour. Like CHROME, these styles
+# have a background, which no style of STYLES has: no foreign text can look like them.
+OUTCOME_WORDS = {DONE: "done", NOT_DONE: "not done", UNCERTAIN: "uncertain"}
+OUTCOME_BADGE = {state: f"bold {ROLES['outcome-text']} on {ROLES[f'{name}-bar']}"
+                 for state, name in ((DONE, "done"), (NOT_DONE, "not-done"),
+                                     (UNCERTAIN, "uncertain"))}
+OUTCOME_CLASS = {DONE: "-done", NOT_DONE: "-not-done", UNCERTAIN: "-uncertain"}
 EXCERPT_STYLE = "italic"
 TYPED_MARK = "› "  # before an excerpt of what the person typed
 CLOSED = "▸"
@@ -242,8 +252,8 @@ def plain(text: str, style: str = "") -> Content:
 CORE_CALLS = frozenset({
     "bind_completion", "bind_state", "close_approval", "copy_shown", "exit", "open_approval",
     "open_session_picker",
-    "set_ready", "set_working", "show_approval_header", "show_folded", "show_panel",
-    "show_rows",
+    "set_ready", "set_working", "show_approval_header", "show_folded", "show_outcome",
+    "show_panel", "show_rows",
 })
 
 
@@ -344,6 +354,10 @@ class TuiTerminal:
         if any(_is_foreign(row) for row in rows):
             self._label = None
         self._post("show_rows", rows, label)
+
+    def show_outcome(self, rows: list[Row], state: str) -> None:
+        """What became of an approval (outcome-always-visible): a block of its own."""
+        self._post("show_outcome", rows, state)
 
     def copy_shown(self, which: str) -> None:
         """`/copy` (shell-tui D7, revised): the screen copies what it shows."""
@@ -770,6 +784,38 @@ class NoticeBlock(FoldBlock):
         return Content.assemble(content, "\n", (hidden_footer(hidden), CHROME))
 
 
+class OutcomeBlock(FoldBlock):
+    """What became of an approval (outcome-always-visible): the harness's lines of an
+    `Outcome`, after the words of its state on that state's fill, in a block with a bar of
+    the same colour. Never folded, never joined to another block, never selectable: it is on
+    the screen whole as soon as it arrives. Only `show_outcome` makes one, and only the core
+    calls it, with an `Outcome` the harness built: no foreign text is ever drawn here."""
+
+    def __init__(self, rows: list[Row], *, state: str,
+                 height_of: HeightOf | None = None) -> None:
+        self.state = state
+        super().__init__(rows, kind=OUTCOME, who="outcome", preview=UNCUT,
+                         classes=f"harness outcome {OUTCOME_CLASS[state]}", height_of=height_of)
+
+    @property
+    def toggleable(self) -> bool:
+        return False
+
+    def set_fold(self, fold: Fold, *, manual: bool) -> None:  # noqa: ARG002 - never folds
+        return
+
+    def on_resize(self) -> None:
+        """Laid out (review of #87): when this is the outcome the pane holds, it goes to it."""
+        self.app._place_held()  # type: ignore[attr-defined]
+
+    def summary(self) -> Content:
+        return self.body(self.total)
+
+    def body(self, count: int) -> Content:
+        return Content.assemble((f" {OUTCOME_WORDS[self.state]} ", OUTCOME_BADGE[self.state]),
+                                " ", rows_content(self.rows[:count]))
+
+
 class Turn(Vertical):
     """A turn of the conversation (collapsible-blocks D2): the line the person sent (none for
     what was shown before the first one) and the blocks shown after it. Closed, the turn is
@@ -820,17 +866,22 @@ class Turn(Vertical):
         """The lines a turn's state is read from: the harness's own alerts and skill steps,
         never a block that can carry a vault path or a listing (review 2026-11-27)."""
         return [row_text(row) for block in self.items
-                if not block.foreign and block.kind in (ALERT, SKILL, RESULT)
+                if not block.foreign and block.kind in (ALERT, SKILL, RESULT, OUTCOME)
                 for row in block.rows]
+
+    def _outcomes(self) -> tuple[str, ...]:
+        """The states of the outcomes of its approvals (outcome-always-visible)."""
+        return tuple(block.state for block in self.items if isinstance(block, OutcomeBlock))
 
     @property
     def has_alert(self) -> bool:
-        return turn_has_alert(self._state_lines())
+        return turn_has_alert(self._state_lines(), self._outcomes())
 
     def refresh_summary(self) -> None:
         harness = self._state_lines()
         replies = [block for block in self.items if block.kind == REPLY]
-        state = turn_state(harness, bool(replies), any(b.truncated for b in self.items))
+        state = turn_state(harness, bool(replies), any(b.truncated for b in self.items),
+                           self._outcomes())
         who = turn_who(self.line, replies[-1].who if replies else None)
         words = f"{who} · {plural(self.total(), 'line')} · {state}"
         if self.line is not None:
@@ -1863,6 +1914,12 @@ class HarnessApp(App[int]):
            background: $you-fill; }
     .harness { color: $chrome-muted; margin: $row 0 0 0; padding: 0 $space-2; }
     Screen.-short .harness, .harness.-lead { margin: 0; }
+    /* outcome-always-visible: what became of an approval, on the text column like a
+       person's message (a bar and the inset), in the colour of its state. */
+    .harness.outcome { color: $foreground; padding: 0 $inset; }
+    .harness.outcome.-done { border-left: thick $done-bar; }
+    .harness.outcome.-not-done { border-left: thick $not-done-bar; }
+    .harness.outcome.-uncertain { border-left: thick $uncertain-bar; }
     .foreign { margin: $row 0 0 0; padding: 0 $inset; border: round $foreign-frame;
                border-title-color: $foreign-frame; border-title-style: bold;
                border-subtitle-color: $fold-text; border-subtitle-background: $fold-fill;
@@ -1950,6 +2007,9 @@ class HarnessApp(App[int]):
         self._session_log: SessionLog | None = None
         self.selected: Turn | FoldBlock | None = None
         self._arriving: FoldBlock | None = None  # the newest reply the pane is placing (D6)
+        # outcome-always-visible, review of #87: the turn's first outcome not done (an
+        # uncertain one first), which what arrives after it in the same turn never moves away.
+        self._held: OutcomeBlock | None = None
         # The text width inside a foreign block (reply-rendering D1), measured on every resize;
         # until the first, that of an 80-column terminal.
         self.foreign_width = 80 - 2 * spacing.EDGE - FOREIGN_FRAME
@@ -2096,6 +2156,9 @@ class HarnessApp(App[int]):
         # The footer says how much is below whenever the pane moves (reply-rendering D6).
         self.watch(log, "scroll_y", lambda: self._show_below(), init=False)
         self.watch(log, "max_scroll_y", lambda: self._show_below(), init=False)
+        # Review of #87: the pane's content size is the reactive that changes once what
+        # arrived is laid out (`max_scroll_y` is a property, never watched in fact).
+        self.watch(log, "virtual_size", self._content_grew, init=False)
         self.query_one(PromptInput).focus()
         self.set_interval(TICK_S, self._tick)
         self.core = threading.Thread(target=self._run_core, name="conversation", daemon=True)
@@ -2143,17 +2206,51 @@ class HarnessApp(App[int]):
         up to read; sending a line or switching session always goes to the end."""
         log = self._log()
         if force:  # checked first: a line sent while browsing goes to the end too
+            self._held = None
             self._arriving = None  # a reply not placed yet no longer moves the pane
             log.anchor()
             return
-        if self._following():
+        if self._holding():
+            # Review of #87: what arrives after an outcome not done, in its turn, is laid out
+            # below it and never moves it away (`_place_held`).
+            self._place_held()
+        elif self._following():
             log.anchor()
+
+    def _content_grew(self) -> None:
+        self._place_held()
+        self._show_below()
 
     def _following(self) -> bool:
         """Whether new output may move the pane: the person is not browsing the blocks and
         has not scrolled up to read."""
         log = self._log()
-        return not self.query_one(PromptInput).browsing and log.scroll_y >= log.max_scroll_y - 1
+        return not self._holding() and not self.query_one(PromptInput).browsing and \
+            log.scroll_y >= log.max_scroll_y - 1
+
+    def _holding(self) -> bool:
+        """Whether the pane keeps an outcome not done of the newest turn in view."""
+        held = self._held
+        return held is not None and held.is_attached and held in self._turn().items
+
+    def _place_held(self) -> None:
+        """Keep the held outcome in view. While it is the newest block of its turn, or not
+        laid out yet, the pane stays anchored to its end, which keeps the end in view through
+        every layout. Once something follows it and it is laid out, the pane lets go of the
+        end and puts the outcome's first line at the top (or as near as the end allows); what
+        arrives later does not move it, and the footer counts it. Called as it arrives, as
+        anything else of its turn arrives, on its own Resize and as the content grows: never
+        from a callback scheduled for later."""
+        if not self._holding():
+            return
+        held = self._held
+        assert held is not None
+        log = self._log()
+        if self._turn().items[-1] is held or held.outer_size.height == 0:
+            log.anchor()
+            return
+        log.release_anchor()
+        log.scroll_to_widget(held, animate=False, top=True, immediate=True)
 
     def _show_start(self, block: FoldBlock, waited: int = 0) -> None:
         """A reply just laid out: whole in the pane, the end in view as before; taller than
@@ -2274,6 +2371,25 @@ class HarnessApp(App[int]):
                              folded=(summary, one_line(excerpt)))
         turn.add(block)
         self._follow()
+
+    def show_outcome(self, rows: list[Row], state: str) -> None:
+        """What became of an approval (outcome-always-visible): a block of its own, never
+        folded and never joined to the block of the box's notice, and the pane goes to its
+        end so that it is on the screen as it arrives."""
+        turn = self._turn()
+        block = OutcomeBlock(rows, state=state, height_of=self._height_of(False))
+        turn.add(block)
+        # Review of #87: an outcome not done stays in view until the turn ends, and an
+        # uncertain one before any other; a later outcome of the same turn never hides it.
+        outcomes = [item for item in turn.items if isinstance(item, OutcomeBlock)]
+        held = next((item for item in outcomes if item.state == UNCERTAIN), None) or \
+            next((item for item in outcomes if item.state == NOT_DONE), None)
+        if held is None:
+            self._follow(force=True)
+            return
+        self._arriving = None
+        self._held = held
+        self._place_held()
 
     def show_rows(self, rows: list[Row], label: str | None) -> None:
         """Consecutive rows of one kind make one block: harness rows a plain block, foreign
@@ -2460,10 +2576,13 @@ class HarnessApp(App[int]):
         elif what == "edge" and items:
             self._select(items[-1] if args[0] else items[0])
             if args[0]:
+                self._held = None  # the person goes to the end: the pane follows again
                 self._log().scroll_end(animate=False)
         elif what == "edge":
+            self._held = None
             self._log().scroll_end(animate=False)
         elif what == "latest":
+            self._held = None
             if self.query_one(PromptInput).browsing and items:
                 self._select(items[-1], scroll=False)
             self._log().anchor()  # and it follows what arrives again

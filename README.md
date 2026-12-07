@@ -1,26 +1,381 @@
 # ai-harness
 
-Copiloto de arquitectura que se ejecuta en local. Mantiene varias conversaciones persistentes con un proveedor de lenguaje, lee una segunda memoria en Markdown, ejecuta Skills declarativos y llama a herramientas de solo lectura de servidores MCP. En cortes posteriores usará Microsoft Copilot Web y Enterprise Architect.
+Un harness que da manos a un modelo web que solo sabe chatear: Microsoft 365 Copilot Web, manejado a través de Edge.
 
-**Es un proyecto educativo:** sirve para aprender a construir un harness, no está pensado para uso en producción. Se ejercita solo con prompts sintéticos y no guarda contenido real. Quien lo use para automatizar un servicio real es responsable de cumplir las condiciones de uso de ese servicio.
+- **El modelo propone, el harness ejecuta.** El modelo no toca nada: pide leer, escribir o ejecutar, y el harness lo hace.
+- **Leer y buscar no piden permiso.** Lo que el modelo lee de tu carpeta de trabajo (o de tu segunda memoria) va al proveedor sin preguntar.
+- **Escribir y ejecutar siempre preguntan.** Antes, el harness enseña el contenido exacto (el diff, las palabras de la orden) y espera tu aprobación.
+- Funciona en una terminal, en local, con conversaciones que se guardan. Sin red y sin cuenta, con un proveedor de prueba (el Mock).
+- **Es un proyecto educativo:** sirve para aprender a construir un harness, no está pensado para producción. Quien lo use con un servicio real es responsable de cumplir sus condiciones de uso.
 
-Estado (revisado el 2026-11-27, `develop`): en `develop` están la conversación a pantalla completa ([Conversación](#conversación)), el proveedor de **Copilot Web** con `/mode` ([Copilot Web](#copilot-web)), la memoria del proyecto, los Skills con aprobación, la pasarela MCP de solo lectura ([Herramientas MCP](#herramientas-mcp)) y `/plan`, un plan de lecturas que la persona aprueba por su hash. Copilot Web se ha probado contra la página real solo en macOS y con una cuenta de prueba; faltan las demos de los cortes, la medición de `/plan` con Copilot real y la prueba en Windows. Enterprise Architect está en pausa. La única escritura del harness en la memoria es una nota de decisión nueva en `Decisiones/`, después de una aprobación humana (ver [Skills de arquitectura](#skills-de-arquitectura)). Qué se construye y en qué orden: [`docs/plan/2026-11-27-plan-por-hitos.md`](docs/plan/2026-11-27-plan-por-hitos.md).
+**Lo que NO es:**
+
+| No es | Qué significa para ti |
+|---|---|
+| Un sandbox | Una orden aprobada corre **con tu usuario**: puede leer, cambiar y borrar tus ficheros y usar la red. El harness enseña la orden exacta y espera; no aísla nada. |
+| Aislado | El harness nunca dice que lo esté. Una escritura aprobada se escribe con tu cuenta. |
+| Privado frente al proveedor | Lo que el modelo lee (ficheros de la carpeta de trabajo, notas de la memoria, salida de las órdenes) **se envía al proveedor**. Con Copilot, sale de tu equipo. |
+
+Versión: **0.3.1** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
+
+**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.3.1](#límites-conocidos-de-031) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
 
 ## Requisitos
 
-- [uv](https://docs.astral.sh/uv/). Python 3.14 lo instala uv.
-- macOS o Windows. Enterprise Architect (cortes 5 a 7) solo funcionará en Windows.
+| Qué | Para qué | Cómo se instala |
+|---|---|---|
+| git | Descargar el código | macOS: `xcode-select --install` · Windows: `winget install --id Git.Git -e --source winget` · Debian/Ubuntu: `sudo apt-get install git` |
+| uv | Instala Python y las dependencias | macOS/Linux: `curl -LsSf https://astral.sh/uv/install.sh \| sh` · Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` |
+| Python 3.14 | Lo que corre el harness (`requires-python = ">=3.14,<3.15"`) | No hace falta instalarlo: `uv sync` lo descarga solo. |
+| Microsoft Edge | **Solo** para el proveedor de Copilot | Windows ya lo trae. macOS: el instalador normal de [microsoft.com/edge](https://www.microsoft.com/edge). No ejecutes `playwright install`: sobrescribe el Edge del sistema. |
 
-## Instalación
+Después de instalar uv, **cierra la terminal y abre otra**, para que encuentre la orden `uv`.
+
+Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-031)) y Linux (solo los tests automáticos).
+
+## Instalar en un equipo nuevo
+
+El código va en `~/ai-harness` (tu carpeta personal). Copia el bloque de tu sistema entero.
+
+macOS o Linux (Terminal):
 
 ```sh
+cd ~
+git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git
+cd ~/ai-harness
 uv sync --locked
-uv run pytest
+uv run python main.py --help
 ```
+
+Windows (PowerShell):
+
+```powershell
+cd $HOME
+git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git
+cd $HOME\ai-harness
+uv sync --locked
+uv run python main.py --help
+```
+
+Qué ves: git avisa de `detached HEAD` (es normal con una versión fija), uv instala Python 3.14 y las dependencias, y la ayuda empieza por `usage: main.py [-h]`.
+
+**Qué versión elegir:**
+
+| Quieres | Orden de `git clone` |
+|---|---|
+| La versión publicada 0.3.1 (recomendado) | `git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git` |
+| La última versión publicada, sea cual sea | `git clone https://github.com/wilson-romero/ai-harness.git` (la rama `main`) |
+| Lo que está en desarrollo, aún sin publicar | `git clone --branch develop https://github.com/wilson-romero/ai-harness.git` |
 
 `--locked` instala exactamente lo que fija `uv.lock` y falla si el lock no corresponde a `pyproject.toml`, en lugar de reescribirlo.
 
-## Uso
+Para pasar más tarde a otra versión (aquí, una futura `vX.Y.Z`), dentro de `~/ai-harness`:
+
+```sh
+git fetch --tags
+git switch --detach vX.Y.Z
+uv sync --locked
+```
+
+## Primera prueba sin red ni cuenta: el Mock (2 minutos)
+
+El Mock es el proveedor de prueba: no abre Edge, no usa la red y contesta con respuestas escritas de antemano. Las cajas, la orden de pruebas, la edición de `calc.py` y `/undo` son reales; lo único de mentira son las respuestas del modelo.
+
+Tres carpetas, cada una fuera de las otras: el código (`~/ai-harness`), una carpeta de ejemplo (`~/demo-calc`) y una carpeta de datos de prueba (`~/ai-harness-demo-data`). Si la carpeta de datos estuviera dentro de la de ejemplo, el harness rechazaría la carpeta de ejemplo.
+
+macOS o Linux (en una terminal nueva):
+
+```sh
+cd ~
+uv run --project ~/ai-harness python ~/ai-harness/scripts/make_demo_folder.py ~/demo-calc --mock-responses ~/demo-calc-mock.json
+cd ~/demo-calc
+export HARNESS_DATA_DIR="$HOME/ai-harness-demo-data"
+export HARNESS_PROVIDER=mock
+export HARNESS_MOCK_RESPONSES="$HOME/demo-calc-mock.json"
+uv run --project ~/ai-harness python ~/ai-harness/main.py chat --plain
+```
+
+Windows (PowerShell, en una ventana nueva):
+
+```powershell
+cd $HOME
+uv run --project $HOME\ai-harness python $HOME\ai-harness\scripts\make_demo_folder.py $HOME\demo-calc --mock-responses $HOME\demo-calc-mock.json
+cd $HOME\demo-calc
+$env:HARNESS_DATA_DIR = "$HOME\ai-harness-demo-data"
+$env:HARNESS_PROVIDER = "mock"
+$env:HARNESS_MOCK_RESPONSES = "$HOME\demo-calc-mock.json"
+uv run --project $HOME\ai-harness python $HOME\ai-harness\main.py chat --plain
+```
+
+`--plain` es la conversación en texto plano: cada caja se aprueba tecleando un código. Sin `--plain` se abre la pantalla completa, con botones (ver [Aspecto](#aspecto)).
+
+Dentro, escribe estas líneas **tal cual**, una cada vez (el Mock busca estas palabras exactas para elegir su respuesta):
+
+| Escribe | Qué pasa |
+|---|---|
+| `/output concise` | Menos texto en pantalla. |
+| `lee calc.py y test_calc.py y dime en dos frases qué hacen` | Lee los dos ficheros **sin caja** y responde. |
+| `corre las pruebas con python3 -m unittest` | Caja `Run approval requested` con la orden palabra por palabra. Apruebas: una prueba falla. |
+| `arregla average en calc.py` | Caja `Edit approval requested` con el diff exacto. Apruebas: se escribe. |
+| `corre las pruebas otra vez` | Otra caja de orden. Apruebas: las tres pruebas pasan. |
+| `/undo` | Caja `Undo approval requested` con el diff de vuelta. Apruebas: `calc.py` vuelve a como estaba. |
+| `/exit` | Sales. |
+
+**Cómo se aprueba una caja:** al final de la caja hay una línea `hash:` con un código largo. Teclea sus **8 primeros caracteres** y pulsa Enter. Para rechazar: `n` y después la palabra `reject`.
+
+**Qué ves después de aprobar:** siempre una línea que dice qué pasó, y es lo último que se dice de esa aprobación. En la pantalla completa es un bloque propio que **nunca se pliega**: empieza con `done` (hecho), `not done` (no hecho) o `uncertain` (puede que sí, puede que no: dice qué mirar). Con una orden, su salida va antes y el resultado debajo. En un plan con varios resultados, el primero `uncertain` (o, si no hay, el primero `not done`) se queda a la vista.
+
+Lo que se vio al ejecutarlo con la versión 0.3.1 en macOS el 2026-12-02, en `--plain` (líneas recortadas; los códigos cambian cada vez):
+
+```text
+provider: mock
+> lee calc.py y test_calc.py y dime en dos frases qué hacen
+| calc.py define add y average; average divide la suma entre 2 en lugar de entre el número de valores. …
+> corre las pruebas con python3 -m unittest
+Type the first 8 characters of the hash to approve, or n to reject: 82d32d6b
+run: approved; starting python3 -m unittest in ., 120 s at most (Ctrl+C stops it and ends its process group)
+| | FAILED (failures=1)
+ran: python3 -m unittest: exit 1 in 0.1 s; its process group was ended; a program that left the group is not tracked; its output is above (foreign text)
+> arregla average en calc.py
+Type the first 8 characters of the hash to approve, or n to reject: cbed5d4d
+written: step 1 of 1 (e): workspace.edit calc.py, sha256 c2fe9ab09324, 186 bytes
+> corre las pruebas otra vez
+Type the first 8 characters of the hash to approve, or n to reject: e5e067c0
+run: approved; starting python3 -m unittest in ., 120 s at most (Ctrl+C stops it and ends its process group)
+| | OK
+ran: python3 -m unittest: exit 0 in 0.1 s; its process group was ended; a program that left the group is not tracked; its output is above (foreign text)
+| Las tres pruebas pasan.
+> /undo
+Type the first 8 characters of the hash to approve, or n to reject: 970a2562
+undone: calc.py, back to sha256 f59839e2e826, 175 bytes
+> /exit
+leaving the conversation
+```
+
+En `--plain` no hay etiqueta de color: la línea es la misma (`ran:`, `written:`, `undone:`). En la pantalla completa, esas mismas líneas llevan delante `done`.
+
+Para repetirla, usa nombres nuevos: el script no pisa una carpeta con ficheros ni un fichero de respuestas que ya existe (`~/demo-calc-2` y `~/demo-calc-2-mock.json`, también en `HARNESS_MOCK_RESPONSES`).
+
+Las variables `export` (o `$env:`) duran lo que dura esa terminal. Para pasar a Copilot, **abre una terminal nueva**.
+
+El guion largo, con qué contar en cada paso y qué hacer si algo sale mal: [`docs/demo/mvp-5-minutos.md`](docs/demo/mvp-5-minutos.md).
+
+## Con Copilot
+
+Necesitas Edge y una cuenta con acceso a Microsoft 365 Copilot. El harness abre Edge con un **perfil dedicado** (nunca tu Edge personal) y escribe en la página por ti. El detalle, los mensajes de error y lo que se guarda: [`docs/runbook/copilot.md`](docs/runbook/copilot.md).
+
+La carpeta de datos (`~/ai-harness-data`) guarda el perfil de Edge con tu sesión y la medición de la página. Va **fuera** del repo y de carpetas sincronizadas, en un disco local. Si en tu empresa entras a Copilot por otra dirección, cambia la de `HARNESS_COPILOT_URL` (siempre la ruta del chat, no la raíz del host).
+
+### Una vez por equipo: iniciar sesión y medir la página
+
+macOS o Linux:
+
+```sh
+cd ~/ai-harness
+export HARNESS_DATA_DIR="$HOME/ai-harness-data"
+export HARNESS_COPILOT_URL='https://copilot.cloud.microsoft/chat'
+uv run python scripts/copilot_probe.py login
+uv run python scripts/copilot_probe.py measure
+uv run python scripts/copilot_probe.py login-state
+```
+
+Windows (PowerShell):
+
+```powershell
+cd $HOME\ai-harness
+$env:HARNESS_DATA_DIR = "$HOME\ai-harness-data"
+$env:HARNESS_COPILOT_URL = 'https://copilot.cloud.microsoft/chat'
+uv run python scripts/copilot_probe.py login
+uv run python scripts/copilot_probe.py measure
+uv run python scripts/copilot_probe.py login-state
+```
+
+| Paso | Qué haces tú |
+|---|---|
+| `login` | Se abre Edge. Inicias sesión (cuenta, contraseña, MFA). A «¿Mantener la sesión iniciada?» responde **Sí**. Cuando veas Copilot listo, vuelve a la terminal y pulsa **Enter**. |
+| `measure` | Nada: no toques esa ventana. Envía prompts sintéticos fijos (hasta 18) y tarda de 10 a 20 minutos. |
+| `login-state` | Nada: abre un perfil vacío, sin enviar nada, y escribe `ui.json`. |
+
+Opcional, para que cada pregunta vaya más rápida (27 envíos sintéticos; la sonda los cuenta y espera Enter antes de enviar): `uv run python scripts/copilot_probe.py speed`. Después, añade `HARNESS_COPILOT_REUSE_TAB=on` al arrancar (runbook, «Velocidad de cada pregunta»).
+
+### Cada vez: arrancar en la carpeta de tu proyecto
+
+La carpeta desde la que arrancas es la **carpeta de trabajo**: lo único que el modelo puede leer y cambiar. Cambia `~/mi-proyecto` por la tuya (no vale tu carpeta personal entera ni el repo del harness).
+
+macOS o Linux:
+
+```sh
+cd ~/mi-proyecto
+export HARNESS_DATA_DIR="$HOME/ai-harness-data"
+export HARNESS_COPILOT_URL='https://copilot.cloud.microsoft/chat'
+export HARNESS_PROVIDER=copilot_web
+uv run --project ~/ai-harness python ~/ai-harness/main.py chat
+```
+
+Windows (PowerShell):
+
+```powershell
+cd $HOME\mi-proyecto
+$env:HARNESS_DATA_DIR = "$HOME\ai-harness-data"
+$env:HARNESS_COPILOT_URL = 'https://copilot.cloud.microsoft/chat'
+$env:HARNESS_PROVIDER = "copilot_web"
+uv run --project $HOME\ai-harness python $HOME\ai-harness\main.py chat
+```
+
+Si una pregunta termina con `authentication_required`, la sesión de Copilot caducó. Sal con `/exit`, ejecuta esto en la misma terminal y vuelve a arrancar:
+
+```sh
+uv run --project ~/ai-harness python ~/ai-harness/main.py copilot login
+```
+
+(En PowerShell: `uv run --project $HOME\ai-harness python $HOME\ai-harness\main.py copilot login`.)
+
+Estas órdenes de Copilot no se ejecutaron al escribir esta página (abren la página real); salen del runbook y sus nombres se comprobaron en el código.
+
+## Qué puedes hacer dentro
+
+Escribe lo que quieras y pulsa Enter: eso va al modelo, que puede leer la carpeta de trabajo y proponer cambios u órdenes, cada uno con su caja. Una línea que empieza por `/` es un comando del harness y **nunca** se envía al proveedor (para preguntar algo que empieza por `/`, escribe `//`). `/help` da esta misma lista en la terminal.
+
+| Comando | Qué hace |
+|---|---|
+| `/help` | Lista los comandos. |
+| `/status` | Sesión, proyecto, proveedor y última petición. |
+| `/new [--project SLUG] [NOMBRE]` | Pasa a una sesión nueva. |
+| `/sessions` | Lista numerada de sesiones. |
+| `/resume N\|ID` | Pasa a la sesión N de la última `/sessions`, o a la sesión ID. |
+| `/history` | El historial de esta sesión. |
+| `/memory TÉRMINOS` | Busca en la memoria (del proyecto de la sesión, si tiene). |
+| `/context` | El bloque de memoria que se envía con cada pregunta de esta sesión. |
+| `/remember [--type TIPO] [--project SLUG\|--global] TEXTO` | Guarda TEXTO como nota nueva de la memoria, después de que apruebes la nota entera. |
+| `/recall [on\|off\|prefs on\|off]` | Qué de la memoria va al proveedor en esta sesión: todo, o solo tus preferencias. No envía nada. |
+| `/capture [on\|off]` | Si cada turno completado se escribe en el vault, sin preguntar. No envía nada. |
+| `/curate [now]` | Los resúmenes de sesiones cerradas que el harness escribe en el vault; `now` los hace ya. No envía nada. |
+| `/skill NOMBRE [CLAVE=VALOR …] [--file CLAVE=RUTA …]` | Ejecuta un Skill en esta sesión. |
+| `/file RUTA` | Adjunta un fichero de texto a la siguiente pregunta (no se guarda). |
+| `/plan [--box] PREGUNTA` | Modo plan: el modelo lee (lo leído va al proveedor) y dice qué haría; no escribe nada. |
+| `/agent [--box] PREGUNTA` | Lo mismo que escribir la pregunta; `--box` pide caja para cada plan. |
+| `/workspace [RUTA\|off\|send on\|off]` | La carpeta de trabajo; `send off` deja de enviar lo leído. |
+| `/undo` | Devuelve el último fichero que editó el agente en esta sesión, con su caja. Un solo nivel; nunca borra un fichero creado. |
+| `/run [--cwd DIR] [--timeout S] PROGRAMA [ARG …]` | Ejecuta una orden en la carpeta de trabajo, después de aprobar sus palabras exactas. Sin shell y sin sandbox. |
+| `/detail [N]` | Muestra entero el texto plegado N (el último, sin N). No envía nada. |
+| `/output [concise\|normal\|explain]` | Cuánto enseña la sesión de su trabajo. No envía nada. |
+| `/mode [auto\|quick\|deep]` | El modo de respuesta de la sesión (Copilot). No envía nada. |
+| `/copy [all\|file]` | Copia al portapapeles la última respuesta (`all`: toda la conversación; `file`: a un fichero). |
+| `/exit` | Sale (también Ctrl+D; en Windows, Ctrl+Z e Intro). |
+
+Basta el principio de un nombre si solo un comando empieza así (`/sk` es `/skill`). `/plan`, `/agent`, `/undo` y `/run` se escriben enteros. Ctrl+C interrumpe una pregunta en curso y nunca la reenvía.
+
+**Ejemplo: los cinco pasos** (los de la [primera prueba](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos); con Copilot puedes escribirlos con tus palabras):
+
+1. **Leer:** `lee calc.py y test_calc.py y dime en dos frases qué hacen`. El modelo propone un plan de lecturas; corren sin caja.
+2. **Correr las pruebas:** `corre las pruebas con python3 -m unittest`. Caja con la orden palabra por palabra y el aviso `NO sandbox`. Una prueba falla.
+3. **Editar:** `arregla average en calc.py`. Caja con el diff exacto; solo se escribe si apruebas.
+4. **Volver a correrlas:** `corre las pruebas otra vez`. Pasan.
+5. **Deshacer:** `/undo`. Caja con el diff de vuelta; un solo nivel.
+
+## La segunda memoria (opcional)
+
+La segunda memoria es una carpeta de notas Markdown (un vault de Obsidian con la estructura de `claude-memory-system`). Con ella, cada pregunta lleva tus preferencias y el contexto del proyecto, y el modelo puede buscar y leer notas. El harness también deja una nota por cada turno y un resumen de cada sesión cerrada.
+
+**Aviso: lo que el modelo lee del vault viaja al proveedor**, sin preguntar. Con Copilot, sale de tu equipo.
+
+Se enciende con dos variables, antes de arrancar `chat` (cambia la ruta y el nombre del equipo por los tuyos):
+
+```sh
+export HARNESS_VAULT_ROOT="$HOME/ruta/al/vault"
+export HARNESS_MEMORY_MACHINE=equipo-demo
+```
+
+(En PowerShell: `$env:HARNESS_VAULT_ROOT = "$HOME\ruta\al\vault"` y `$env:HARNESS_MEMORY_MACHINE = "equipo-demo"`.) La ruta del vault es absoluta, y `HARNESS_DATA_DIR` no puede estar dentro de él.
+
+| Qué pasa solo | Necesita | Cómo se apaga |
+|---|---|---|
+| Cada pregunta lleva tus preferencias, el arranque y el bloque del proyecto; el modelo busca y lee notas sin caja | `HARNESS_VAULT_ROOT` | `/recall off` (todo lo del vault, en esta sesión) · `/recall prefs off` (solo las preferencias) |
+| Cada turno completado se escribe como nota nueva, sin preguntar | las dos variables | `/capture off` (esta sesión) · `HARNESS_MEMORY_CAPTURE=off` (todas) |
+| Las sesiones cerradas se resumen en una nota nueva, sin preguntar y sin modelo | las dos variables | `HARNESS_MEMORY_CURATE=off` |
+
+Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `architecture-memory` (una nota de decisión). El harness nunca modifica ni borra una nota existente. Detalle: [Memoria del proyecto](#memoria-del-proyecto) y [`SECURITY.md`](SECURITY.md).
+
+## Límites conocidos de 0.3.1
+
+- **Terminal pequeña:** en la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
+- **Windows:**
+  - En un PC real con Windows 11, la tanda entera sin Edge pasó: 0 fallos de 5 628 tests, medido el 2026-12-02 sobre la rama que pasó a ser 0.3.0 (issue #22).
+  - En el runner de Windows de GitHub, unos cuatro tests de la pantalla completa (TUI) aún fallan a veces. Por eso ese trabajo corre en cada PR pero todavía no cuenta para el resultado.
+  - Edge contra la página real de Copilot **nunca** se ha probado en Windows.
+  - La primera prueba con el Mock pide `python3`, que en Windows puede no existir (`command_not_found`): pide entonces `python -m unittest`.
+- **Linux:** solo lo prueban los tests automáticos de GitHub Actions; nadie lo ha usado a mano.
+- **`scripts/demo_memory_remember.py`:** su última comprobación está desfasada y termina en `demo: FAIL - the next question did not count the note`. La función `/remember` no está rota; la demo no se ha puesto al día.
+- Copilot real se probó en macOS con una cuenta de prueba. Lo que propone y lo que tarda puede cambiar de una pregunta a otra.
+- Enterprise Architect está en pausa: esta versión no lo usa.
+
+## Cambios
+
+| Versión | Qué trae |
+|---|---|
+| 0.3.1 | El README al día (instalar, primera prueba, Copilot, comandos, memoria, límites). El resultado de cada aprobación siempre a la vista: un bloque propio con `done`, `not done` o `uncertain` que nunca se pliega; `run: approved; starting`; la salida de una orden antes de su resultado. |
+| 0.3.0 | El agente de código con aprobación (leer, buscar, escribir, editar, `/undo`, `/run`) y la segunda memoria (preferencias, búsqueda, captura de cada turno y resumen de sesiones). |
+
+## Dónde está cada cosa
+
+| Documento | Para qué |
+|---|---|
+| [`docs/demo/mvp-5-minutos.md`](docs/demo/mvp-5-minutos.md) | La demo de cinco minutos, con Copilot o con el Mock. |
+| [`docs/runbook/copilot.md`](docs/runbook/copilot.md) | Copilot: perfil dedicado, login, medición, errores. |
+| [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md) | La carpeta de trabajo: qué se lee, escribir, editar, `/undo`, `/run`. |
+| [`docs/runbook/harness-funcional.md`](docs/runbook/harness-funcional.md) | Estado por niveles, día a día, verificar antes de un merge, CI. |
+| [`docs/runbook/mvp-without-ea.md`](docs/runbook/mvp-without-ea.md) | La Puerta MVP sin Enterprise Architect, paso a paso. |
+| [`SECURITY.md`](SECURITY.md) | Qué no entra nunca en el repo, las escrituras sin caja, el perfil de Edge. |
+| [`docs/arquitectura/c4.md`](docs/arquitectura/c4.md) | La arquitectura en C4. |
+
+## Cómo se trabaja en el proyecto
+
+**Git flow** (con la herramienta `git flow`):
+
+| Rama | Sale de | Vuelve a |
+|---|---|---|
+| `feature/<cambio>` y `bugfix/<cambio>` | `develop` | `develop`, por PR |
+| `release/X.Y.Z` | `develop` | `main` con la etiqueta `vX.Y.Z`, y después a `develop` |
+| `hotfix/<cambio>` | `main` | `main` (con su etiqueta) y `develop` |
+
+Nunca se hace commit directo en `main` ni en `develop`. Para trabajar en el código, clona `develop` y activa una vez el hook del repo público:
+
+```sh
+git clone --branch develop https://github.com/wilson-romero/ai-harness.git
+cd ai-harness
+uv sync --locked
+git config core.hooksPath .githooks
+```
+
+**Tests.** La puerta local antes de un merge es `scripts/verify.sh`, sobre un árbol sin cambios (no tiene `--help`: se ejecuta directamente):
+
+```sh
+bash scripts/verify.sh
+```
+
+Comprueba el lock, la guarda del repo público, la versión de Python, los tests en dos pasadas, la matriz SEC y OpenSpec, y termina en `verify: PASS on <sha>`. Las dos pasadas:
+
+1. **En paralelo** (pytest-xdist, 4 procesos; `VERIFY_WORKERS=auto` usa uno por núcleo): todo lo que no lleva la marca `serial`, `edge`, `copilot` ni `ea`.
+2. **De uno en uno:** lo marcado `serial` (tests con cotas de tiempo o que abren una pseudoterminal) y los de Edge, Copilot y EA.
+
+`VERIFY_SERIAL=1 bash scripts/verify.sh` lo corre todo en una sola pasada. A mano, sin Edge, Copilot ni EA:
+
+```sh
+uv run pytest -n 4 -m "not serial and not edge and not copilot and not ea"
+uv run pytest -m "serial and not edge and not copilot and not ea"
+```
+
+**Integración continua:** cada PR a `develop` o `main` corre en GitHub Actions los tests sin Edge, Copilot ni EA en Linux, macOS y Windows, más OpenSpec y la guarda del repo público ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Windows aún no cuenta para el resultado (issue #22).
+
+---
+
+## Referencia detallada
+
+Todo lo que sigue es la referencia de cada pieza: las órdenes sueltas, Copilot, la conversación, la memoria, los Skills, MCP y la configuración.
+
+## Órdenes sueltas
+
+Además de la conversación, cada pieza tiene su orden en la terminal (`uv run python main.py --help` las lista: `session`, `ask`, `history`, `copilot`, `memory`, `skill`, `mcp`, `plan`, `chat`, `workspace`):
 
 ```sh
 uv run python main.py session create "Arquitectura WhatsApp"
@@ -70,6 +425,8 @@ uv run python main.py chat --session SESSION_ID        # continúa una sesión
 
 `main.py` sin argumentos abre la conversación solo si la entrada y la salida son una terminal; en un script o con una tubería sigue mostrando la ayuda. `chat` sin terminal termina con código 2 sin crear ni tocar ninguna sesión: para scripts están las órdenes sueltas, que no cambian.
 
+La lista completa de comandos está arriba, en [Qué puedes hacer dentro](#qué-puedes-hacer-dentro). La tabla de esta sección da el detalle de algunos.
+
 Al entrar se ve el proveedor, la sesión y el proyecto. Una línea normal es una pregunta en esa sesión, con los mismos estados y reglas que `ask` (y la memoria del proyecto, si la sesión lo tiene, como `ask --project`). Una línea que empieza por `/` es un comando y **nunca** se envía al proveedor, tampoco si está mal escrito; para preguntar algo que empieza por `/`, se escribe `//`.
 
 | Comando | Qué hace |
@@ -95,7 +452,7 @@ Al entrar se ve el proveedor, la sesión y el proyecto. Una línea normal es una
 - **Lo que se escribe mientras nadie lee se queda en la terminal** y es la primera línea que recibe la lectura siguiente, también el aviso de aprobación. No puede aprobar (el código sale de un hash que aún no se había mostrado). Tampoco rechaza sola: en la conversación, tras `n` el aviso pide la palabra `reject` completa, y cualquier otra respuesta deja la aprobación pendiente (sin cancelar la ejecución; se continúa con `skill resume` tras dejar la sesión) y no se envía ni se ejecuta. En texto plano (`--plain`), un pegado que contenga `n` y `reject` rechaza. En la pantalla completa, la caja de aprobación se decide con botones que no tienen el foco al abrirse y están deshabilitados el primer medio segundo, y lo escrito mientras el núcleo trabaja no se envía. `skill run` desde la línea de órdenes sigue rechazando con `n`.
 - **La conversación ocupa su sesión** mientras está abierta: otro `chat` o un `ask` sobre esa sesión reciben «in use by another process» / «question in progress». Si el proceso muere, la sesión queda libre sola. Una ejecución de Skill que quede esperando aprobación se continúa con `skill resume` cuando la conversación ya no tiene esa sesión (`/new`, `/resume` o `/exit`).
 - **Lo que no es del harness lleva `| ` delante**: respuestas del proveedor, historial, notas de memoria y salida de Skills salen saneadas (sin secuencias de escape ni caracteres de control o invisibles, con las credenciales conocidas enmascaradas) y con ese prefijo, que ninguna línea del propio harness usa. Una pregunta de más de 64 KiB se rechaza sin registrar nada. El contenido dentro del aviso de aprobación también lleva `| ` (la cabecera, las reglas y la pregunta no). Una línea más ancha que la terminal se corta en filas, y cada fila que continúa la anterior empieza por `|+`: así la terminal nunca parte por su cuenta una línea ajena en una fila sin marca.
-- **Qué no hace esta versión:** la respuesta aparece entera, no poco a poco; el modelo no ejecuta herramientas por su cuenta ni hay llamadas MCP desde la conversación (`mcp call` sigue siendo una orden suelta); el historial de lo escrito no se guarda entre ejecuciones.
+- **Qué no hace esta versión:** la respuesta aparece entera, no poco a poco; el modelo nunca ejecuta nada por su cuenta (propone un plan y el harness lo ejecuta: las lecturas por regla, las escrituras y las órdenes con su caja; ver [`/agent`](#un-bucle-de-lecturas-agent) y [`docs/runbook/workspace-tools.md`](docs/runbook/workspace-tools.md)); el historial de lo escrito no se guarda entre ejecuciones.
 
 ### Aspecto
 
@@ -270,7 +627,7 @@ uv run python main.py chat --session SESSION_ID
 
 ## Memoria del proyecto
 
-El harness lee un vault de Markdown con la estructura de `claude-memory-system` (`projects/<slug>/_project.md`, `projects/<slug>/sessions/`, `Decisiones/`, `Lecciones/`, `Memoria-CC/`…). Los comandos `memory search`, `memory context`, `memory maintain` y `ask --project` **solo leen**: no crean, modifican, mueven ni borran nada en el vault. El harness escribe en el vault en dos sitios después de que una persona apruebe el contenido exacto: el Skill `architecture-memory`, una nota de decisión en `Decisiones/` (ver [Skills de arquitectura](#skills-de-arquitectura)), y `/remember` o `memory remember`, una nota que tú dictas en `Memoria-CC/` (ver [Recordar una nota](#recordar-una-nota-remember)). Y en uno **sin preguntar**: la captura de cada turno completado de la conversación en `projects/<proyecto>/sessions/harness/` o `daily/harness/` (ver [Cada turno queda en el vault](#cada-turno-queda-en-el-vault-capture)). Siempre un fichero nuevo: nunca modifica ni borra una nota existente.
+El harness lee un vault de Markdown con la estructura de `claude-memory-system` (`projects/<slug>/_project.md`, `projects/<slug>/sessions/`, `Decisiones/`, `Lecciones/`, `Memoria-CC/`…). Los comandos `memory search`, `memory context`, `memory maintain` y `ask --project` **solo leen**: no crean, modifican, mueven ni borran nada en el vault. El harness escribe en el vault en dos sitios después de que una persona apruebe el contenido exacto: el Skill `architecture-memory`, una nota de decisión en `Decisiones/` (ver [Skills de arquitectura](#skills-de-arquitectura)), y `/remember` o `memory remember`, una nota que tú dictas en `Memoria-CC/` (ver [Recordar una nota](#recordar-una-nota-remember)). Y en dos **sin preguntar**: la captura de cada turno completado de la conversación en `projects/<proyecto>/sessions/harness/` o `daily/harness/` (ver [Cada turno queda en el vault](#cada-turno-queda-en-el-vault-capture)), y el resumen de cada sesión cerrada, junto a sus capturas (`…-harness-resumen-<8 hex>.md`; se apaga con `HARNESS_MEMORY_CURATE=off`; detalle en [`docs/runbook/harness-funcional.md`](docs/runbook/harness-funcional.md), «Las sesiones se resumen solas», y en `SECURITY.md`, «La curación»). Siempre un fichero nuevo: nunca modifica ni borra una nota existente.
 
 ### Cada turno queda en el vault: `/capture`
 
@@ -347,7 +704,7 @@ Todo texto del vault que sale hacia la terminal, el proveedor o SQLite (cuerpos,
 
 ### Sincronización
 
-El harness no tiene ningún código que copie, suba o sincronice el vault, y los comandos de memoria de lectura nunca escriben en él; un test lo comprueba buscando esas operaciones en `harness/memory/` (con una única excepción con nombre, el escritor del vault) y comparando la huella del vault antes y después de cada comando. Las únicas escrituras del harness en el vault son una nota de decisión nueva y una nota de `/remember` nueva, cada una después de su aprobación. **No impide ni detecta** que otro programa lo sincronice: el vault puede vivir, por ejemplo, en una carpeta de OneDrive, y lo que ese cliente haga con él depende de su configuración, no del harness. Con «archivos a petición» (OneDrive, iCloud), `memory search` y `memory maintain` leen todas las notas y pueden hacer que el cliente descargue el vault entero; no está medido.
+El harness no tiene ningún código que copie, suba o sincronice el vault, y los comandos de memoria de lectura nunca escriben en él; un test lo comprueba buscando esas operaciones en `harness/memory/` (con una única excepción con nombre, el escritor del vault) y comparando la huella del vault antes y después de cada comando. Las escrituras del harness en el vault son siempre ficheros nuevos: una nota de decisión y una nota de `/remember`, cada una después de su aprobación, y, sin caja, la captura de cada turno y el resumen de cada sesión cerrada (ver [Memoria del proyecto](#memoria-del-proyecto)). **No impide ni detecta** que otro programa lo sincronice: el vault puede vivir, por ejemplo, en una carpeta de OneDrive, y lo que ese cliente haga con él depende de su configuración, no del harness. Con «archivos a petición» (OneDrive, iCloud), `memory search` y `memory maintain` leen todas las notas y pueden hacer que el cliente descargue el vault entero; no está medido.
 
 `HARNESS_DATA_DIR` no puede estar dentro del vault: `memory …` y `ask --project` lo rechazan con un error (código 1) antes de escribir nada, también si se llega por un enlace. El vault dentro del directorio de datos sí vale. `session …`, `history` y `ask` sin `--project` no leen el vault y no lo comprueban.
 
@@ -501,7 +858,7 @@ El flujo completo sin Enterprise Architect: **requerimiento → memoria del proy
 
 - **Demo automática** (sin persona, salvo la aprobación, que imprime como instrucciones con los comandos exactos para PowerShell y zsh/bash): `uv run python scripts/demo_mvp_without_ea.py`. Termina en `demo: PASS`. Con `--keep` deja la carpeta temporal y la ejecución esperando, para que la apruebes tú en una terminal.
 - **A mano**, paso a paso y con qué se ve en cada uno: [`docs/runbook/mvp-without-ea.md`](docs/runbook/mvp-without-ea.md), primero con el vault sintético y el Mock, después con una copia de tu vault.
-- **Datos:** los requerimientos sintéticos, la revisión y la decisión guionizadas del Mock y una decisión de ejemplo están en `tests/fixtures/mvp/`. Los tres `requerimiento-<n>-*.md` son también los de la medición con Copilot real (seis preguntas), que queda pendiente del merge del proveedor de Copilot.
+- **Datos:** los requerimientos sintéticos, la revisión y la decisión guionizadas del Mock y una decisión de ejemplo están en `tests/fixtures/mvp/`. Los tres `requerimiento-<n>-*.md` son también los de la medición con Copilot real (seis preguntas), que queda pendiente con Copilot real.
 - **Test:** `tests/integration/test_mvp_flow.py` recorre el flujo con la CLI: `session create`, `memory context`, `skill status` y `history` en procesos separados, y los dos Skills en proceso con un proveedor guionizado que guarda en memoria lo que recibe (para comprobar que la memoria del proyecto, el requerimiento y tu decisión llegan a la pregunta) y la terminal de prueba del motor para aprobar. También comprueba que repetir `architecture-memory` con el mismo fichero de decisión se rechaza con `duplicate_decision` antes de preguntar al modelo (ningún envío más), que otro texto de la misma decisión del que el modelo saca el mismo título se rechaza después de su respuesta, y que un modelo que obedece las órdenes de un requerimiento no aprueba, no elige carpeta ni proyecto. No dice nada de si Copilot real cumple los formatos.
 
 ## Herramientas MCP
@@ -637,7 +994,7 @@ Límite: un proceso que el servidor lance en **otra sesión o grupo** (`setsid`,
 
 ### Un plan de lecturas: `/plan`
 
-En `develop` desde el 2026-11-27 (`openspec/changes/code-mode/`, tramo 2). En la conversación escribes `/plan <pregunta>`; fuera de ella, `uv run python main.py plan SESSION_ID "<pregunta>"`, que necesita una terminal interactiva y, sin ella, no envía nada. `/plan` se escribe entero: `/pla` o `/p` no lo abren.
+Desde el 2026-11-27 (`openspec/changes/code-mode/`, tramo 2). En la conversación escribes `/plan <pregunta>`; fuera de ella, `uv run python main.py plan SESSION_ID "<pregunta>"`, que necesita una terminal interactiva y, sin ella, no envía nada. `/plan` se escribe entero: `/pla` o `/p` no lo abren.
 
 1. El harness manda **una** pregunta: primero sus instrucciones (la gramática del plan, un ejemplo y un nonce nuevo), después el catálogo de las herramientas `read` de tu lista local (una línea cada una, con los argumentos declarados y la `description` que tú escribas, una línea de 120 caracteres como mucho), la memoria del proyecto como datos y tu pregunta. Nada de lo que dice un servidor entra en el catálogo. `/context` muestra ese bloque. Si no cabe en el límite del proveedor, no se envía nada.
 2. Si la respuesta no trae un bloque `json` con un plan, es la respuesta y no pasa nada más. Si lo trae y no es válido (una escritura, una herramienta o un servidor fuera de la lista, dos bloques, otro nonce, un campo desconocido…), se dice el motivo y no se ejecuta nada; nunca se vuelve a preguntar solo. Una respuesta incierta, fallida o truncada no se lee.
@@ -649,7 +1006,7 @@ Se guarda una fila por plan en `plan_runs` (su hash, el de la aprobación, el es
 
 #### Lecturas permitidas por regla: `auto_read`
 
-En la rama `feature/code-mode-loop` (A2, 2026-11-27). En tu lista local, una herramienta `read` puede llevar `"auto_read": true`:
+Desde el 2026-11-27 (`code-mode-loop`, A2). En tu lista local, una herramienta `read` puede llevar `"auto_read": true`:
 
 ```json
 "get_project_metadata": {"operation": "read", "auto_read": true,
@@ -665,7 +1022,7 @@ En la rama `feature/code-mode-loop` (A2, 2026-11-27). En tu lista local, una her
 
 #### Un bucle de lecturas: `/agent`
 
-En la rama `feature/code-mode-loop` (A3, 2026-11-27). Con `/plan`, lo que leen las herramientas **solo** se muestra. Con `/agent PREGUNTA`, el resultado de cada plan vuelve al proveedor como datos, y el modelo puede responder o proponer otro plan, turno a turno.
+Desde el 2026-11-27 (`code-mode-loop`, A3). Con `/plan`, lo que leen las herramientas **solo** se muestra. Con `/agent PREGUNTA`, el resultado de cada plan vuelve al proveedor como datos, y el modelo puede responder o proponer otro plan, turno a turno.
 
 **Cómo se activa.** Desde `agent-by-default` (decisión del dueño del 2026-11-29) **no hace falta nada**: un mensaje normal es el agente cuando hay alguna herramienta (la carpeta de trabajo o una lectura de la lista MCP), y además puede proponer cambios de ficheros, cada uno con su caja ([runbook](docs/runbook/workspace-tools.md), «El agente por defecto»). `/agent PREGUNTA` es su alias (se escribe entero) y `/plan` es el modo plan: el mismo bucle, solo lecturas, sin escribir nada.
 
@@ -721,8 +1078,11 @@ Por variables de entorno (ver `.env.example`):
 | `HARNESS_COPILOT_HEADLESS` | `off` | `on`: las preguntas a Copilot sin ventana de Edge. El inicio de sesión siempre usa ventana. Si la página no lo admite, la pregunta termina sin escribir nada. |
 | `HARNESS_MOCK_BEHAVIOR` | `ok` | `ok`, `fail`, `timeout_before_send` o `timeout_after_send`. Solo para pruebas y demos. |
 | `HARNESS_MOCK_DELAY_MS` | `0` | Espera del Mock después de enviar. Sirve para interrumpir una pregunta a mitad. |
-| `HARNESS_VAULT_ROOT` | (vacía) | Ruta **absoluta** del vault. Solo la leen `memory …` y `ask --project`; si falta o no es un directorio, esos comandos terminan con error sin leer nada. |
+| `HARNESS_VAULT_ROOT` | (vacía) | Ruta **absoluta** del vault. La leen `memory …`, `ask --project` y la conversación (preferencias, arranque, bloque del proyecto, `memory.search`/`memory.read`, y con `HARNESS_MEMORY_MACHINE` la captura y los resúmenes); si falta o no es un directorio, `memory …` y `ask --project` terminan con error sin leer nada, y la conversación sigue sin memoria. |
 | `HARNESS_MEMORY_MACHINE` | (vacía) | Nombre corto de este equipo (1 a 64 letras, dígitos, `.`, `_` o `-`) que `/remember` y `memory remember` escriben como `machine:` en cada nota, y también la captura de cada turno. Sin ella no escriben nada (`machine_not_set`) y no se captura ningún turno; nunca se usa el nombre del equipo. |
+| `HARNESS_MEMORY_CURATE` | `on` | `off` apaga los resúmenes nuevos de sesiones cerradas en el vault (`/curate`); no quita los ya escritos. Otro valor que no sea `on` también los apaga. |
+| `HARNESS_OUTPUT` | `concise` | Estilo de salida de las sesiones que no eligieron uno con `/output`: `concise`, `normal` o `explain`. Solo cambia lo que se ve. |
+| `HARNESS_PLAIN` | (vacía) | `1`: la conversación en texto plano, como `chat --plain`. |
 | `HARNESS_MEMORY_CAPTURE` | `on` | `off` apaga para todas las sesiones la captura de cada turno completado en el vault (`/capture`). Cualquier valor que no sea `on` también la apaga: falla cerrada. |
 | `HARNESS_MEMORY_CONTEXT_MAX_BYTES` | `8192` | Tamaño máximo, en bytes UTF-8, del bloque de contexto (de 1024 a 65536). |
 | `HARNESS_SKILLS_DIR` | `skills/` del repo | Ruta **absoluta** de la raíz de Skills. |
@@ -761,10 +1121,10 @@ Solo una pregunta a la vez por sesión: una segunda pregunta mientras la primera
 ## Desarrollo
 
 - Flujo OpenSpec personalizado: `openspec/config.yaml` lleva el contexto y las reglas por artefacto.
-- Git flow: ramas `feature/<change>` desde `develop`.
+- Git flow, tests e integración continua: ver [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto).
 - El repositorio es público: lee [`SECURITY.md`](SECURITY.md) y activa el hook una vez por clon con `git config core.hooksPath .githooks`.
 - Sin código condicionado por plataforma fuera de Enterprise Architect: lo que pasa en macOS es lo que corre en Windows.
-- Copilot Web (Corte 2): perfil dedicado de Edge, login manual, sonda y uso real en [`docs/runbook/copilot.md`](docs/runbook/copilot.md).
+- Copilot Web: perfil dedicado de Edge, login manual, sonda y uso real en [`docs/runbook/copilot.md`](docs/runbook/copilot.md).
 - Arquitectura en C4 (contexto, contenedores, componentes y un turno de punta a punta): [`docs/arquitectura/c4.md`](docs/arquitectura/c4.md). Cómo funciona un harness como OpenCode, Codex o Claude Code, comparado pieza a pieza con este: [`docs/estudios/2026-11-29-como-funciona-un-arnes.md`](docs/estudios/2026-11-29-como-funciona-un-arnes.md).
 - El MVP en cinco minutos (leer, correr las pruebas, editar, volver a correrlas y `/undo`, con Copilot o sin red con el Mock): [`docs/demo/mvp-5-minutos.md`](docs/demo/mvp-5-minutos.md). Qué aprendimos al cerrarlo: [`docs/estudios/2026-11-29-que-aprendimos-mvp.md`](docs/estudios/2026-11-29-que-aprendimos-mvp.md).
 - Puerta local antes de un merge: `scripts/verify.sh` sobre el árbol limpio. Corre los tests en dos pasadas: en paralelo con pytest-xdist lo que puede compartir la máquina y, de uno en uno, lo marcado `serial` (`VERIFY_SERIAL=1` lo corre todo en serie). A mano: `uv run pytest -n 4 -m "not serial and not edge and not copilot and not ea"` y luego `uv run pytest -m "serial and not edge and not copilot and not ea"`.
