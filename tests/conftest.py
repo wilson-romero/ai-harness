@@ -89,11 +89,21 @@ PRIVATE_KEY_SAMPLE = "\n".join(
 
 
 @pytest.fixture(autouse=True)
-def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+                          tmp_path_factory: pytest.TempPathFactory) -> None:
     """No test sees a real Copilot URL or profile, and no test ever opens a visible window."""
     for name in HARNESS_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HARNESS_TEST_HEADLESS", "1")
+    # No test reaches a real data folder (the per-user one, or ~/ai-harness-data): XDG_DATA_HOME
+    # wins on every system and reaches the processes a test starts; the home folder is a
+    # function of this process, replaced here (a test starting `main.py` sets HARNESS_DATA_DIR,
+    # which wins before the home folder is looked at).
+    from harness import user_settings
+
+    users = tmp_path_factory.mktemp("user")
+    monkeypatch.setenv("XDG_DATA_HOME", str(users / "share"))
+    monkeypatch.setattr(user_settings, "home_folder", lambda: users / "home")
     if request.node.get_closest_marker("edge"):
         request.getfixturevalue("edge_ready")
 

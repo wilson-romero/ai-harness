@@ -118,8 +118,9 @@ def full_run(edge_ready, tmp_path_factory) -> Run:
     codes, out = {}, io.StringIO()
     try:
         with pytest.MonkeyPatch.context() as patch:
-            patch.chdir(repo)  # HARNESS_DATA_DIR unset: the default ./data, ignored by Git
-            clean_env(patch, HARNESS_COPILOT_URL=url)
+            patch.chdir(repo)
+            # ./data of the work tree, ignored by Git (no longer the default: installable-command)
+            clean_env(patch, HARNESS_COPILOT_URL=url, HARNESS_DATA_DIR=str(repo / "data"))
             make_fast(patch, probe)
             patch.setattr(probe, "wait_for_person", person_signs_in)
             write_candidates(repo / "data" / "copilot")

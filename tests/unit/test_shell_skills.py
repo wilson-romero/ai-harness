@@ -197,7 +197,7 @@ async def test_the_same_source_again_is_refused_before_the_provider(conn, data_d
     line = f"/skill architecture-memory --file source={inputs / 'fuente-decision.md'}"
     terminal = ScriptedTerminal([line, line, "pregunta", "/exit"], [CODE])
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, vault=vault,
-                                           skills_dir=REPO_ROOT / "skills")
+                                           skills_dir=REPO_ROOT / "harness" / "skills" / "bundled")
     assert await conversation.run(None, "demo-alpha") == 0
     runs = conn.execute("SELECT status, error_code FROM skill_runs ORDER BY rowid").fetchall()
     assert [tuple(r) for r in runs] == [("completed", None), ("failed", "duplicate_decision")]
@@ -217,7 +217,7 @@ def _decision_setup(conn, data_dir, vault, monkeypatch, lines, approvals, provid
     line = f"/skill architecture-memory --file source={inputs / 'fuente-decision.md'}"
     terminal = ScriptedTerminal([line if l == "SKILL" else l for l in lines], approvals)
     conversation, _, _ = make_conversation(conn, data_dir, terminal, provider, vault=vault,
-                                           skills_dir=REPO_ROOT / "skills")
+                                           skills_dir=REPO_ROOT / "harness" / "skills" / "bundled")
     return conversation, terminal, provider
 
 
