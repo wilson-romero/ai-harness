@@ -25,7 +25,9 @@ uv tool install git+https://github.com/wilson-romero/ai-harness
 ai-harness
 ```
 
-La primera vez, `ai-harness` abre Edge: inicia sesión y vuelve a la terminal a pulsar **Enter**. Luego dice cuántos prompts de prueba fijos enviará para medir la página (hasta 18) y pregunta `y` o `n`. Con `y` mide (de 10 a 20 minutos, sin tocar la ventana) y abre la conversación con Copilot. Con `n` no abre nada y dice cómo seguir otro día (`ai-harness login`). Si la sesión caduca, `ai-harness login`.
+La primera vez, `ai-harness` abre Edge: inicia sesión, vuelve a la terminal a pulsar **Enter** y se abre la conversación con Copilot. No envía nada que no escribas tú. Si la sesión caduca, `ai-harness login`. Si Copilot no responde porque el harness no encuentra el cuadro de mensaje, el error dice qué hacer; para avisar del fallo, adjunta el fichero que escribe `ai-harness copilot structure` (solo estructura, ningún texto de la página).
+
+La medición de la página (`ai-harness copilot measure`, envía prompts de prueba fijos) es una calibración para desarrollo: no hace falta para usar Copilot ([runbook](docs/runbook/copilot.md)).
 
 Si la terminal no encuentra `ai-harness`: `uv tool update-shell` y abre otra terminal. Actualizar: `uv tool upgrade ai-harness`.
 

@@ -174,19 +174,16 @@ def test_session_created_with_copilot_opens_no_browser(cli, env, data_dir, launc
     assert session_id
 
 
-@pytest.mark.parametrize("measurement", ["absent", "incomplete"])
-def test_missing_measurement_refuses_before_anything(cli, env, data_dir, launches, measurement):
+def test_an_incomplete_measurement_refuses_before_anything(cli, env, data_dir, launches):
+    """An absent one is not an error (the built-in values: test_copilot_no_measurement.py)."""
     session_id = new_session(cli, env)
     path = measurement_path(data_dir)
-    if measurement == "absent":
-        path.unlink()
-    else:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data.update(complete=False, missing=["end_signal"], end_signal=None)
-        path.write_text(json.dumps(data), encoding="utf-8")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(complete=False, missing=["end_signal"], end_signal=None)
+    path.write_text(json.dumps(data), encoding="utf-8")
     code, out, err = cli("ask", session_id, "hola", **env)
     assert code != 0 and out == ""
-    assert ("no Copilot measurement" in err) if measurement == "absent" else ("end_signal" in err)
+    assert "end_signal" in err
     assert query(data_dir, "SELECT count(*) FROM requests") == [(0,)]
     assert launches == []
 

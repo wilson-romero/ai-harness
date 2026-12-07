@@ -178,25 +178,29 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
 
 
 FIRST_RUN = ("First time with Copilot on this computer: Edge opens for you to sign in, then "
-             "you choose whether to measure the page with a few fixed test prompts; then the "
-             "conversation opens.")
-NOT_READY = ("Copilot is not ready on this computer (not signed in or not measured); nothing "
-             "was asked. To try again, run: ai-harness login")
+             "the conversation opens.")
+NOT_READY = ("Copilot is not signed in on this computer; nothing was asked. To try again, "
+             "run: ai-harness login")
+
+
+def copilot_ready(settings: Settings) -> bool:
+    """Signed in on this computer (`ai-harness login` recorded it), or measured by the probe."""
+    from harness.providers.copilot_ui import MEASUREMENT_DIR, measurement_path
+
+    signed_in = settings.data_dir / MEASUREMENT_DIR / "login.json"  # browser.login.login_path,
+    # read without loading Playwright
+    return measurement_path(settings.data_dir).exists() or signed_in.exists()
 
 
 def ensure_copilot_ready(settings: Settings) -> None:
-    """login-first-time: the real provider without a measurement runs the first-time setup
-    (sign-in, then the measurement if the person agrees) before the conversation opens. If it
-    does not end with a measurement the conversation does not open: never the Mock instead."""
-    if settings.provider != "copilot_web":
-        return
-    from harness.providers.copilot_ui import measurement_path
-
-    if measurement_path(settings.data_dir).exists():
+    """The real provider on a computer where Copilot was never signed in runs the sign-in
+    first, and only the sign-in: no test prompt is sent. If it does not end signed in the
+    conversation does not open: never the Mock instead."""
+    if settings.provider != "copilot_web" or copilot_ready(settings):
         return
     from harness.probe.first_time import first_time_login  # Playwright loads only here
 
-    if first_time_login(intro=FIRST_RUN) != 0 or not measurement_path(settings.data_dir).exists():
+    if first_time_login(intro=FIRST_RUN) != 0 or not copilot_ready(settings):
         raise HarnessError(NOT_READY)
 
 

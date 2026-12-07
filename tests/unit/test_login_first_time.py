@@ -113,3 +113,13 @@ def test_the_mock_says_it_is_synthetic_on_the_opening_screen(tmp_path, monkeypat
     assert app.run_chat(_chat_args(), terminal) == 0
     assert MOCK_SAID in terminal.shown
     assert "nothing leaves this computer" in MOCK_SAID
+
+
+def test_no_message_a_user_sees_names_developer_tools():
+    """The sign-in, the conversation's first run and the provider's own advice speak plainly:
+    no recording tool, no file of hand-written locators (those stay in the probe's output)."""
+    from harness.providers import copilot_web
+
+    for text in (first_time.INTRO, first_time.NO_TERMINAL, app.FIRST_RUN, app.NOT_READY,
+                 copilot_web.NO_EDITOR_ADVICE):
+        assert "codegen" not in text and "candidates.json" not in text and "measure" not in text

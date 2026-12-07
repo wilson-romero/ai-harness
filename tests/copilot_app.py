@@ -215,7 +215,7 @@ def _handler(app: SyntheticCopilot) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:  # noqa: N802
             parts = urlsplit(self.path)
             path = parts.path
-            if path == "/app" or re.fullmatch(r"/c/[^/]+|/chat/conversation/[^/]+|/feed(/thread/[^/]+)?", path):
+            if path in ("/app", "/home") or re.fullmatch(r"/c/[^/]+|/chat/conversation/[^/]+|/feed(/thread/[^/]+)?", path):
                 headless = "HeadlessChrome" in (self.headers.get("User-Agent") or "")
                 with app._lock:
                     app.page_hits += 1

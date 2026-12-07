@@ -100,9 +100,14 @@ def build_parser(prog: str = "main.py") -> argparse.ArgumentParser:
     history.add_argument("--timings", action="store_true",
                          help="also the time of each phase of every question (Copilot Web)")
 
-    copilot = commands.add_parser("copilot", help="Copilot Web: manual login")
+    copilot = commands.add_parser("copilot", help="Copilot Web: sign-in and diagnostics")
     copilot_commands = copilot.add_subparsers(dest="copilot_command", required=True)
     copilot_commands.add_parser("login", help="open the dedicated Edge profile to sign in by hand")
+    copilot_commands.add_parser(
+        "structure", help="write the page's structure (no text of the page; sends nothing) "
+        "to attach to a report")
+    copilot_commands.add_parser(
+        "measure", help="developers: calibrate the page with fixed test prompts (writes ui.json)")
     # The same sign-in under a short name (installable command).
     commands.add_parser("login", help="sign in to Copilot Web by hand (same as copilot login)")
 
@@ -194,6 +199,10 @@ def _run(args: argparse.Namespace) -> int:
     if args.command == "workspace":  # workspace-tools slice B1
         return run_workspace_command(args)
     settings = Settings.from_env(os.environ)
+    if args.command == "copilot" and args.copilot_command in ("structure", "measure"):
+        from harness.probe import copilot_probe  # Playwright loads only here
+
+        return copilot_probe.main([args.copilot_command])
     if args.command in ("copilot", "login"):
         return _copilot_login(settings)
     if args.command == "memory":
@@ -359,7 +368,7 @@ def _copilot_login(settings: Settings) -> int:
     from harness.providers.copilot_ui import measurement_path
 
     if not measurement_path(settings.data_dir).exists():
-        # First time on this computer: sign in, then the probe's measurement (installed too).
+        # No measurement on this computer: sign in only (the measurement is a developer step).
         from harness.probe.first_time import first_time_login  # Playwright loads only here
 
         return first_time_login()
