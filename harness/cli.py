@@ -356,6 +356,13 @@ def _history_without_content(service: SessionService, session: Session, *,
 
 
 def _copilot_login(settings: Settings) -> int:
+    from harness.providers.copilot_ui import measurement_path
+
+    if not measurement_path(settings.data_dir).exists():
+        # First time on this computer: sign in, then the probe's measurement (installed too).
+        from harness.probe.first_time import first_time_login  # Playwright loads only here
+
+        return first_time_login()
     from harness.browser.login import manual_login  # Playwright loads only for this command
     from harness.browser.runner import run_browser
 

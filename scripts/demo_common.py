@@ -38,6 +38,7 @@ def setup_output() -> None:
 def base_env(**values: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in HARNESS_VARS}
     env["PYTHONUTF8"] = "1"  # the child's output is read back as UTF-8
+    env["HARNESS_PROVIDER"] = "mock"  # the default is the real model: a demo asks for the Mock
     env.update(values)
     return env
 

@@ -245,10 +245,14 @@ def test_login_ends_cleanly_however_it_is_interrupted(mode, code, login_env, dat
     assert NamedLock(data_dir, "browser").acquire()
 
 
-def test_login_needs_the_probe_measurement(cli, login_env, data_dir, copilot_app, launches):
-    measurement_path(data_dir).unlink()
+def test_login_needs_a_complete_measurement(cli, login_env, data_dir, copilot_app, launches):
+    """A missing one starts the first-time setup (tests/browser/test_copilot_first_login.py);
+    an incomplete one is refused before Edge opens, as before."""
+    path = measurement_path(data_dir)
+    path.write_text(path.read_text(encoding="utf-8").replace('"complete": true',
+                                                             '"complete": false'), "utf-8")
     code, _, err = cli("copilot", "login", **login_env)
     assert code == 1
-    assert "run the probe" in err
+    assert "incomplete" in err
     assert launches == []
     assert copilot_app.page_hits == 0

@@ -122,6 +122,17 @@ def test_the_installed_command_runs_from_another_folder_with_the_mock(installed,
     assert sorted(p.name for p in elsewhere.iterdir()) == []  # nothing written where it ran
 
 
+def test_the_installed_command_has_the_first_time_login(installed, tmp_path):
+    """`ai-harness login` measures Copilot from the wheel: the probe is in the package, and it
+    imports nothing from scripts/ (change login-first-time)."""
+    code = ("import sys, harness.probe.first_time as f; "
+            "print(f.sends_at_most(), 'copilot_discovery' in sys.modules, "
+            "any(m.startswith('scripts') for m in sys.modules))")
+    found = _run([str(installed["python"]), "-I", "-c", code], cwd=tmp_path)
+    assert found.returncode == 0, found.stderr
+    assert found.stdout.split() == ["18", "False", "False"]
+
+
 def test_building_changes_nothing_in_the_tree(installed):
     status = _run(["git", "status", "--porcelain", "--ignored=no"], cwd=REPO_ROOT)
     assert "dist/" not in status.stdout and ".gitignore" not in status.stdout
