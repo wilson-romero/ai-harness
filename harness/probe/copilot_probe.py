@@ -1053,12 +1053,30 @@ async def step_login(probe: Probe, result: dict) -> None:
             result["first_load_ms"] = round((time.monotonic() - loaded) * 1000)
         except PlaywrightError:
             result["first_load_ms"] = None
-        result["controllable"] = await page.locator("body").count() == 1
+        result["controllable"] = await _answers(page)
         say("Edge is open with the dedicated profile. Sign in by hand (password, MFA).")
         say("When you see Copilot ready to chat, come back here and press Enter.")
         result["confirmed_by_person"] = await wait_for_person(context)
         if result["confirmed_by_person"]:
+            if result["controllable"] is not True:
+                # The first look can land in the middle of the sign-in redirects of a new
+                # profile; what counts is the page the person saw ready.
+                pages = [p for p in context.pages if not p.is_closed()]
+                result["controllable"] = bool(pages) and await _answers(pages[-1])
             await describe_ready_page(context, probe, result)
+
+
+async def _answers(page: Page) -> bool:
+    """Whether Edge answers for this page: it has one body. A page that is navigating (a
+    sign-in redirect) can raise or show none for a moment, so it is asked a few times."""
+    for _ in range(20):
+        try:
+            if await page.locator("body").count() == 1:
+                return True
+        except PlaywrightError:
+            pass
+        await asyncio.sleep(0.25)
+    return False
 
 
 async def describe_ready_page(context: BrowserContext, probe: Probe, result: dict) -> None:
