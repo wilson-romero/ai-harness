@@ -40,7 +40,7 @@ def test_synthetic_measurement_is_accepted(tmp_path):
 
 
 def test_missing_measurement_is_rejected(tmp_path):
-    with pytest.raises(MeasurementError, match="run the probe"):
+    with pytest.raises(MeasurementError, match="run `ai-harness login`"):
         load_measurement(tmp_path)
 
 

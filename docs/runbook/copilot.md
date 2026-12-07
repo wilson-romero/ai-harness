@@ -4,6 +4,8 @@ Este runbook es para ti, Wilson, en tu equipo y con tu login. Nada de lo que hag
 
 Un solo camino: **`login` → `measure` → `login-state`**. La sonda encuentra sola los controles de Copilot; codegen solo hace falta si ella te pide un control concreto (anexo).
 
+**Sin clon del repo** (comando instalado): `ai-harness login` hace los tres pasos cuando aún no hay `ui.json` en la carpeta de datos. Abre Edge para que inicies sesión y pulses Enter, dice cuántos prompts fijos enviará la medición (hasta 18) y pregunta `[y/N]`; con `n` no mide nada y la sesión queda guardada. La sonda vive en `harness/probe/`; `scripts/copilot_probe.py` solo la llama, para los pasos sueltos de abajo.
+
 ## Qué hace la sonda y qué no
 
 - Abre **Microsoft Edge instalado** con un **perfil dedicado** al harness, nunca con tu perfil personal ni con el de trabajo habitual.
@@ -16,7 +18,7 @@ Un solo camino: **`login` → `measure` → `login-state`**. La sonda encuentra 
 
 Edge instalado con el instalador normal. **No ejecutes `playwright install`**: sobrescribe el Edge del sistema. En la raíz del repo, `uv sync`. Todos los comandos se ejecutan desde la raíz del repo.
 
-Elige una carpeta de datos **fuera del repo** y la URL del chat de Copilot. `https://copilot.cloud.microsoft/chat` es la dirección pública del chat de Microsoft 365 Copilot y sirve de ejemplo; si en tu empresa entras por otra, usa esa. **Pon la ruta del chat, no la raíz del host**: la raíz (`https://copilot.cloud.microsoft/`) enseña la portada de invitado, con su propio cuadro de preguntas y un botón de iniciar sesión, aunque la sesión sea válida (comprobado en macOS el 2026-11-24). La sonda no tiene URL por defecto: así nunca abre una página que no elegiste.
+Elige una carpeta de datos **fuera del repo** y la URL del chat de Copilot. `https://copilot.cloud.microsoft/chat` es la dirección pública del chat de Microsoft 365 Copilot y sirve de ejemplo; si en tu empresa entras por otra, usa esa. **Pon la ruta del chat, no la raíz del host**: la raíz (`https://copilot.cloud.microsoft/`) enseña la portada de invitado, con su propio cuadro de preguntas y un botón de iniciar sesión, aunque la sesión sea válida (comprobado en macOS el 2026-11-24). Sin `HARNESS_COPILOT_URL`, la sonda y `ai-harness` usan esa dirección pública del chat; la variable sigue mandando.
 
 PowerShell (Windows):
 

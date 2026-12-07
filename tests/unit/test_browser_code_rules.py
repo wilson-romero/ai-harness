@@ -36,9 +36,8 @@ def _offenders(pattern: re.Pattern[str], *roots: str) -> list[str]:
 
 def test_no_recording_options_anywhere_near_the_browser():
     roots = [
-        "harness",
+        "harness",  # the probe lives in harness/probe/ (change login-first-time)
         "scripts/copilot_probe.py",
-        "scripts/copilot_discovery.py",
         "tests/browser",
         "tests/copilot_app.py",
     ]

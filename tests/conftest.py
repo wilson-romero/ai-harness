@@ -58,6 +58,8 @@ HARNESS_VARS = [
     "HARNESS_PROFILE",
 ]
 VAULT_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "vault-synthetic"
+# Where a test's default Copilot address points: a local port nothing listens on.
+NO_COPILOT_URL = "http://127.0.0.1:9/chat"
 
 # Credentials of each known format, assembled at run time so that no versioned file contains
 # one. Keys are the redaction kinds.
@@ -104,6 +106,8 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
     users = tmp_path_factory.mktemp("user")
     monkeypatch.setenv("XDG_DATA_HOME", str(users / "share"))
     monkeypatch.setattr(user_settings, "home_folder", lambda: users / "home")
+    # The default Copilot address (login-first-time) is never the real one in a test.
+    monkeypatch.setattr(user_settings, "DEFAULT_COPILOT_URL", NO_COPILOT_URL)
     if request.node.get_closest_marker("edge"):
         request.getfixturevalue("edge_ready")
 
@@ -340,6 +344,7 @@ def cli(
 def subprocess_env(data_dir: Path, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in HARNESS_VARS}
     env["HARNESS_DATA_DIR"] = str(data_dir)
+    env["HARNESS_COPILOT_URL"] = NO_COPILOT_URL  # a separate process never gets the real default
     env.update(extra)
     return env
 

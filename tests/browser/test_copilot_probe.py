@@ -27,7 +27,7 @@ from tests.copilot_app import CANARIES, SyntheticCopilot
 
 pytestmark = pytest.mark.edge
 
-PROBE_PATH = REPO_ROOT / "scripts" / "copilot_probe.py"
+PROBE_PATH = REPO_ROOT / "harness" / "probe" / "copilot_probe.py"
 SYNTHETIC_UI = REPO_ROOT / "tests" / "fixtures" / "copilot_ui" / "ui.json"
 TENANT_CANARY = "ZZ-CANARY-TENANT-5150"
 BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".zip", ".har", ".webm", ".mp4", ".trace"}
