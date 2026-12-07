@@ -1,6 +1,6 @@
 [project]
 name = "ai-harness"
-version = "0.3.1"
+version = "0.4.0"
 description = "Local architecture copilot: Copilot Web, MCP, Skills, memory and Enterprise Architect"
 requires-python = ">=3.14,<3.15"
 dependencies = [
@@ -9,6 +9,20 @@ dependencies = [
     "pydantic>=2.14.4",
     "textual==8.2.8",
 ]
+
+# One command, `ai-harness` (change installable-command). `main.py` stays the entry of a clone.
+[project.scripts]
+ai-harness = "harness.cli:run"
+
+# uv's own backend: uv builds with it without downloading anything (offline), and it puts in the
+# wheel every file under harness/ (the migrations' .sql and the bundled skills) and nothing else.
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "harness"
+module-root = ""
 
 [dependency-groups]
 dev = [

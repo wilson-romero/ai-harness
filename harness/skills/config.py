@@ -13,8 +13,9 @@ APPROVAL_TTL_ENV = "HARNESS_APPROVAL_TTL_S"
 DEFAULT_APPROVAL_TTL_S = 900
 APPROVAL_TTL_MIN_S = 60
 APPROVAL_TTL_MAX_S = 3600
-# The repository's own `skills/` folder, found from the package, not from the current directory.
-DEFAULT_SKILLS_DIR = Path(__file__).resolve().parent.parent.parent / "skills"
+# The skills that come with the harness, inside the package (so an installed wheel has them too),
+# found from the package, not from the current directory (change installable-command).
+DEFAULT_SKILLS_DIR = Path(__file__).resolve().parent / "bundled"
 
 
 @dataclass(frozen=True)

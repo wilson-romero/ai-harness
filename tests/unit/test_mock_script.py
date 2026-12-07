@@ -4,6 +4,8 @@ import asyncio
 import json
 from uuid import uuid7
 
+from pathlib import Path
+
 import pytest
 
 from harness.core.contracts import LLMRequest
@@ -99,7 +101,9 @@ def test_skills_dir_must_be_absolute(tmp_path):
         load_skill_settings({"HARNESS_SKILLS_DIR": "skills"})
     assert load_skill_settings({"HARNESS_SKILLS_DIR": str(tmp_path)}).skills_dir == tmp_path
     default = load_skill_settings({}).skills_dir
-    assert default.name == "skills" and (default.parent / "harness").is_dir()
+    # Inside the package (change installable-command), so that an installed wheel has it.
+    assert default == Path(__file__).resolve().parents[2] / "harness" / "skills" / "bundled"
+    assert (default / "hls-review" / "SKILL.md").is_file()
 
 
 def test_a_responses_file_written_by_windows_powershell_loads(tmp_path):

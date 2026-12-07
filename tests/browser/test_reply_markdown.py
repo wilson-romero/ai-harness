@@ -32,7 +32,7 @@ LABEL = Locators.model_validate(
 
 def skill_check(skill: str) -> ValidateStep:
     """The validate step of one of the repository's real Skills, as it is shipped."""
-    workflow = json.loads((REPO_ROOT / "skills" / skill / "workflow.json").read_text("utf-8"))
+    workflow = json.loads((REPO_ROOT / "harness" / "skills" / "bundled" / skill / "workflow.json").read_text("utf-8"))
     step = next(s for s in workflow["steps"] if s["kind"] == "validate")
     return ValidateStep.model_validate(step)
 

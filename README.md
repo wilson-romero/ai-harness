@@ -16,9 +16,22 @@ Un harness que da manos a un modelo web que solo sabe chatear: Microsoft 365 Cop
 | Aislado | El harness nunca dice que lo esté. Una escritura aprobada se escribe con tu cuenta. |
 | Privado frente al proveedor | Lo que el modelo lee (ficheros de la carpeta de trabajo, notas de la memoria, salida de las órdenes) **se envía al proveedor**. Con Copilot, sale de tu equipo. |
 
-Versión: **0.3.1** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
+## Instalar (una orden)
 
-**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.3.1](#límites-conocidos-de-031) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
+Necesitas [uv](https://docs.astral.sh/uv/). Igual en macOS, Linux y Windows (PowerShell):
+
+```sh
+uv tool install git+https://github.com/wilson-romero/ai-harness@v0.4.0
+ai-harness --version
+```
+
+Si la terminal no encuentra `ai-harness`: `uv tool update-shell` y abre otra terminal. Para usarlo, entra en la carpeta de tu proyecto y escribe `ai-harness` (abre la conversación; sin nada más, con el Mock). Iniciar sesión en Copilot: `ai-harness login`. Actualizar: `uv tool upgrade ai-harness`.
+
+Los datos van a `~/ai-harness-data` si existe; si no, a `~/Library/Application Support/ai-harness` (macOS), `~/.local/share/ai-harness` (Linux) o `%LOCALAPPDATA%\ai-harness` (Windows). `HARNESS_DATA_DIR` sigue mandando.
+
+Versión: **0.4.0** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
+
+**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.4.0](#límites-conocidos-de-040) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
 
 ## Requisitos
 
@@ -31,7 +44,7 @@ Versión: **0.3.1** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Segur
 
 Después de instalar uv, **cierra la terminal y abre otra**, para que encuentre la orden `uv`.
 
-Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-031)) y Linux (solo los tests automáticos).
+Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-040)) y Linux (solo los tests automáticos).
 
 ## Instalar en un equipo nuevo
 
@@ -41,7 +54,7 @@ macOS o Linux (Terminal):
 
 ```sh
 cd ~
-git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.4.0 https://github.com/wilson-romero/ai-harness.git
 cd ~/ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -51,7 +64,7 @@ Windows (PowerShell):
 
 ```powershell
 cd $HOME
-git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.4.0 https://github.com/wilson-romero/ai-harness.git
 cd $HOME\ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -63,7 +76,7 @@ Qué ves: git avisa de `detached HEAD` (es normal con una versión fija), uv ins
 
 | Quieres | Orden de `git clone` |
 |---|---|
-| La versión publicada 0.3.1 (recomendado) | `git clone --branch v0.3.1 https://github.com/wilson-romero/ai-harness.git` |
+| La versión publicada 0.4.0 (recomendado) | `git clone --branch v0.4.0 https://github.com/wilson-romero/ai-harness.git` |
 | La última versión publicada, sea cual sea | `git clone https://github.com/wilson-romero/ai-harness.git` (la rama `main`) |
 | Lo que está en desarrollo, aún sin publicar | `git clone --branch develop https://github.com/wilson-romero/ai-harness.git` |
 
@@ -296,7 +309,7 @@ export HARNESS_MEMORY_MACHINE=equipo-demo
 
 Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `architecture-memory` (una nota de decisión). El harness nunca modifica ni borra una nota existente. Detalle: [Memoria del proyecto](#memoria-del-proyecto) y [`SECURITY.md`](SECURITY.md).
 
-## Límites conocidos de 0.3.1
+## Límites conocidos de 0.4.0
 
 - **Terminal pequeña:** en la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
 - **Windows:**
@@ -313,6 +326,7 @@ Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `arch
 
 | Versión | Qué trae |
 |---|---|
+| 0.4.0 | El comando `ai-harness`: se instala con una orden (`uv tool install`) y se llama sin variables; la carpeta de datos es automática; `ai-harness login`. |
 | 0.3.1 | El README al día (instalar, primera prueba, Copilot, comandos, memoria, límites). El resultado de cada aprobación siempre a la vista: un bloque propio con `done`, `not done` o `uncertain` que nunca se pliega; `run: approved; starting`; la salida de una orden antes de su resultado. |
 | 0.3.0 | El agente de código con aprobación (leer, buscar, escribir, editar, `/undo`, `/run`) y la segunda memoria (preferencias, búsqueda, captura de cada turno y resumen de sesiones). |
 
