@@ -138,6 +138,8 @@ MAX_FILE_BYTES = MAX_INPUT_BYTES
 MAX_COMPLETIONS = 200
 # Independent review of #60, MEDIA-1: plan mode writes nothing, but what it reads goes to the
 # provider as for a message; every line that names /plan says both.
+MOCK_SAID = ("model: the Mock, a synthetic test model: its answers are canned and nothing "
+             "leaves this computer (HARNESS_PROVIDER=mock; unset it for Copilot)")
 PLAN_SAID = ("/plan only plans: what it reads goes to the provider as for a message (/workspace "
              "send off stops it), and it writes nothing")
 STYLED_HINT = (
@@ -852,6 +854,7 @@ class Conversation:
             rule = "-" * min(max(columns, MIN_COLUMNS) - 1, len(status))
             self._emit(harness_rows([status], columns, STATUS) + harness_rows([rule], columns))
             self._say("\n".join(STYLED_HINT))
+            self._model_line()
             self._say_output_problem()
             self._agent_off_line()
             self._memory_line()
@@ -863,9 +866,15 @@ class Conversation:
             f"project:  {session.project_id or '-'}",
             hint,
         ]))
+        self._model_line()
         self._say_output_problem()
         self._agent_off_line()
         self._memory_line()
+
+    def _model_line(self) -> None:
+        """login-first-time: the Mock says what it is, so nobody takes it for the real model."""
+        if self._deps.provider.synthetic_content:
+            self._say(MOCK_SAID)
 
     def _memory_line(self) -> None:
         """memory-recall D8: once, at the opening, when a vault is configured: what of it

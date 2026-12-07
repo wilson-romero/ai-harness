@@ -375,7 +375,7 @@ def load_measurement(data_dir: Path) -> UiMeasurement:
     path = measurement_path(data_dir)
     if not path.is_file():
         raise MeasurementError(
-            f"no Copilot measurement at {path}; run the probe first (docs/runbook/copilot.md)"
+            f"no Copilot measurement at {path}; run `ai-harness login`"
         )
     measurement = parse_measurement(path.read_text(encoding="utf-8"), path.name)
     missing = measurement.missing_parts()

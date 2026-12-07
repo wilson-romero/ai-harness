@@ -300,7 +300,7 @@ async def test_signed_out_the_conversation_opens_and_the_question_asks_to_sign_i
     c = chat(["hola ZQX-END-1", "/exit"])
     assert await c.conversation.run() == 0
     assert c.statuses() == ["authentication_required"]
-    assert "main.py copilot login" in c.terminal.text
+    assert "ai-harness login" in c.terminal.text
     assert app.prompt_count == 0 and app.login_events == []  # nothing typed anywhere
     assert len(launches) == 1 and c.closed()
     # Control: signed in, the same conversation sends.

@@ -148,7 +148,7 @@ async def test_signed_out_the_notice_is_a_harness_line(app, data_dir, tmp_path):
     tui = _tui(data_dir, tmp_path, app.url())
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.send(pilot, "hola ZQX-END-1")
-        await tui.until(pilot, lambda: "main.py copilot login" in tui.harness(), timeout=TIMEOUT_S)
+        await tui.until(pilot, lambda: "ai-harness login" in tui.harness(), timeout=TIMEOUT_S)
         await tui.ready(pilot)
         assert tui.blocks("foreign") == []  # nothing shown as if Copilot had said it
         await _leave(tui, pilot)
