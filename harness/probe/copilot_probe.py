@@ -110,7 +110,7 @@ from pydantic import ValidationError  # noqa: E402
 
 DISCOVERED_FILE = "discovered.json"
 CODE_WAIT_S = 20.0  # `code-language`: how long a reopened conversation may take to show its code
-REQUIRED_LOCATORS = ("composer", "new_conversation", "user_turn", "assistant_turn")
+REQUIRED_LOCATORS = ("composer", "user_turn", "assistant_turn")
 
 # -- what the probe sends: fixed, synthetic, nothing else ---------------------------------------
 
@@ -293,9 +293,16 @@ async def wait_ready(page: Page, locators: Locators, probe: Probe) -> None:
     )
 
 
-async def open_new_conversation(page: Page, locators: Locators) -> bool:
+async def open_new_conversation(page: Page, locators: Locators, url: str | None = None) -> bool:
+    """Click the new-conversation control when it is known; without it, open the configured
+    address, as a person would (a page variant may have no control discovery recognises)."""
     try:
-        await locators.new_conversation.resolve(page).first.click(timeout=5000)
+        if locators.new_conversation is not None:
+            await locators.new_conversation.resolve(page).first.click(timeout=5000)
+        elif url is not None:
+            await page.goto(url)
+        else:
+            return False
         return True
     except PlaywrightError:
         return False
@@ -1140,7 +1147,7 @@ async def step_measure(probe: Probe, result: dict) -> None:
             await page.goto(probe.url)
             await wait_ready(page, locators, probe)
             startups.append(round((time.monotonic() - started) * 1000))
-            if await open_new_conversation(page, locators):
+            if await open_new_conversation(page, locators, probe.url):
                 await settle_page(page, probe.copilot_host, probe.settings.copilot_ready_timeout_s)
                 await wait_ready(page, locators, probe)
             before.append(page.url)
@@ -1189,7 +1196,7 @@ async def measure_sizes(probe: Probe, locators: Locators, result: dict) -> int:
         await page.goto(probe.url)
         await wait_ready(page, locators, probe)
         startup = round((time.monotonic() - started) * 1000)
-        if await open_new_conversation(page, locators):
+        if await open_new_conversation(page, locators, probe.url):
             await settle_page(page, probe.copilot_host, probe.settings.copilot_ready_timeout_s)
             await wait_ready(page, locators, probe)
         composer = locators.composer.resolve(page).first
@@ -2837,6 +2844,12 @@ def new_result(step: str) -> dict:
     return result
 
 
+def current_settings() -> Settings:
+    """The settings `ai-harness` uses: the same data folder and settings file."""
+    return Settings.from_env(user_settings.effective_environ(
+        os.environ, user_settings.home_folder()))
+
+
 def main(argv: list[str] | None = None) -> int:
     setup_output()
     args = build_parser().parse_args(argv)  # anything extra is refused here, before a browser
@@ -2844,8 +2857,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # change installable-command: the data folder and the address of the settings file,
         # as `ai-harness` uses them, so the probe and the command share one data folder.
-        settings = Settings.from_env(user_settings.effective_environ(
-            os.environ, user_settings.home_folder()))
+        settings = current_settings()
         probe = Probe(settings, settings.require_copilot_url(), settings.data_dir / MEASUREMENT_DIR,
                       session=getattr(args, "session", None),
                       questions=getattr(args, "questions", SPEED_QUESTIONS),

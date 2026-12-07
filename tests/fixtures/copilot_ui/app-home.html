@@ -1,0 +1,119 @@
+<!doctype html>
+<!--
+  Synthetic chat shape for the provider without a measurement. Invented structure and
+  canaries; it imitates no real page. The page lives at /home (a landing path), its labels are
+  Spanish, the left navigation starts with an entry "Nuevo" that no rule must need, the editor
+  is a text box with a placeholder, a "+" and a microphone button sit by it, and the send
+  button appears only once something is typed (Enter sends too). The first send files the
+  question under /chat/conversation/<id>, and its title shows in the history list on the left.
+  Query parameters:
+    chunk_ms=N delay between reply chunks (default 40)
+-->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Inicio sintetico ZZ-CANARY-PAGE-TITLE-6123</title>
+<style>
+  body { font-family: sans-serif; display: flex; gap: 1rem; margin: 0; }
+  nav { width: 14rem; padding: .5rem; }
+  nav a { display: block; padding: .2rem 0; }
+  main { flex: 1; display: flex; flex-direction: column; min-height: 100vh; }
+  .bubble { margin: .25rem 0; padding: .25rem; }
+  .bubble.mine { background: #eef; }
+  textarea { width: 32rem; min-height: 3rem; }
+  .send[hidden] { display: none; }
+</style>
+</head>
+<body>
+<nav class="rail">
+  <a href="#" class="rail-item" data-slot="first">Nuevo</a>
+  <a href="#" class="rail-item">Buscar</a>
+  <a href="#" class="rail-item">Biblioteca</a>
+  <a href="#" class="rail-item">Agentes</a>
+  <div class="profile-chip">ZZ-CANARY-ACCOUNT-3393</div>
+  <ul class="history">
+    <li><a href="#" class="history-link">ZZ-CANARY-TITLE-7785 notas</a></li>
+  </ul>
+</nav>
+<main>
+  <div class="picker"><button type="button" class="picker-button">Automático</button></div>
+  <section class="thread"></section>
+  <div class="composer">
+    <textarea class="box" placeholder="Enviar un mensaje a Copilot"></textarea>
+    <div class="tools">
+      <button type="button" class="tool" aria-label="Agregar">+</button>
+      <button type="button" class="tool" aria-label="Micrófono">m</button>
+      <button type="button" class="send" aria-label="Enviar" hidden>&gt;</button>
+    </div>
+  </div>
+</main>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const chunkMs = Number(params.get("chunk_ms") || 40);
+  const thread = document.querySelector(".thread");
+  const box = document.querySelector(".box");
+  const send = document.querySelector(".send");
+  const titles = document.querySelector(".history");
+  let conversation = null;
+  let busy = false;
+
+  function bubble(mine, text) {
+    const wrap = document.createElement("div");
+    wrap.className = mine ? "bubble mine" : "bubble";
+    const p = document.createElement("p");
+    p.textContent = text;
+    wrap.appendChild(p);
+    thread.appendChild(wrap);
+    return p;
+  }
+  function showSend() { send.hidden = box.value.trim() === ""; }
+  async function load() {
+    const match = location.pathname.match(/^\/chat\/conversation\/([^/]+)$/);
+    if (!match) return;
+    const response = await fetch("/api/conversation/" + match[1]);
+    if (!response.ok) return;
+    conversation = match[1];
+    for (const turn of (await response.json()).turns) bubble(turn.role === "user", turn.text);
+  }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function submit() {
+    const prompt = box.value;
+    if (!prompt.trim() || busy) return;
+    busy = true;
+    box.value = "";
+    showSend();
+    bubble(true, prompt);
+    const response = await fetch("/api/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation, prompt }),
+    });
+    const data = await response.json();
+    if (!conversation) {
+      const title = document.createElement("li");
+      title.innerHTML = '<a href="#" class="history-link"></a>';
+      title.firstChild.textContent = prompt;  // the real list titles a chat by its question
+      titles.prepend(title);
+    }
+    conversation = data.conversation;
+    window.history.replaceState(null, "", "/chat/conversation/" + conversation + location.search);
+    const p = bubble(false, "");
+    for (let i = 0; i < data.reply.length; i += 5) {
+      p.textContent = data.reply.slice(0, i + 5);
+      await sleep(chunkMs);
+    }
+    busy = false;
+  }
+
+  box.addEventListener("input", showSend);
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
+  });
+  send.addEventListener("click", submit);
+  load();
+})();
+</script>
+</body>
+</html>

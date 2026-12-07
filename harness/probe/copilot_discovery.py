@@ -36,9 +36,9 @@ WATCH_INTERVAL_MS = 100
 
 INSTALL_JS = r"""
 () => {
-  if (window.__aiHarnessProbe && window.__aiHarnessProbe.version === 1) return;
+  if (window.__aiHarnessProbe && window.__aiHarnessProbe.version === 2) return;
   const P = window.__aiHarnessProbe = {
-    version: 1, elements: new Map(), serialOf: new WeakMap(), next: 1, watch: null,
+    version: 2, elements: new Map(), serialOf: new WeakMap(), next: 1, watch: null,
   };
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
   const EDITABLE = 'textarea, input[type="text"], input:not([type]), [contenteditable="true"], ' +
@@ -264,6 +264,7 @@ INSTALL_JS = r"""
   };
   P.contains = (a, b) => { const A = get(a), B = get(b); return !!(A && B && A.contains(B)); };
   P.alive = (s) => { const el = get(s); return !!(el && el.isConnected); };
+  P.serial = (el) => (el ? reg(el) : null);
 
   // -- what appears, disappears and flips while a reply streams --
   P.watchStart = () => {
@@ -329,7 +330,7 @@ INSTALL_JS = r"""
 
   // -- "new conversation": by accessible name in common UI languages, or by attributes --
   P.newChatCandidates = () => {
-    const NAME = /^\s*(new chat|new conversation|start (a )?new (chat|conversation)|nuevo chat|nueva conversaci[oó]n|chat nuevo|iniciar (un )?(nuevo chat|nueva conversaci[oó]n)|neuer chat|neue unterhaltung|nouvelle conversation|nouveau chat|nova conversa|novo chat|nuova chat|nuova conversazione)\b/i;
+    const NAME = /^\s*(new chat|new conversation|nuevo|nueva|start (a )?new (chat|conversation)|nuevo chat|nueva conversaci[oó]n|chat nuevo|iniciar (un )?(nuevo chat|nueva conversaci[oó]n)|neuer chat|neue unterhaltung|nouvelle conversation|nouveau chat|nova conversa|novo chat|nuova chat|nuova conversazione)\b/i;
     const ATTR = /new[-_]?(chat|conversation)|newchat|newconversation/i;
     const out = [];
     for (const el of document.querySelectorAll('button, [role="button"], a')) {
@@ -345,6 +346,34 @@ INSTALL_JS = r"""
     return out;
   };
   P.click = (s) => { const el = get(s); if (el) el.click(); return !!el; };
+
+  // -- the person's own question and its reply, without a test prompt (provider defaults) --
+  // The place that shows `prompt` closest in the tree to `editor`; climbing from it, the
+  // first level with a later visible sibling that holds text other than the prompt: that
+  // level is the user turn, the sibling the reply. Serials only; null while there is none.
+  P.turnPair = (prompt, editor) => {
+    const chainOf = (el) => { const out = []; for (let x = el; x; x = parentOf(x)) out.push(x); return out; };
+    const near = editor ? new Set(chainOf(editor)) : null;
+    let hit = null, best = -1;
+    for (const s of P.findText(prompt, [], null)) {
+      const el = get(s);
+      const chain = chainOf(el);
+      const shared = near ? chain.length - chain.findIndex((x) => near.has(x)) : 0;
+      if (shared >= best) { best = shared; hit = el; }  // a tie: the later one
+    }
+    const own = norm(prompt);
+    for (let user = hit; user && user !== document.body; user = parentOf(user)) {
+      if (editor && user.contains(editor)) return null;
+      for (let r = user.nextElementSibling; r; r = r.nextElementSibling) {
+        if (editor && r.contains(editor)) break;
+        if (!visible(r) || SKIP.has(r.tagName)) continue;
+        const text = norm(r.textContent);
+        if (!text || text === own) continue;
+        return { user: reg(user), reply: reg(r) };
+      }
+    }
+    return null;
+  };
 
   // -- a page that offers to sign in is not the chat: count visible elements marked so --
   P.signedOutHints = (%HINTS%);
@@ -747,8 +776,7 @@ async def discover(
             break
         attempt["url_changed"] = page.url != url_then
         attempt["turn_counts"] = [await js(page, "count", t, None) for t in turns]
-    if "new_conversation" not in found.locators:
-        found.missing.append("new_conversation")
+    # Not required: without the control a new conversation opens at the configured address.
     facts["locator_kinds"] = {
         name: kind_of(spec["css"]) for name, spec in found.locators.items() if isinstance(spec, dict)
     }

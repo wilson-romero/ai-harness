@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import hashlib
 import time
 from collections.abc import Callable
@@ -73,6 +74,19 @@ from harness.providers.base import (
     ProviderUncertain,
     RemoteConversationLost,
 )
+from harness.providers.copilot_defaults import (
+    UNLEARNED,
+    UNLEARNED_REF,
+    Learned,
+    buttons_near,
+    send_button,
+    default_measurement,
+    learn_composer,
+    learn_reference,
+    learn_turns,
+    load_learned,
+    save_learned,
+)
 from harness.providers.copilot_timings import TurnTimings, record as record_timings
 from harness.providers.copilot_ui import (
     ConversationRef,
@@ -83,6 +97,7 @@ from harness.providers.copilot_ui import (
     ResponseModeControl,
     UiMeasurement,
     load_measurement,
+    measurement_path,
 )
 
 PROVIDER_NAME = "copilot_web"
@@ -121,6 +136,12 @@ MODE_REREAD_S = 5.0  # bound on reading the mode again after the answer
 # (change copilot-turn-speed, D2): the back-and-forth of a conversation. After a longer pause a
 # reload costs little next to the pause, and the page may have changed in ways it does not show.
 REUSE_MAX_IDLE_S = 120.0
+# Without a measurement, the page never showed a message box in time: what a person can do.
+NO_EDITOR_ADVICE = (". Copilot's message box was not found on the page. Ask again; if it keeps "
+                    "happening, run `ai-harness login`, check in the Edge window that Copilot "
+                    "shows its message box, and ask again. To report it, attach the file that "
+                    "`ai-harness copilot structure` writes (no text of the "
+                    "page, structure only)")
 
 # Characters in the editor: a field's value, else the text content. Zero-width characters do
 # not count (a rich editor keeps some as cursor anchors) and neither do line breaks, which a
@@ -573,6 +594,8 @@ class _Plan:
     measurement: UiMeasurement
     ref: ConversationRef
     limit: int
+    # No measurement: built-in values, and controls learned on the page (copilot_defaults).
+    learning: bool = False
 
 
 @dataclass(frozen=True)
@@ -664,6 +687,7 @@ class CopilotWebProvider:
         # counts only (`TurnTimings`: path, declined, end, attempts, outcome, phases_ms,
         # total_ms, early_endings); never text, URL or names.
         self.last_timings: TurnTimings | None = None
+        self._page_controls = False
 
     # -- resources for a conversation (interactive-shell D5; this change's D3) --------------
 
@@ -705,7 +729,8 @@ class CopilotWebProvider:
         """Whether the measured page has this mode (response-mode D1, D2): `auto` always."""
         if mode is ResponseMode.AUTO:
             return
-        control = load_measurement(self._settings.data_dir).response_mode
+        measured = measurement_path(self._settings.data_dir).exists()
+        control = load_measurement(self._settings.data_dir).response_mode if measured else None
         if control is None or mode.value not in control.options:
             raise ModeUnavailable(
                 f"Copilot cannot set the response mode {mode} yet: the measurement (ui.json) has "
@@ -726,10 +751,15 @@ class CopilotWebProvider:
 
     def _plan(self) -> _Plan:
         url = self._settings.require_copilot_url()
-        measurement = load_measurement(self._settings.data_dir)
+        data_dir = self._settings.data_dir
+        # A measurement, when present, wins; unless this conversation already found another
+        # variant of the page than the measured one (`_Turn.use_page_controls`).
+        learning = self._page_controls or not measurement_path(data_dir).exists()
+        measurement = (default_measurement(load_learned(data_dir)) if learning
+                       else load_measurement(data_dir))
         ref = measurement.conversation_ref
         assert ref is not None and measurement.max_prompt_chars is not None  # complete
-        if ref.url_for(url, "probe") is None:
+        if ref.url_for(url, "probe") is None and not (learning and ref == UNLEARNED_REF):
             raise MeasurementError(
                 "the measured conversation reference has no fixed path before the identifier, "
                 "so a conversation cannot be reopened; run the probe's measure step again"
@@ -737,7 +767,7 @@ class CopilotWebProvider:
         limit = measurement.max_prompt_chars
         if self._settings.copilot_max_prompt_chars is not None:
             limit = min(limit, self._settings.copilot_max_prompt_chars)
-        return _Plan(url, measurement, ref, limit)
+        return _Plan(url, measurement, ref, limit, learning)
 
     # -- one question -----------------------------------------------------------------------
 
@@ -795,6 +825,12 @@ class CopilotWebProvider:
         speed = self._speed or speed_for(self._settings, plan.measurement)
         turn = _Turn(self._settings, plan, request, on_sent, events, deadline,
                      on_mode or (lambda mode: None), speed=speed, timings=timings)
+        try:
+            return await self._ask_mapped(turn, deadline, held)
+        finally:
+            self._page_controls = self._page_controls or turn.plan.learning
+
+    async def _ask_mapped(self, turn: _Turn, deadline: float, held: bool) -> str:
         try:
             if held:
                 return await self._ask_held(turn, deadline)
@@ -899,6 +935,10 @@ class _Turn:
         self.on_mode = on_mode
         self.confirmed_mode: ResponseMode | None = None
         self.plan = plan
+        self.ref = plan.ref  # learned after the first reply when there is no measurement
+        # No measurement and a new conversation: the person's question shows the turns.
+        self.learn_turns = plan.learning and request.remote_ref is None
+        self.url_at_send = ""
         self.request = request
         self.on_sent = on_sent
         self.events = events
@@ -974,7 +1014,15 @@ class _Turn:
         composer = self.locators.composer.resolve(page).first
         expected = editor_length(self.request.prompt)
         with timings.phase("type"):
+            near = await buttons_near(page, composer) if self.plan.learning else None
             await self.put_prompt(page, composer, expected)
+            if near is not None:
+                # Without a measurement: a button that typing showed or enabled by the editor
+                # sends; with none, Enter does (both as the probe's discovery decides).
+                button = await send_button(page, composer, near)
+                if button is not None:
+                    self.locators = self.locators.model_copy(
+                        update={"send_with": "button", "send": button})
         with timings.phase("send"):
             await self.send(composer)
         while True:
@@ -1014,7 +1062,7 @@ class _Turn:
         """When the answer ends, the address must still name the session's conversation: if
         the platform filed the prompt in another one, the answer belongs to that one."""
         remote = self.request.remote_ref
-        if remote is not None and self.plan.ref.identifier_in(page.url) != remote:
+        if remote is not None and self.ref.identifier_in(page.url) != remote:
             raise ProviderUncertain(
                 "the answer ended in another remote conversation than this session's, so it "
                 "is not shown and the session keeps its own; the prompt was not resent"
@@ -1048,7 +1096,7 @@ class _Turn:
             )
         users = self.locators.user_turn.resolve(page)
         last_before = await users.last.element_handle() if await users.count() else None
-        reference = self.plan.ref.identifier_in(page.url)
+        reference = self.ref.identifier_in(page.url)
         selector = _ModeSelector(page, control, self._other_controls())
         unusable = await selector.unusable()
         if unusable is not None:  # finding 4: nothing of this selector is clicked
@@ -1074,7 +1122,7 @@ class _Turn:
             problem = f"the page did not respond to the selector ({type(exc).__name__})"
         # As `guard` does (finding 1): the address still names the conversation and no user
         # turn came after the last one; a count would also change with a late history.
-        if self.plan.ref.identifier_in(page.url) != reference or \
+        if self.ref.identifier_in(page.url) != reference or \
                 await users.evaluate_all(NEW_TURN_SINCE_JS, last_before):
             raise ProviderError(
                 "the page changed its conversation while the response mode was set, so nothing "
@@ -1135,7 +1183,7 @@ class _Turn:
     # -- before sending ---------------------------------------------------------------------
 
     async def open_conversation(self, page: Page) -> None:
-        ref, remote = self.plan.ref, self.request.remote_ref
+        ref, remote = self.ref, self.request.remote_ref
         target = self.plan.url if remote is None else ref.url_for(self.plan.url, remote)
         assert target is not None
         ready_by = min(self.deadline, time.monotonic() + self.settings.copilot_ready_timeout_s)
@@ -1150,6 +1198,11 @@ class _Turn:
             # A slow or failed load is judged below, by what the page shows in time.
         with timings.phase("ready"):
             await self.wait_ready(page, ready_by)
+        if self.plan.learning:
+            # Looking only: the probe's editor rule on the ready page, before anything is typed.
+            composer = await learn_composer(page)
+            if composer is not None:
+                self.locators = self.locators.model_copy(update={"composer": composer})
         with timings.phase("settle"):
             await self.settle(page, ready_by)
         with timings.phase("history"):
@@ -1178,7 +1231,7 @@ class _Turn:
             return "other session"
         if time.monotonic() - memory.at > REUSE_MAX_IDLE_S:
             return "idle"
-        if self.plan.ref.identifier_in(page.url) != remote or host_of(page.url) != self.host:
+        if self.ref.identifier_in(page.url) != remote or host_of(page.url) != self.host:
             return "address"
         try:
             if await classify(page, self.plan.measurement, self.host) is not PageState.READY:
@@ -1238,16 +1291,29 @@ class _Turn:
             raise _lost()
 
     async def wait_ready(self, page: Page, ready_by: float) -> None:
-        measurement = self.plan.measurement
         state, since = PageState.UNKNOWN, time.monotonic()
         waited_since = since
+        other_since: float | None = None  # the measured editor missing, another one shown
         while True:
-            now_state = await classify(page, measurement, self.host)
+            now_state = await classify(page, self.plan.measurement, self.host)
             if now_state is not state:
                 state, since = now_state, time.monotonic()
             held = time.monotonic() - since
             if state is PageState.READY:
                 return
+            if state is PageState.UNKNOWN and not self.plan.learning:
+                # Another variant of the page than the measured one (another account, say):
+                # the measured editor stays missing while a message box is shown. Then this
+                # question finds its controls on the page, as without a measurement.
+                anywhere = await classify(page, default_measurement(Learned()), self.host)
+                if anywhere is not PageState.READY:
+                    other_since = None
+                elif other_since is None:
+                    other_since = time.monotonic()
+                elif time.monotonic() - other_since >= SETTLE_S:
+                    self.use_page_controls()
+                    state, since = PageState.UNKNOWN, time.monotonic()
+                    continue
             if state is PageState.CLOSED:
                 raise _TabGone("the Edge window was closed before the prompt was sent")
             if state is PageState.LOGIN and held >= STATE_PERSIST_S:
@@ -1265,6 +1331,7 @@ class _Turn:
                     f"(HARNESS_COPILOT_READY_TIMEOUT_S is {self.settings.copilot_ready_timeout_s:g} s, "
                     "within HARNESS_REQUEST_TIMEOUT_S); nothing was sent; "
                     + await self.not_ready_seen(page, state, waited_since, ready_by)
+                    + (NO_EDITOR_ADVICE if self.plan.learning else "")
                 )
                 raise self.gave_up
             await asyncio.sleep(STATE_POLL_S)
@@ -1328,13 +1395,13 @@ class _Turn:
             # A new conversation only: an address with an identifier, or turns already on the
             # page, is some other conversation (the new-chat address can restore the last
             # one), and typing there would mix two sessions (review 2026-11-26, SEC-02).
-            if self.plan.ref.identifier_in(page.url) is not None or users:
+            if self.ref.identifier_in(page.url) is not None or users:
                 raise ProviderError(
                     "the new-chat address showed an existing conversation instead of a new "
                     "one, so nothing was typed; open a new chat in the Edge window and ask again"
                 )
             return
-        if self.plan.ref.identifier_in(page.url) != remote:
+        if self.ref.identifier_in(page.url) != remote:
             raise _lost()
         if users == 0 and self.request.completed_turns > 0:
             raise _lost()  # an empty chat that kept the address (review 2026-11-26, defect 3)
@@ -1373,6 +1440,7 @@ class _Turn:
         if self.confirmed_mode is not None:
             self.on_mode(self.confirmed_mode)  # the mode this attempt confirmed (finding 5)
         self.stage = "while sending"
+        self.url_at_send = composer.page.url
         self.sent = True
         self.on_sent()  # just before the key press: a failure during it counts as sent
         await self.submit(composer)
@@ -1497,6 +1565,16 @@ class _Turn:
                     "the answer did not finish before the deadline (HARNESS_REQUEST_TIMEOUT_S)"
                 )
             self.try_bind(page)
+            if self.learn_turns:
+                learned = await learn_turns(page, self.request.prompt, self.typed_into)
+                if learned is not None:
+                    self.learn_turns = False
+                    self.locators = self.locators.model_copy(
+                        update={"user_turn": learned[0], "assistant_turn": learned[1]})
+                    users = self.locators.user_turn.resolve(page)
+                    assistants = self.locators.assistant_turn.resolve(page)
+                    new_user = turn = None
+                    self.save_learned()
             # The new user turn and its reply as elements: every read below is of that element
             # wherever the page moves it, never of whatever is now at its index. Each poll
             # checks they still are what a fresh search would find (one call each) and takes
@@ -1654,11 +1732,35 @@ class _Turn:
             return send_ok and await composer.is_editable()
         return True  # text_stable: the stability window is the signal
 
+    def use_page_controls(self) -> None:
+        """From now on in this question: built-in values and controls found on the page."""
+        learned = load_learned(self.settings.data_dir)
+        measurement = default_measurement(learned)
+        self.plan = dataclasses.replace(self.plan, measurement=measurement, learning=True,
+                                        ref=measurement.conversation_ref or UNLEARNED_REF)
+        self.locators = measurement.locators
+        self.ref = self.plan.ref
+        self.code_label = None
+        self.fast = None
+        self.speed = TurnSpeed()  # the measured optimisations belong to the measured page
+        self.learn_turns = self.request.remote_ref is None
+
+    def save_learned(self) -> None:
+        """Keep what this question learned for the next ones (selectors and the shape of the
+        reference only). A failure to write only means learning again next time."""
+        loc = self.locators
+        turns = loc.user_turn != UNLEARNED and loc.assistant_turn != UNLEARNED
+        learned = Learned(user_turn=loc.user_turn if turns else None,
+                          assistant_turn=loc.assistant_turn if turns else None,
+                          conversation_ref=None if self.ref == UNLEARNED_REF else self.ref)
+        with contextlib.suppress(OSError):
+            save_learned(self.settings.data_dir, learned)
+
     def try_bind(self, page: Page) -> None:
         """Report the identifier as soon as the platform puts it in the URL (D6)."""
         if self.bound:
             return
-        identifier = self.plan.ref.identifier_in(page.url)
+        identifier = self.ref.identifier_in(page.url)
         if identifier is not None:
             self.bound = True
             self.bound_id = identifier
@@ -1668,6 +1770,12 @@ class _Turn:
         """The reply is complete; the identifier may still be on its way (D6, window 3)."""
         until = min(self.deadline, time.monotonic() + ID_WAIT_AFTER_END_S)
         while not self.bound and time.monotonic() < until:
+            if self.plan.learning and self.ref.identifier_in(page.url) is None:
+                # Learned now, or again when this page files conversations elsewhere.
+                ref = learn_reference(self.url_at_send, page.url)
+                if ref is not None:
+                    self.ref = ref
+                    self.save_learned()
             self.try_bind(page)
             await asyncio.sleep(POLL_S)
         if not self.bound:

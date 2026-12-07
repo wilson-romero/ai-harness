@@ -108,7 +108,9 @@ class Locators(_Strict):
     composer: LocatorSpec
     send_with: Literal["button", "enter"] = "button"
     send: LocatorSpec | None = None
-    new_conversation: LocatorSpec
+    # Optional: a new conversation opens at the configured address, which is what a person
+    # does; the control, when known, is only kept apart from the response-mode selector.
+    new_conversation: LocatorSpec | None = None
     user_turn: LocatorSpec
     assistant_turn: LocatorSpec
     stop: LocatorSpec | None = None

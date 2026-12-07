@@ -1,6 +1,6 @@
-"""The first run on a computer without a measurement: sign-in, then the probe's measurement,
-from `ai-harness login` and from the conversation (change login-first-time). Only the synthetic
-chat page; a stand-in presses Enter and answers the yes/no."""
+"""The first run on a computer where Copilot was never signed in: the sign-in and nothing else,
+from `ai-harness login` and from the conversation. No question is asked of the person and no
+prompt reaches the page. Only the synthetic chat page; a stand-in presses Enter."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ import argparse
 
 import pytest
 
+from harness.browser.login import login_path
 from harness.core.errors import HarnessError
 from harness.probe import copilot_probe, first_time
-from harness.providers.copilot_ui import load_measurement, measurement_path
+from harness.providers.copilot_ui import measurement_path
 from harness.shell import app
-from tests.browser.test_copilot_probe import TENANT_CANARY, make_fast, person_signs_in
+from tests.browser.test_copilot_probe import TENANT_CANARY, person_signs_in
 from tests.shell_support import ScriptedTerminal
 
 pytestmark = pytest.mark.edge
@@ -22,44 +23,23 @@ pytestmark = pytest.mark.edge
 def first_run(cli, data_dir, tmp_path, copilot_app, monkeypatch):
     copilot_app.require_login = True
     copilot_app.login_auto_ms = 500  # the "person" signs in after a while
-    make_fast(monkeypatch, copilot_probe, CONVERSATIONS=1, SIZES=(2000,))
-
-    async def signs_in_once(context) -> bool:
-        pressed = await person_signs_in(context)
-        copilot_app.login_auto_ms = None  # nobody signs in on login-state's empty profile
-        return pressed
-
-    monkeypatch.setattr(copilot_probe, "wait_for_person", signs_in_once)
+    monkeypatch.setattr(copilot_probe, "wait_for_person", person_signs_in)
     monkeypatch.setattr(first_time, "at_a_terminal", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("the person was asked"))
     monkeypatch.setenv("HARNESS_COPILOT_URL", copilot_app.url(tenant=TENANT_CANARY))
     monkeypatch.setenv("HARNESS_EDGE_PROFILE", str(tmp_path / "edge-profile"))
-    asked: list[str] = []
-
-    def answer(text: str) -> None:
-        monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or text)
-
-    yield cli, answer
-    assert len(asked) == 1 and f"at most {first_time.sends_at_most()} fixed" in asked[0]
-
-
-def test_first_login_signs_in_and_measures(first_run, data_dir, copilot_app):
-    cli, answer = first_run
-    answer("y")
-    code, out, err = cli("login")
-    assert code == 0, out + err
-    assert load_measurement(data_dir).complete
-    assert 0 < copilot_app.prompt_count <= first_time.sends_at_most()
-    assert "Traceback" not in err
-
-
-def test_declining_the_measurement_writes_none(first_run, data_dir, copilot_app):
-    cli, answer = first_run
-    answer("n")
-    code, out, err = cli("login")
-    assert code == 0, out + err
+    yield cli
+    assert copilot_app.prompt_count == 0  # nothing was sent on the person's behalf
     assert not measurement_path(data_dir).exists()
-    assert copilot_app.prompt_count == 0
-    assert "To measure later, run: ai-harness login" in err
+
+
+def test_first_login_only_signs_in(first_run, data_dir, capsys):
+    code, out, err = first_run("login")
+    assert code == 0, out + err
+    assert login_path(data_dir).exists()
+    for text in (out, err):
+        assert "Measure" not in text and "codegen" not in text and "candidates.json" not in text
+    assert "Traceback" not in err
 
 
 def _chat(monkeypatch) -> ScriptedTerminal:
@@ -71,18 +51,15 @@ def _chat(monkeypatch) -> ScriptedTerminal:
     return terminal
 
 
-def test_the_first_conversation_measures_then_opens_on_copilot(first_run, data_dir, monkeypatch,
+def test_the_first_conversation_signs_in_then_opens_on_copilot(first_run, data_dir, monkeypatch,
                                                                 capsys):
-    first_run[1]("y")
     terminal = _chat(monkeypatch)
-    assert load_measurement(data_dir).complete
     assert "provider: copilot_web" in terminal.shown
     assert app.FIRST_RUN in capsys.readouterr().err
+    assert login_path(data_dir).exists()
 
 
-def test_a_declined_first_conversation_stops_and_never_uses_the_mock(first_run, data_dir,
-                                                                     monkeypatch, copilot_app):
-    first_run[1]("n")
+def test_a_failed_sign_in_stops_and_never_uses_the_mock(first_run, monkeypatch):
+    monkeypatch.setattr(first_time, "first_time_login", lambda *a, **k: 1)
     with pytest.raises(HarnessError, match="To try again, run: ai-harness login"):
         _chat(monkeypatch)
-    assert not measurement_path(data_dir).exists() and copilot_app.prompt_count == 0
