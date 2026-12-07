@@ -52,7 +52,7 @@ def recorded_ready_path(data_dir: Path) -> str | None:
     return value if isinstance(value, str) and value.startswith("/") else None
 
 
-def _record_ready_path(data_dir: Path, path: str) -> None:
+def record_ready_path(data_dir: Path, path: str) -> None:
     target = login_path(data_dir)
     private_dir(target.parent)  # owner-only where the system uses permission bits (F-08)
     private_file(target)
@@ -93,7 +93,7 @@ async def manual_login(settings: Settings, launcher: EdgeLauncher | None = None)
             await asyncio.sleep(POLL_S)
         shape = ready_path(pages[-1].url)
         if shape is not None:
-            _record_ready_path(settings.data_dir, shape)
+            record_ready_path(settings.data_dir, shape)
         if shape is not None and shape != _path_of(url):
             await _check_configured_address(pages[-1], url, measurement, copilot_host, shape)
 

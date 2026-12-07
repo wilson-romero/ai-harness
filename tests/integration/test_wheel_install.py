@@ -123,14 +123,14 @@ def test_the_installed_command_runs_from_another_folder_with_the_mock(installed,
 
 
 def test_the_installed_command_has_the_first_time_login(installed, tmp_path):
-    """`ai-harness login` measures Copilot from the wheel: the probe is in the package, and it
-    imports nothing from scripts/ (change login-first-time)."""
-    code = ("import sys, harness.probe.first_time as f; "
-            "print(f.sends_at_most(), 'copilot_discovery' in sys.modules, "
+    """`ai-harness login` signs in from the wheel, and the provider's built-in values are in it:
+    the probe is in the package, and it imports nothing from scripts/."""
+    code = ("import sys, harness.probe.first_time as f, harness.providers.copilot_defaults as d; "
+            "print(callable(f.first_time_login), d.DEFAULT_STABILITY_MS, "
             "any(m.startswith('scripts') for m in sys.modules))")
     found = _run([str(installed["python"]), "-I", "-c", code], cwd=tmp_path)
     assert found.returncode == 0, found.stderr
-    assert found.stdout.split() == ["18", "False", "False"]
+    assert found.stdout.split() == ["True", "10000", "False"]
 
 
 def test_building_changes_nothing_in_the_tree(installed):

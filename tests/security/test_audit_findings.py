@@ -256,7 +256,7 @@ def test_the_data_dir_database_locks_and_login_record_are_owner_only(tmp_path):
             conn.execute("INSERT INTO probe (x) VALUES (?)", (1,))
             lock = NamedLock(data_dir, "probe")
             assert lock.acquire()
-            login._record_ready_path(data_dir, "/chat")
+            login.record_ready_path(data_dir, "/chat")
             modes = {
                 path.relative_to(tmp_path).as_posix(): stat.S_IMODE(path.stat().st_mode)
                 for path in [tmp_path / "fresh", data_dir, data_dir / "locks",
