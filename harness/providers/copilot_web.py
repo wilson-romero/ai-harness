@@ -80,6 +80,8 @@ from harness.providers.copilot_defaults import (
     Learned,
     buttons_near,
     send_button,
+    shows_action_row,
+    text_amount,
     default_measurement,
     learn_composer,
     learn_reference,
@@ -136,6 +138,9 @@ MODE_REREAD_S = 5.0  # bound on reading the mode again after the answer
 # (change copilot-turn-speed, D2): the back-and-forth of a conversation. After a longer pause a
 # reload costs little next to the pause, and the page may have changed in ways it does not show.
 REUSE_MAX_IDLE_S = 120.0
+# Without a measurement, a reply that shows its action row (copy, ratings) ends after its text
+# has not changed this long, instead of the whole built-in window.
+ACTION_ROW_WINDOW_S = 3.0
 # Without a measurement, the page never showed a message box in time: what a person can do.
 NO_EDITOR_ADVICE = (". Copilot's message box was not found on the page. Ask again; if it keeps "
                     "happening, run `ai-harness login`, check in the Edge window that Copilot "
@@ -939,6 +944,7 @@ class _Turn:
         # No measurement and a new conversation: the person's question shows the turns.
         self.learn_turns = plan.learning and request.remote_ref is None
         self.url_at_send = ""
+        self.text_at_send: int | None = None  # characters of page text, without a measurement
         self.request = request
         self.on_sent = on_sent
         self.events = events
@@ -1441,6 +1447,8 @@ class _Turn:
             self.on_mode(self.confirmed_mode)  # the mode this attempt confirmed (finding 5)
         self.stage = "while sending"
         self.url_at_send = composer.page.url
+        if self.plan.learning:
+            self.text_at_send = await text_amount(composer.page)
         self.sent = True
         self.on_sent()  # just before the key press: a failure during it counts as sent
         await self.submit(composer)
@@ -1630,6 +1638,8 @@ class _Turn:
                     await self.submit(composer)
                     pressed_at = time.monotonic()
                 elif not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S:
+                    if self.plan.learning:
+                        raise ProviderUncertain(await self.unrecognised(page))
                     raise ProviderUncertain(
                         f"no question appeared on the page within {USER_TURN_WAIT_S:g} s of "
                         "sending, and what the page shows does not prove the prompt stayed "
@@ -1650,6 +1660,10 @@ class _Turn:
                 end = None
                 if text.strip() and stable and await self.signal_met(page, composer, turn):
                     end = "window"
+                elif (self.plan.learning and text.strip()
+                      and time.monotonic() - since >= ACTION_ROW_WINDOW_S
+                      and await shows_action_row(page, turn)):
+                    end = "window"  # the reply's action row, then a shorter quiet window
                 elif (text.strip() and done_since is not None
                       and time.monotonic() - max(done_since, since) >= confirm_s):
                     end = "signal"
@@ -1731,6 +1745,22 @@ class _Turn:
             send_ok = loc.send is None or await loc.send.resolve(page).first.is_visible()
             return send_ok and await composer.is_editable()
         return True  # text_stable: the stability window is the signal
+
+    async def unrecognised(self, page: Page) -> str:
+        """Without a measurement, the question was sent and not recognised on the page: what
+        the person can do. Never resent."""
+        seen = ""
+        try:
+            grown = await text_amount(page) - (self.text_at_send or 0)
+            # More new text than the whole question could show: an answer is there.
+            if self.text_at_send is not None and grown > len("".join(self.request.prompt.split())):
+                seen = "New text appeared on the page after sending, so Copilot probably answered. "
+        except PlaywrightError:
+            pass
+        return (f"{seen}The harness could not recognise your question on the Copilot page within "
+                f"{USER_TURN_WAIT_S:g} s of sending, so the answer was not read here; it is in "
+                "the Edge window. It was not sent again. To report it, attach the file that "
+                "`ai-harness copilot structure` writes (structure only, no text of the page)")
 
     def use_page_controls(self) -> None:
         """From now on in this question: built-in values and controls found on the page."""

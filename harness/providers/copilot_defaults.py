@@ -9,11 +9,13 @@ calibration and, when present, wins over all of this. Without it:
 - a prompt is sent with the button that typing showed or enabled by the editor, else with
   Enter;
 - the person's own first question shows which elements are the user turn and the reply
-  (`learn_turns`, again on every new conversation), and the address after the reply shows where the conversation identifier
-  sits (`learn_reference`). What was learned is kept in `copilot/learned.json` (selectors and
+  (`learn_turns`, again on every new conversation; the question is recognised by the first
+  characters of what was sent, as a page may collapse a long one), and the address after
+  the reply shows where the conversation identifier sits (`learn_reference`). What was learned is kept in `copilot/learned.json` (selectors and
   the shape of the reference, never a value of the page) and used from then on;
 - a reply ends only after its text has not changed for DEFAULT_STABILITY_MS: no structural
-  signal is known, and a reply cut early is worse than a slow one.
+  signal is known, and a reply cut early is worse than a slow one. A reply that shows its
+  action row (two or more controls in it or right after it) ends after a shorter quiet window.
 
 Nothing here is written for one page; the selectors come from the probe's discovery rules.
 """
@@ -151,6 +153,21 @@ async def learn_turns(page: Page, prompt: str,
         if not reply or await js(page, "count", reply[0], None) != 1:
             return None
     return LocatorSpec(css=user[0]), LocatorSpec(css=reply[0])
+
+
+async def shows_action_row(page: Page, turn: ElementHandle) -> bool:
+    """Whether the reply shows the row of controls a page adds when a reply ends."""
+    from harness.probe.copilot_discovery import js
+
+    serial = await js(page, "serial", turn)
+    return serial is not None and bool(await js(page, "actionRow", serial))
+
+
+async def text_amount(page: Page) -> int:
+    """How many characters of visible text the page shows (a number only)."""
+    from harness.probe.copilot_discovery import js
+
+    return int(await js(page, "textAmount"))
 
 
 def learn_reference(before: str, after: str) -> ConversationRef | None:

@@ -7,7 +7,13 @@
   button appears only once something is typed (Enter sends too). The first send files the
   question under /chat/conversation/<id>, and its title shows in the history list on the left.
   Query parameters:
-    chunk_ms=N delay between reply chunks (default 40)
+    chunk_ms=N   delay between reply chunks (default 40)
+    clamp=css    a question shows collapsed: each line a paragraph, cut by CSS after a few
+                 lines, with an expand chevron (the whole text stays in the page)
+    clamp=prefix the same, but the page holds only the first 200 characters and an ellipsis
+    echo=0       the sent question is not shown at all (negative control)
+  With clamp, a reply is followed by its action row (four icon buttons) and, under the last
+  one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
 <html lang="es">
 <head>
@@ -22,6 +28,9 @@
   .bubble.mine { background: #eef; }
   textarea { width: 32rem; min-height: 3rem; }
   .send[hidden] { display: none; }
+  .mine { align-self: flex-end; }
+  .clamp { max-height: 3.6em; overflow: hidden; }
+  .spacer { height: 150vh; }
 </style>
 </head>
 <body>
@@ -38,6 +47,7 @@
 <main>
   <div class="picker"><button type="button" class="picker-button">Automático</button></div>
   <section class="thread"></section>
+  <div class="spacer"></div>
   <div class="composer">
     <textarea class="box" placeholder="Enviar un mensaje a Copilot"></textarea>
     <div class="tools">
@@ -55,8 +65,51 @@
   const box = document.querySelector(".box");
   const send = document.querySelector(".send");
   const titles = document.querySelector(".history");
+  const clamp = params.get("clamp");
   let conversation = null;
   let busy = false;
+
+  function question(text) {
+    if (!clamp) return bubble(true, text);
+    const wrap = document.createElement("div");
+    wrap.className = "bubble mine";
+    const box = document.createElement("div");
+    box.className = "clamp";
+    const shown = clamp === "prefix" ? text.slice(0, 200) + "\u2026" : text;
+    for (const line of shown.split("\n")) {
+      const p = document.createElement("p");
+      // Spaces re-flowed, and nothing between two paragraphs: the page's text runs the lines
+      // together.
+      p.textContent = line.replace(/ /g, "  ");
+      box.appendChild(p);
+    }
+    const chevron = document.createElement("button");
+    chevron.type = "button";
+    chevron.className = "chevron";
+    chevron.setAttribute("aria-label", "Expandir");
+    chevron.textContent = "v";
+    wrap.append(box, chevron);
+    thread.appendChild(wrap);
+  }
+  function buttons(cls, labels) {
+    const row = document.createElement("div");
+    row.className = cls;
+    for (const label of labels) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      row.appendChild(b);
+    }
+    thread.appendChild(row);
+  }
+  function endOfReply(last) {
+    if (!clamp) return;
+    buttons("actions", ["Copiar", "Me gusta", "No me gusta", "Mas"]);
+    if (!last) return;
+    for (const old of document.querySelectorAll(".chips")) old.remove();
+    buttons("chips", ["Ayudame a redactar un correo", "Busca informacion sobre un tema",
+                      "Crea una imagen"]);
+  }
 
   function bubble(mine, text) {
     const wrap = document.createElement("div");
@@ -74,7 +127,12 @@
     const response = await fetch("/api/conversation/" + match[1]);
     if (!response.ok) return;
     conversation = match[1];
-    for (const turn of (await response.json()).turns) bubble(turn.role === "user", turn.text);
+    const turns = (await response.json()).turns;
+    turns.forEach((turn, i) => {
+      if (turn.role === "user") { question(turn.text); return; }
+      bubble(false, turn.text);
+      endOfReply(i === turns.length - 1);
+    });
   }
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -84,7 +142,8 @@
     busy = true;
     box.value = "";
     showSend();
-    bubble(true, prompt);
+    for (const old of document.querySelectorAll(".chips")) old.remove();
+    if (params.get("echo") !== "0") question(prompt);
     const response = await fetch("/api/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -94,7 +153,7 @@
     if (!conversation) {
       const title = document.createElement("li");
       title.innerHTML = '<a href="#" class="history-link"></a>';
-      title.firstChild.textContent = prompt;  // the real list titles a chat by its question
+      title.firstChild.textContent = prompt.slice(0, 40);  // a chat is titled by its question
       titles.prepend(title);
     }
     conversation = data.conversation;
@@ -104,6 +163,7 @@
       p.textContent = data.reply.slice(0, i + 5);
       await sleep(chunkMs);
     }
+    endOfReply(true);
     busy = false;
   }
 

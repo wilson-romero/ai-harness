@@ -36,9 +36,9 @@ WATCH_INTERVAL_MS = 100
 
 INSTALL_JS = r"""
 () => {
-  if (window.__aiHarnessProbe && window.__aiHarnessProbe.version === 2) return;
+  if (window.__aiHarnessProbe && window.__aiHarnessProbe.version === 3) return;
   const P = window.__aiHarnessProbe = {
-    version: 2, elements: new Map(), serialOf: new WeakMap(), next: 1, watch: null,
+    version: 3, elements: new Map(), serialOf: new WeakMap(), next: 1, watch: null,
   };
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
   const EDITABLE = 'textarea, input[type="text"], input:not([type]), [contenteditable="true"], ' +
@@ -348,32 +348,74 @@ INSTALL_JS = r"""
   P.click = (s) => { const el = get(s); if (el) el.click(); return !!el; };
 
   // -- the person's own question and its reply, without a test prompt (provider defaults) --
-  // The place that shows `prompt` closest in the tree to `editor`; climbing from it, the
-  // first level with a later visible sibling that holds text other than the prompt: that
-  // level is the user turn, the sibling the reply. Serials only; null while there is none.
+  // A page may show a long question collapsed: only its first lines, cut by CSS or in the
+  // page's text, with its lines as separate paragraphs. So the question is recognised by the
+  // first PREFIX_CHARS characters of what was sent, every space and line break left out on
+  // both sides, in the text of the page's elements (clipped text counts). The newest place
+  // that shows it (the last in document order) is the question; climbing from it, the first
+  // level with a later visible sibling holding text of its own (not only controls, not the
+  // question again) gives the user turn and the reply. Serials only; null while there is none.
+  const PREFIX_CHARS = 100;
+  const CONTROLS = 'button, [role="button"], [role="toolbar"], [role="menu"], [role="menuitem"]';
+  const squeeze = (t) => t.replace(/[\s​-‍⁠﻿ ]+/g, "").toLowerCase();
+  P.questionKey = (prompt) => squeeze(prompt).slice(0, PREFIX_CHARS);
+  const ownText = (el) => {  // the element's text outside controls
+    let out = "";
+    const walk = (n) => {
+      if (n.nodeType === 3) { out += n.nodeValue; return; }
+      if (n.nodeType !== 1 || SKIP.has(n.tagName) || n.matches(CONTROLS)) return;
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(el);
+    return squeeze(out);
+  };
+  P.findQuestion = (prompt) => {
+    const key = P.questionKey(prompt);
+    if (!key) return [];
+    const hits = [];
+    const descend = (el) => {
+      let found = false;
+      for (const child of el.children) {
+        if (SKIP.has(child.tagName)) continue;
+        if (squeeze(child.textContent).includes(key)) { found = true; descend(child); }
+      }
+      if (!found && el !== document.body) hits.push(el);
+    };
+    if (squeeze(document.body.textContent).includes(key)) descend(document.body);
+    return hits.filter((el) => visible(el) && !el.closest(EDITABLE)).map(reg);
+  };
   P.turnPair = (prompt, editor) => {
-    const chainOf = (el) => { const out = []; for (let x = el; x; x = parentOf(x)) out.push(x); return out; };
-    const near = editor ? new Set(chainOf(editor)) : null;
-    let hit = null, best = -1;
-    for (const s of P.findText(prompt, [], null)) {
-      const el = get(s);
-      const chain = chainOf(el);
-      const shared = near ? chain.length - chain.findIndex((x) => near.has(x)) : 0;
-      if (shared >= best) { best = shared; hit = el; }  // a tie: the later one
-    }
-    const own = norm(prompt);
+    const found = P.findQuestion(prompt);
+    if (!found.length) return null;
+    const key = P.questionKey(prompt);
+    const whole = squeeze(prompt);
+    const hit = get(found[found.length - 1]);  // the newest
     for (let user = hit; user && user !== document.body; user = parentOf(user)) {
       if (editor && user.contains(editor)) return null;
       for (let r = user.nextElementSibling; r; r = r.nextElementSibling) {
         if (editor && r.contains(editor)) break;
         if (!visible(r) || SKIP.has(r.tagName)) continue;
-        const text = norm(r.textContent);
-        if (!text || text === own) continue;
+        // Without an ellipsis a collapsed question may end with: a later line of the
+        // question itself is no reply.
+        const text = ownText(r).replace(/^(…|\.\.\.)+|(…|\.\.\.)+$/g, "");
+        if (!text || text.startsWith(key) || whole.includes(text)) continue;
         return { user: reg(user), reply: reg(r) };
       }
     }
     return null;
   };
+  // Whether a reply shows its action row: two or more visible controls inside it, or as the
+  // next sibling, holding no text of their own. The page adds that row when a reply ends.
+  P.actionRow = (s) => {
+    const el = get(s);
+    if (!el || !el.isConnected) return false;
+    const count = (root) => [...root.querySelectorAll(CONTROLS)].filter(visible).length;
+    const next = el.nextElementSibling;
+    return count(el) >= 2 || !!(next && visible(next) && !ownText(next) && count(next) >= 2);
+  };
+  // Characters of visible text on the page outside editors: to tell, when the question is not
+  // recognised, whether something new appeared after sending. A number only.
+  P.textAmount = () => squeeze(document.body.innerText || "").length;
 
   // -- a page that offers to sign in is not the chat: count visible elements marked so --
   P.signedOutHints = (%HINTS%);
