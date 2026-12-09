@@ -14,8 +14,10 @@ Version 1 of the plan (`ai-harness/plan/1`):
 
 No references between steps, no expressions, no loops, no `return`: every argument is a
 literal (D2). The reply holds either no plan (a final answer) or exactly one fenced `json`
-block with it. The checks run in this order and the first failure wins, so a plan is refused
-for one stated reason:
+block with it (the label in any case; a block with no label right after a line that is only
+`json`, blank lines aside, counts as one: a page may show the language as a header). The
+checks run in this order and the first failure wins, so a plan is refused for one stated
+reason:
 
 1. the reply: `reply_too_large`;
 2. the block (D3): no `json` block and no nonce anywhere is no plan at all;
@@ -315,10 +317,16 @@ def read_plan(text: str, *, nonce: str, config: LoadedConfig) -> Reading:
     return _steps(model, config)
 
 
+# A line that is only `json`, in any case, right before a block with no label (blank lines
+# aside): a page that shows a block's language as a header gives the label as such a line.
+_JSON_LINE = r"(?i) {0,3}json[ \t]*"
+
+
 def _block(text: str, nonce: str) -> str | Refusal | NoPlan:
     """The body of the only `json` block, or why there is none (D3)."""
     outside, fences = split_fences(text)
-    blocks = [f for f in fences if [w.casefold() for w in f.info.split()[:1]] == ["json"]]
+    blocks = [f for f in fences if [w.casefold() for w in f.info.split()[:1]] == ["json"]
+              or (not f.info and f.before is not None and re.fullmatch(_JSON_LINE, f.before))]
     if len(blocks) > 1:
         return Refusal("too_many_blocks", f"the reply has {len(blocks)} json blocks; a plan "
                                           "is exactly one")

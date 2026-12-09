@@ -199,7 +199,12 @@ EDITOR_LOST = "the editor no longer holds the prompt"
 #   the measured language label (`code_language` in ui.json) -> a fenced block. The language
 #   is taken only from that label element (or the language-* class of a PRE) and only if it
 #   matches LANGUAGE (review 2026-11-26: a prose word next to a code box is not a language;
-#   it stays as prose, before the block); BR -> line break; HR -> ---.
+#   it stays as prose, before the block). Without a measured label (or where it is not found),
+#   an element holding one role=textbox or one PRE whose only other text is one LANGUAGE
+#   word before the code, in one element that also holds a control (a widget header: "JSON"
+#   and a copy button), outside any paragraph, heading, list, quote or table, is a block in
+#   that language; a plain word next to the code stays prose. The language is written in
+#   lowercase. BR -> line break; HR -> ---.
 # Meaning is kept (review 2026-11-26): a fence is longer than the longest run of backticks in
 # the code, and so is an inline code span; a line of plain text that would read as a
 # heading, list item, quote, rule or fence (`# x`, `- x`, `1. x`, `> x`, `---`, ```) gets a
@@ -251,7 +256,7 @@ REPLY_TEXT_JS = r"""
   const fence = (lang, code) => {
     const body = code.replace(/^\n+|\s+$/g, "");
     const ticks = "`".repeat(Math.max(3, longestRun(body) + 1));
-    return ticks + (LANGUAGE.test(lang) ? lang : "") + "\n" + body + "\n" + ticks;
+    return ticks + (LANGUAGE.test(lang) ? lang.toLowerCase() : "") + "\n" + body + "\n" + ticks;
   };
   const inlineCode = (s) => {
     const ticks = "`".repeat(longestRun(s) + 1);
@@ -274,8 +279,10 @@ REPLY_TEXT_JS = r"""
     }
     if (e.matches("[role=textbox]")) return fence("", e.innerText || "");
     const boxes = e.querySelectorAll("[role=textbox]");
-    if (boxes.length !== 1) return null;
-    const box = boxes[0];
+    const pres = boxes.length ? [] : e.querySelectorAll("pre");
+    if (boxes.length + pres.length !== 1) return null;
+    const box = boxes[0] || pres[0];
+    const code = () => boxes.length ? box.innerText || "" : (box.querySelector("code") || box).textContent;
     let label = null;
     if (labelSelector) {
       for (const l of e.querySelectorAll(labelSelector)) {
@@ -285,8 +292,33 @@ REPLY_TEXT_JS = r"""
     // Only the measured label (or nothing) around the code: any other text is prose that
     // holds the block, and is walked instead, so no text is lost and no word becomes a
     // language.
-    if (labelOf(e, box, label)) return null;
-    return fence(label ? labelOf(label, null, null) : "", box.innerText || "");
+    const rest = labelOf(e, box, label);
+    if (!rest) return boxes.length || label ? fence(label ? labelOf(label, null, null) : "", code()) : null;
+    // No measured label found: a widget header that shows the language gives it; else as before.
+    return !label && LANGUAGE.test(rest) && headerOnly(e, box, rest) ? fence(rest, code()) : null;
+  };
+  const PROSE = "p,h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,table,dl";
+  // The word is a widget header's (review 2026-11-26: a plain word next to the code is not a
+  // language): all of it sits in one element that also holds a control (a copy button) and
+  // not the code, it comes before the code, and nothing around is prose.
+  const headerOnly = (e, box, rest) => {
+    if ([...e.querySelectorAll(PROSE)].some((p) => !box.contains(p) && !skip(p))) return false;
+    const header = [...e.querySelectorAll(CONTROLS)].some((c) => {
+      if (box.contains(c)) return false;
+      for (let h = c.parentElement; h && h !== e && !h.contains(box); h = h.parentElement)
+        if (labelOf(h, null, null) === rest) return true;
+      return false;
+    });
+    if (!header) return false;
+    const texts = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    for (let t = texts.nextNode(); t; t = texts.nextNode()) {
+      if (!t.textContent.trim() || box.contains(t)) continue;
+      let up = t.parentElement;
+      while (up && up !== e && !skip(up)) up = up.parentElement;
+      if (up !== e) continue;  // inside a control or a hidden element
+      if (box.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) return false;
+    }
+    return true;
   };
   const line = (s) => s.replace(/\s*\n\s*/g, " ").trim();
   // Markdown of the children of `e`: blocks separated by `sep`.
