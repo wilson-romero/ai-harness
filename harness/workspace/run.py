@@ -34,9 +34,11 @@ use the network and start programs outside the group.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import hashlib
 import json
+import locale
 import re
 import os
 import secrets
@@ -484,7 +486,50 @@ class Capture:
 
     def text(self) -> str:
         """Everything kept, decoded (for tests and for a short output)."""
-        return bytes(self.head + self.tail).decode("utf-8", errors="replace")
+        return decode_output(bytes(self.head + self.tail))
+
+
+def _is_utf8(raw: bytes) -> bool:
+    """Valid UTF-8, allowing a character cut at either end (the head and tail bounds cut
+    bytes, not characters)."""
+    start = 0
+    while start < min(3, len(raw)) and 0x80 <= raw[start] <= 0xBF:
+        start += 1
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(raw[start:], final=False)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _legacy_encodings() -> list[str]:
+    """The code pages a program may write in when it does not write UTF-8, those this Python
+    has (a capability check, not the platform's name): the console's OEM one (`oem`, what
+    Windows console programs write to a pipe), the locale's, then the ANSI one (`mbcs`)."""
+    found = []
+    for name in ("oem", locale.getpreferredencoding(False), "mbcs"):
+        try:
+            canonical = codecs.lookup(name).name
+        except LookupError:
+            continue
+        if canonical not in found and canonical != "utf-8":
+            found.append(canonical)
+    return found
+
+
+def decode_output(raw: bytes) -> str:
+    """A child's output as text: UTF-8 when it is UTF-8; else the first legacy code page that
+    decodes it all (so the accents of Windows PowerShell's messages are not replacement
+    characters);
+    else UTF-8 with the bad bytes shown as escapes. Never raises."""
+    if _is_utf8(raw):
+        return raw.decode("utf-8", errors="replace")
+    for name in _legacy_encodings():
+        try:
+            return raw.decode(name)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="backslashreplace")
 
 
 @dataclass(frozen=True)
@@ -572,8 +617,8 @@ class Shown:
 def _kept_lines(capture: Capture) -> tuple[list[str], list[str], int, int]:
     """(head lines, tail lines, bytes not kept, credentials masked). Lines cut by the head
     or tail bound are dropped whole, so no part of a credential is shown without the rest."""
-    head = bytes(capture.head).decode("utf-8", errors="replace")
-    tail = bytes(capture.tail).decode("utf-8", errors="replace")
+    head = decode_output(bytes(capture.head))
+    tail = decode_output(bytes(capture.tail))
     if capture.dropped == 0:
         rows, count = _lines(head + tail)
         return rows, [], 0, count

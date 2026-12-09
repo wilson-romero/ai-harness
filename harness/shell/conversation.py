@@ -1775,10 +1775,12 @@ class Conversation:
         body = line.rstrip("\r\n")
         if "\n" in body or "\r" in body:
             raise UsageError(bang.ONE_LINE)
-        text = body[len(BANG):].strip()
+        text, changed = bang.clean_command(body[len(BANG):])
         if not text:
             self._say(bang.USAGE)
             return
+        if changed:
+            self._say(bang.cleaned_notice(changed))
         folder = self._workspace
         where = (folder.root.path if folder is not None
                  else self._deps.launch_folder or Path.cwd())
