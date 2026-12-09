@@ -243,6 +243,20 @@ def test_a_write_holding_a_credential_is_refused_before_any_box(conn, data_dir, 
 # -- the agent writes only through its boxes; /plan never writes (agent-by-default) -----------
 
 
+def test_an_edit_whose_indentation_is_written_as_escapes_applies_with_real_spaces(
+        conn, data_dir, folder):
+    """The model writes indentation as `\\u0020` (the page merges runs of spaces): the plan
+    reads them as spaces, the edit applies after its box, and the person never sees escapes."""
+    escaped = plan_reply(EDIT_APP).replace('"    return', '"' + "\\u0020" * 4 + "return")
+    assert escaped.count("\\u0020" * 4) == 2
+    text, _ = _run(conn, data_dir, folder, {
+        turn(1): plan_reply(READ_APP), turn(2): escaped, turn(3): "Respuesta final sintetica."},
+        [f"/agent {ASK_EDIT}"], approvals=[CODE], environ=ON)
+    assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
+    assert b'    return f"hola, {name}"' in _app(folder)
+    assert "\\u0020" not in text
+
+
 def test_agent_reads_then_edits_after_its_box_and_tells_the_model(conn, data_dir, folder):
     """agent-by-default D3 (lifts workspace-write D6, «/agent does not write»): the read runs
     by rule, the edit asks its box, and what became of it goes back in the next turn."""
@@ -252,7 +266,8 @@ def test_agent_reads_then_edits_after_its_box_and_tells_the_model(conn, data_dir
         [f"/agent {ASK_EDIT}"], approvals=[CODE], environ=ON)
     assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
     assert text.count("Edit approval requested") == 1
-    assert ' "    return f\\"hello, {name}\\"",' in provider.prompts[1]  # the read, as JSON
+    # the read, as JSON, its indentation as escapes the chat page cannot merge
+    assert ' "\\u0020\\u0020\\u0020\\u0020return f\\"hello, {name}\\"",' in provider.prompts[1]
     assert "workspace.write(" in provider.prompts[0]
     assert len(provider.prompts) == 3
     assert "escrito (" in provider.prompts[2]

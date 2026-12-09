@@ -430,8 +430,30 @@ def test_a_read_keeps_its_indentation_even_if_the_transit_strips_line_starts(con
                         marker=MARKER, nonce=NONCE, catalogue=build_catalogue(config))
     stripped = "\n".join(line.lstrip() for line in turn.split("\n"))
     assert '| ["def suma(a, b):",' in stripped
-    assert '|  "    return a - b"]' in turn
-    found = re.search(r'\[("def suma.*?)\]', stripped, re.DOTALL)
+    assert '|  "\\u0020\\u0020\\u0020\\u0020return a - b"]' in turn
+    # The page merges runs of spaces and drops those that start a line: the lines survive.
+    paged = re.sub(r" {2,}", " ", stripped)
+    found = re.search(r'\[("def suma.*?)\]', paged, re.DOTALL)
     assert json.loads("[" + found.group(1).replace("\n| ", "\n") + "]") == [
         "def suma(a, b):", "    return a - b"]
-    assert "old_lines debe copiarlas tal cual" in turn
+    assert "la página de chat junta los espacios seguidos" in turn
+
+
+def test_file_lines_as_json_survive_a_page_that_merges_spaces():
+    """Leading spaces and runs of spaces go as `\\u0020`, a tab as `\\t`; a single space
+    between words stays. After the page merges runs of spaces and drops those that start a
+    line, `json.loads` still gives back the exact lines."""
+    from harness.workspace.render import (json_line, json_lines, prefixed, read_as_json_lines,
+                                          visible)
+
+    lines = ["def f(a,  b):", "    x = 1    # note", "\tif a:", "", "    ", " ", "a b"]
+    assert json_line("    x = 1") == '"' + "\\u0020" * 4 + 'x = 1"'
+    assert json_line("a b") == '"a b"'
+    for line in lines:
+        assert "  " not in json_line(line) and not json_line(line)[1:].startswith(" ")
+    rows = [prefixed(f"{n:>6}  {visible(line)}") for n, line in enumerate(lines, start=1)]
+    sent = read_as_json_lines("\n".join(["read: f.py", *rows]))
+    assert "\\t" in sent and "<U+0009>" not in sent
+    paged = "\n".join(re.sub(r" {2,}", " ", line).lstrip() for line in sent.split("\n")[1:])
+    assert json.loads(paged) == lines
+    assert json.loads(re.sub(r" {2,}", " ", json_lines(lines))) == lines

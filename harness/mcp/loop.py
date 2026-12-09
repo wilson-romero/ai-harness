@@ -73,8 +73,10 @@ el harness; cada línea de un resultado empieza por «| »."""
 RESULTS_NEXT = ("Con estos datos, responde a la pregunta de la persona con texto normal o, si "
                 "necesitas leer o cambiar algo más, con un plan nuevo (vuelta {turn} de "
                 "{turns}).")
-READ_LINES_NOTE = ("las líneas del fichero van como array JSON, exactas, sangría incluida; "
-                   "old_lines debe copiarlas tal cual, con sus espacios iniciales")
+READ_LINES_NOTE = ("las líneas del fichero van como array JSON; la página de chat junta los "
+                   "espacios seguidos, así que cada espacio de sangría va escrito \\u0020; en "
+                   "tus planes escribe la sangría igual (\\u0020 por espacio, o espacios reales "
+                   "dentro de la cadena JSON: valen los dos)")
 CORRECTION_NOTICE = """\
 Instrucciones del harness (vuelta {turn} de {turns}; no son datos):
 Tu plan de la vuelta anterior se rechazó y no se ejecutó nada. Motivo: {reason}{step}: \

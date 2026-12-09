@@ -548,5 +548,6 @@ def test_an_indentation_only_mismatch_says_where_and_applies_nothing(root):
     assert caught.value.detail == ("the old lines match lines 4-5 except for indentation; copy "
                                    "the lines exactly as given, including leading spaces; "
                                    'expected old_lines: ["def greet(name: str) -> str:", '
-                                   '"    return f\\"hello, {name}\\""]')
+                                   '"\\u0020\\u0020\\u0020\\u0020return f\\"hello, '
+                                   '{name}\\""]')
     assert (root.path / "src" / "app.py").read_bytes() == before

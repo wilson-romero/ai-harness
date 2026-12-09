@@ -48,7 +48,7 @@ from harness.workspace.paths import (
     locate,
     read_located,
 )
-from harness.workspace.render import visible
+from harness.workspace.render import json_lines, visible
 from harness.workspace.rules import FILE_MAX_BYTES, check_names, decode_checked
 from harness.workspace.tools import newline_style
 
@@ -478,7 +478,7 @@ def _no_match_detail(lines: list[str], old: list[str]) -> str:
     if len(near) == 1:
         first = near[0] + 1
         # The exact lines as a JSON array, so the model can copy them without reading again.
-        expected = json.dumps(lines[near[0]:near[0] + size], ensure_ascii=False)
+        expected = json_lines(lines[near[0]:near[0] + size])
         return (f"the old lines match lines {first}-{first + size - 1} except for indentation; "
                 "copy the lines exactly as given, including leading spaces; "
                 f"expected old_lines: {expected}")

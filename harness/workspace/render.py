@@ -48,6 +48,26 @@ def prefixed(line: str) -> str:
 _READ_ROW = re.compile(r"\| *(\d+)  (.*)")
 
 
+# The chat page merges a run of spaces into one, and drops the spaces that start a line, before
+# the model reads the message; a JSON string can say the same space as `\u0020`, which it keeps.
+_FRAGILE_SPACES = re.compile(r"^ +| {2,}")
+_SHOWN_TAB = "<U+0009>"  # how `visible` writes a tab; in a JSON string it is `\t`, copyable
+
+
+def json_line(line: str) -> str:
+    r"""One file line as a JSON string the page cannot change: every leading space and every
+    space of a run of two or more is written `\u0020`; a single space between words stays.
+    `json.loads` gives back the exact line."""
+    inner = json.dumps(line, ensure_ascii=False)[1:-1]  # no escape holds a space
+    inner = _FRAGILE_SPACES.sub(lambda run: "\\u0020" * len(run.group()), inner)
+    return f'"{inner}"'
+
+
+def json_lines(lines: list[str]) -> str:
+    """Several file lines as one JSON array, each as `json_line` writes it."""
+    return "[" + ", ".join(json_line(line) for line in lines) + "]"
+
+
 def read_as_json_lines(text: str) -> str:
     """A `read` result as the model gets it: its rows as one JSON array of strings, one string
     per line, so that the file's indentation sits inside quotes and survives a transit that
@@ -59,7 +79,7 @@ def read_as_json_lines(text: str) -> str:
     for line in text.split("\n"):
         found = _READ_ROW.fullmatch(line)
         if found:
-            rows.append(json.dumps(found.group(2), ensure_ascii=False))
+            rows.append(json_line(found.group(2).replace(_SHOWN_TAB, "\t")))
             continue
         out.append(line)
     if not rows:
