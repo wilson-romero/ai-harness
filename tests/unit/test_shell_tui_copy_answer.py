@@ -74,7 +74,8 @@ async def test_copy_after_a_loop_answer_with_no_plan_yields_exactly_the_answer(t
     async with tui.app.run_test(size=SIZE) as pilot:
         await tui.send(pilot, "hola")
         await _loop_done(tui, pilot, 1)
-        assert "the reply holds no plan; it is the answer" in "\n".join(tui.blocks("harness"))
+        # tui-messages: the loop's narration is in the turn's details (part of `/copy all`)
+        assert "the reply holds no plan; it is the answer" in tui.app.shown_text("all")
         assert await _copy(tui, pilot) == [GREETING]
         await tui.send(pilot, "/exit")
 
@@ -90,7 +91,7 @@ async def test_copy_after_a_loop_answer_with_a_vault_and_a_work_folder_yields_on
         await _work_folder(tui, pilot, built.root)
         await tui.send(pilot, "hola")
         await _loop_done(tui, pilot, 1)
-        harness = "\n".join(tui.blocks("harness"))
+        harness = tui.app.shown_text("all")  # the details included (tui-messages)
         assert "context:" in harness and "it is the answer" in harness
         assert await _copy(tui, pilot) == [GREETING]
         await tui.send(pilot, "/exit")
