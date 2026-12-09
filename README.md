@@ -43,7 +43,7 @@ $env:HARNESS_PROVIDER = "mock"; ai-harness
 
 Los datos van a `~/ai-harness-data` si existe; si no, a `~/Library/Application Support/ai-harness` (macOS), `~/.local/share/ai-harness` (Linux) o `%LOCALAPPDATA%\ai-harness` (Windows). `HARNESS_DATA_DIR` sigue mandando.
 
-Versión: **0.6.0** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
+Versión: **0.7.0** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
 
 **En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.5.1](#límites-conocidos-de-051) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
 
@@ -68,7 +68,7 @@ macOS o Linux (Terminal):
 
 ```sh
 cd ~
-git clone --branch v0.6.0 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.7.0 https://github.com/wilson-romero/ai-harness.git
 cd ~/ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -78,7 +78,7 @@ Windows (PowerShell):
 
 ```powershell
 cd $HOME
-git clone --branch v0.6.0 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.7.0 https://github.com/wilson-romero/ai-harness.git
 cd $HOME\ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -90,7 +90,7 @@ Qué ves: git avisa de `detached HEAD` (es normal con una versión fija), uv ins
 
 | Quieres | Orden de `git clone` |
 |---|---|
-| La versión publicada 0.6.0 (recomendado) | `git clone --branch v0.6.0 https://github.com/wilson-romero/ai-harness.git` |
+| La versión publicada 0.7.0 (recomendado) | `git clone --branch v0.7.0 https://github.com/wilson-romero/ai-harness.git` |
 | La última versión publicada, sea cual sea | `git clone https://github.com/wilson-romero/ai-harness.git` (la rama `main`) |
 | Lo que está en desarrollo, aún sin publicar | `git clone --branch develop https://github.com/wilson-romero/ai-harness.git` |
 
@@ -316,6 +316,7 @@ Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `arch
 
 | Versión | Qué trae |
 |---|---|
+| 0.7.0 | Modos de permiso (`/permissions ask\|edits\|auto`): `edits` escribe ficheros sin caja; `auto` además ejecuta sin caja los comandos de solo lectura y los que tú permitas con «Always allow» en la caja (por carpeta de trabajo); lo peligroso sigue preguntando. Tareas largas en `edits`/`auto`: 20 turnos. La memoria busca sola cuando nombras algo que ya contaste. `ai-harness setup`: asistente para la segunda memoria, con fichero de ajustes (ya no hacen falta variables) y `--check`. |
 | 0.6.0 | Pantalla completa más corta, al estilo de OpenCode: cada paso en una línea (`+ read calc.py (123 bytes)`, `+ pytest -q — exit 0 (0.8 s)`), la narración del bucle plegada en `▸ details` (ctrl+o la abre), la caja ya decidida plegada, y un pie por respuesta (`copilot_web · 3 sends · 14 s`). Las cajas de aprobación, los errores y los avisos no cambian; `chat --plain` no cambia. |
 | 0.5.2 | Pegar varias líneas en la pantalla completa conserva todo el texto y lo envía como una sola pregunta (nunca ejecuta `!` ni `/`); `!` en Windows: quita caracteres invisibles de un comando pegado y lee bien los acentos de PowerShell. |
 | 0.5.1 | Editar un fichero existente funciona con Copilot: la página junta los espacios seguidos, así que el arnés le envía la sangría de forma que no se pierda y lee los bloques de código con sus espacios exactos. Si un cambio falla solo por la sangría, el arnés le dice a Copilot las líneas exactas. Comprobado en la página real: crear, leer, ejecutar, editar y volver a ejecutar, seguidos. |
