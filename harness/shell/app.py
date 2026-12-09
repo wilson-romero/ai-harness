@@ -210,6 +210,14 @@ def ensure_copilot_ready(settings: Settings) -> None:
         raise HarnessError(NOT_READY)
 
 
+def _browser_launcher(settings: Settings):
+    """browser-tool: the dedicated profile's Edge, for a provider that holds none (the Mock).
+    Imported here only: Playwright loads when the browser is first used."""
+    from harness.browser.edge import EdgeLauncher
+
+    return EdgeLauncher.from_settings(settings, window=True)
+
+
 def converse(args: argparse.Namespace, settings: Settings, terminal: ConversationTerminal,
              runner: Runner, launch: Path | None = None, launch_unavailable: bool = False) -> int:
     """Open the database, recover, build the conversation and run it with `runner`, all in
@@ -237,6 +245,7 @@ def converse(args: argparse.Namespace, settings: Settings, terminal: Conversatio
             skills=lambda: load_skill_settings(os.environ),
             launch_folder=launch,
             launch_unavailable=launch_unavailable,
+            browser_launcher=lambda: _browser_launcher(settings),
             **({"columns": width} if width is not None else {}),
             **({"layout": layout} if layout is not None else {}),
         ))

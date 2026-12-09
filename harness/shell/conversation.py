@@ -70,6 +70,7 @@ from harness.memory import recall as memory_recall
 from harness.memory_provenance import checker as provenance_checker
 from harness.memory_server import SERVER as MEMORY_SERVER
 from harness.memory_server import with_memory
+from harness.browser_server import browser_setting, with_browser
 from harness.outcome import DONE, NOT_DONE, UNCERTAIN, Outcome
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
@@ -164,6 +165,10 @@ COMMAND_FOLDER = "/workspace PATH"
 WRITES_SAID = ("changes always ask: a message can propose to create or edit files, each one "
                "shown as its exact diff in its own box, and nothing is written unless you "
                f"approve it; {PLAN_SAID}")
+# browser-tool: what `/browser on` gives the model, in the person's words.
+BROWSER_ON_SAID = ("the model may read its own tab of the harness's Edge (no box) and open, "
+                   "click, type or press keys there (each action asks you in its own box); "
+                   "what a page says goes to the provider as data")
 # agent-by-default D1: why a plain message goes as plain chat, said once per run.
 AGENT_OFF = ("the agent is off for {provider} ({env}); plain messages go as plain chat and "
              "/agent is refused")
@@ -248,6 +253,9 @@ class ConversationDeps:
     # Review of B2-10, finding a: `chat` could not take its current directory (it is gone
     # or cannot be read). Said at start with its reason; there is no launch folder.
     launch_unavailable: bool = False
+    # browser-tool: what launches the dedicated Edge profile for the browser tab when the
+    # provider holds no browser of its own (the Mock). None: from the environment.
+    browser_launcher: Callable[[], object] | None = None
 
 
 def _next_word(text: str) -> tuple[str, str]:
@@ -402,6 +410,10 @@ class Conversation:
         self._workspace: Folder | None = None
         self._quota_warned = False  # usage-stats: the 80% warning, once per run
         self._plan_busy = False
+        # browser-tool: whether the model is offered the harness's own browser tab
+        # (`/browser on|off`, `HARNESS_BROWSER=on` at start), and that tab once opened.
+        self._browser_on = browser_setting(self._environ())
+        self._browser_tab = None
         # B2-10: where the folder set now came from (LAUNCH or COMMAND), why the launch
         # folder was refused (its code), and whether `/workspace off` turned it off for the
         # rest of this run.
@@ -604,6 +616,9 @@ class Conversation:
                               "Leaving the conversation")
                     code = INTERRUPTED_EXIT
             finally:
+                if self._browser_tab is not None:  # browser-tool: its tab, and its own Edge
+                    await self._interruptible(self._browser_tab.aclose())
+                    self._browser_tab = None
                 if not await self._interruptible(close_resources(self._deps.provider)):
                     self._say("interrupted: closing the provider was stopped; it may have left "
                               "resources open (a browser window, a process)")
@@ -911,6 +926,7 @@ class Conversation:
             self._agent_off_line()
             self._permission_line()
             self._memory_line()
+            self._browser_line()
             return
         self._say("\n".join([
             "ai-harness conversation",
@@ -924,6 +940,12 @@ class Conversation:
         self._agent_off_line()
         self._permission_line()
         self._memory_line()
+        self._browser_line()
+
+    def _browser_line(self) -> None:
+        """browser-tool: said at the opening only when the browser is on."""
+        if self._browser_on:
+            self._say(f"browser: {BROWSER_ON_SAID} (/browser off)")
 
     def _permission_line(self) -> None:
         """permission-modes: at the opening, a wrong variable, or a mode other than `ask`."""
@@ -1252,7 +1274,14 @@ class Conversation:
             memory=self._memory_shown(session),
             memory_notes=self._memory_said(session),
             today=self._today_line(),
+            browser=self._browser_shown(),
         )
+
+    def _browser_shown(self) -> str:
+        if not self._browser_on:
+            return "off (/browser on)"
+        tab = self._browser_tab
+        return "on, tab open" if tab is not None and tab.page is not None else "on"
 
     # -- usage-stats --------------------------------------------------------------------------
 
@@ -1666,6 +1695,7 @@ class Conversation:
             f"loop: {panel.loop}",
             f"workspace: {panel.workspace}"
             + (f", send: {self._send_shown()}" if self._workspace is not None else ""),
+            f"browser: {panel.browser}",
             *([f"results: {HOLDS_RESULTS}"]
               if holds_results(self._deps.conn, session.session_id) else []),
             f"memory: {panel.memory}",
@@ -2153,9 +2183,77 @@ class Conversation:
         # code-run D11: the agent's view also has `run`; plan mode's (`writes=False`) never.
         root = self._memory_root()
         session_id = str(self._session_id)
-        return lambda: with_memory(
-            workspace.with_workspace(load(), folder, key, writes=writes, runs=writes),
-            root, key, session_id)
+        # browser-tool: the browser's read, and its actions in the agent's view only. Read
+        # again on each load: `/browser off` between two turns takes it out of the next one.
+        return lambda: with_browser(
+            with_memory(workspace.with_workspace(load(), folder, key, writes=writes,
+                                                 runs=writes), root, key, session_id),
+            self._browser() if self._browser_on else None, actions=writes)
+
+    def _browser(self):
+        """browser-tool: the conversation's tab, made once (nothing opens until an action)."""
+        if self._browser_tab is None:
+            from harness.browser_tab import BrowserTab, origin_of
+
+            provider = self._deps.provider
+            held = getattr(provider, "browser_context", None)
+            own: list = []
+
+            async def acquire():
+                if held is not None:  # the provider's own Edge (Copilot Web): a second tab
+                    return await held()
+                if not own:  # no browser of the provider's (the Mock): the same profile
+                    stack = contextlib.AsyncExitStack()
+                    context = await stack.enter_async_context(
+                        self._browser_launcher().open(wait_s=None))
+                    own.append((stack, context))
+                return own[0][1]
+
+            async def release():
+                while own:
+                    stack, _ = own.pop()
+                    await stack.aclose()
+
+            def forbidden() -> tuple[str, ...]:
+                urls = [self._environ().get("HARNESS_COPILOT_URL"),
+                        getattr(provider, "chat_url", lambda: None)()]
+                return tuple(origin for url in urls if (origin := origin_of(url)) is not None)
+
+            self._browser_tab = BrowserTab(acquire, forbidden, release)
+        return self._browser_tab
+
+    def _browser_launcher(self):
+        if self._deps.browser_launcher is not None:
+            return self._deps.browser_launcher()
+        import dataclasses
+
+        from harness.browser.edge import EdgeLauncher
+        from harness.config import Settings
+
+        environ = self._environ()
+        settings = dataclasses.replace(Settings.from_env(environ),
+                                       data_dir=self._deps.data_dir)
+        if not environ.get("HARNESS_EDGE_PROFILE"):
+            settings = dataclasses.replace(settings,
+                                           edge_profile=self._deps.data_dir / "edge-profile")
+        return EdgeLauncher.from_settings(settings)
+
+    def _cmd_browser(self, *words: str) -> None:
+        """browser-tool: `/browser [on|off]`: whether the model is offered the harness's own
+        browser tab from the next question on. Nothing is sent or opened here."""
+        if not words:
+            self._say(f"browser: {self._browser_shown()}")
+            return
+        if words[0] not in ("on", "off") or len(words) > 1:
+            raise UsageError("usage: /browser [on|off]")
+        if self._plan_busy:
+            raise UsageError("the browser cannot be switched while a plan or a loop runs")
+        self._browser_on = words[0] == "on"
+        if self._browser_on:
+            self._say(f"browser: on: {BROWSER_ON_SAID}; nothing was opened or sent")
+        else:
+            self._say("browser: off: the model is no longer offered the browser tab (it stays "
+                      "open until the conversation ends); nothing was sent")
 
     def _memory_root(self) -> Path | None:
         """memory-recall, cut B (D8, D12): the vault whose reads the model is offered now;
@@ -2177,12 +2275,23 @@ class Conversation:
         folder. `/plan` never gets it (plan mode), and `approve_and_run` refuses a plan of
         writes without it."""
         folder = self._workspace
-        if folder is None:
+        if folder is None and not self._browser_on:
             return None
         key = args_key(self._deps.data_dir)
-        hashed = folder_hmac(key, folder.root)
+        hashed = folder_hmac(key, folder.root) if folder is not None else None
 
         async def run(plan, request, request_id, config, conn, view, terminal, setting):
+            if plan.acts:  # browser-tool: one box per browser action
+                from harness.browser_server import run_action_plan
+
+                return await run_action_plan(plan, request, request_id, config, conn, view,
+                                             terminal, setting, tab=self._browser(), key=key)
+            if folder is None:  # never: no work folder, no write of it in the catalogue
+                view.say("warning: plan refused: writes_not_offered: no work folder; nothing "
+                         "was written")
+                from harness.mcp.plan_flow import PlanOutcome
+
+                return PlanOutcome("refused")
             if plan.runs:  # code-run D11: a plan of one command, its own box like /run
                 return await self._run_command_step(plan, request, request_id, config, conn,
                                                     view, terminal, setting, folder, key)

@@ -1,0 +1,7 @@
+<!doctype html><html><head><title>Fake Mail - Settings</title></head><body><a href="index.html">Back</a>
+<h1>Settings</h1><form id="f" onsubmit="event.preventDefault();const v=document.getElementById('sig').value;localStorage.setItem('sig',v);fetch('saved?sig='+encodeURIComponent(v));document.getElementById('st').textContent='Saved: '+v;">
+<label for="sig">Signature</label><textarea id="sig" name="sig"></textarea>
+<button type="submit">Save</button></form><p id="st" role="status"></p>
+<div style="display:none">hidden helper text</div>
+<span style="position:absolute;left:-9999px">offscreen helper text</span>
+<script>document.getElementById('sig').value=localStorage.getItem('sig')||'';</script></body></html>

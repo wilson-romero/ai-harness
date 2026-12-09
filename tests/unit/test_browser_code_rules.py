@@ -48,6 +48,34 @@ def test_browser_package_never_interacts_with_the_page():
     assert _offenders(INPUT_ACTIONS, "harness/browser") == []
 
 
+# browser-tool (independent review of #107): the only code that clicks, types or presses keys
+# in a page is the browser tab of the tools (each action behind its own box), the Copilot
+# provider (its own chat) and the probe (the synthetic or measured chat); and only the tools'
+# server and the conversation import the tab.
+PAGE_DRIVERS = {"harness/browser_tab.py", "harness/providers/copilot_web.py",
+                "harness/providers/copilot_ui.py", "harness/probe/copilot_probe.py",
+                "harness/probe/copilot_discovery.py"}
+TAB_IMPORTERS = {"harness/browser_server.py", "harness/shell/conversation.py"}
+
+
+def test_only_the_browser_tab_and_the_copilot_code_act_on_a_page():
+    acting = set()
+    for found in _offenders(INPUT_ACTIONS, "harness"):
+        path = found.split(":", 1)[0]
+        text = (REPO_ROOT / path).read_text(encoding="utf-8")
+        if "playwright" in text or "Locator" in text or "page." in text:
+            acting.add(path)
+    assert acting <= PAGE_DRIVERS, sorted(acting - PAGE_DRIVERS)
+    assert "harness/browser_tab.py" in acting
+
+
+def test_only_the_tools_server_and_the_conversation_import_the_tab():
+    importers = {path.relative_to(REPO_ROOT).as_posix() for path in _files("harness")
+                 if re.search(r"^\s*(from|import) harness\.browser_tab\b",
+                              path.read_text(encoding="utf-8"), re.MULTILINE)}
+    assert importers == TAB_IMPORTERS
+
+
 def _scopes(path, line_numbers: set[int]) -> dict[int, str]:
     """For each line, the `Class.method` (or function) whose body holds it."""
     tree = ast.parse(path.read_text(encoding="utf-8"))

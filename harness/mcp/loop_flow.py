@@ -72,6 +72,7 @@ from harness.mcp.audit import args_key
 from harness.mcp.loop import (
     CORRECTIONS,
     MAX_LOOP_REJECTIONS,
+    MAX_LOOP_ACTIONS,
     MAX_LOOP_WRITES,
     LoopSettings,
     TurnNotClean,
@@ -416,6 +417,7 @@ class _Loop:
         # counts against MAX_LOOP_WRITES, and a change the person rejected is not asked again.
         self.writes = setting.run_writes is not None
         self.writes_asked = 0
+        self.actions_asked = 0  # browser-tool: bounded by MAX_LOOP_ACTIONS
         self.rejections = 0
         self.rejected: set[tuple[str, bytes]] = set()
         self.config = setting.load_config()
@@ -467,7 +469,8 @@ class _Loop:
             what = "with a reminder of the rules and the tools' names"
         rules_line = f"; {decision.line}" if decision is not None else ""
         catalogue = self.catalogue
-        reads = len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
+        reads = (len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
+                 - catalogue.offered_actions)
         mode = self.setting.permission  # permission-modes
         change_box = ("written without a box, permission mode " + mode
                       if permission.writes_unasked(mode) else "each change asks you in its own box")
@@ -478,6 +481,9 @@ class _Loop:
                   f"({change_box})" if catalogue.offered_writes else "")
         if catalogue.offered_runs:  # code-run D11
             writes += f" and {catalogue.offered_runs} run tool ({run_box})"
+        if catalogue.offered_actions:  # browser-tool: a box each, in every permission mode
+            writes += (f" and {catalogue.offered_actions} browser action tool(s) (each action "
+                       "asks you in its own box, in every permission mode)")
         mode = "plan mode, nothing is written; " if self.setting.plan_mode else ""
         self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
                       f"catalogue of {reads} read tool(s){writes}; at most "
@@ -790,10 +796,15 @@ class _Loop:
         """agent-by-default D5, before any box of a plan of writes opens: the loop's bound of
         boxes, and no second box for a change the person already rejected in this loop."""
         bound = MAX_LOOP_WRITES if self.loop.max_writes is None else self.loop.max_writes
-        if not plan.runs and self.writes_asked + len(plan.steps) > bound:
+        if not plan.runs and not plan.acts and self.writes_asked + len(plan.steps) > bound:
             self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more file "
                           f"change(s) and a loop asks at most {bound}; nothing was "
                           "asked or written, and the loop stops")
+            raise _Stop("stopped", "plan_stopped")
+        if plan.acts and self.actions_asked + len(plan.steps) > MAX_LOOP_ACTIONS:
+            self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more browser "
+                          f"action(s) and a loop asks at most {MAX_LOOP_ACTIONS}; nothing was "
+                          "asked or done, and the loop stops")
             raise _Stop("stopped", "plan_stopped")
         if any((step.tool, step.canonical_arguments) in self.rejected for step in plan.steps):
             what = ("a command you rejected in this loop; it is not asked again, nothing was "
@@ -811,8 +822,10 @@ class _Loop:
             result = by_position.get(position)
             if result is None or result.status == "not_run":
                 continue
-            if not plan.runs:  # code-run D11: runs have their own bound (`run_limit`)
+            if not plan.runs and not plan.acts:  # runs and browser actions: not file changes
                 self.writes_asked += 1  # every change tried counts, asked or refused before
+            if plan.acts:
+                self.actions_asked += 1
             if result.status == "denied" and result.error_code == ALREADY_REJECTED:
                 what = ("a command you rejected in this loop (the same program, words and "
                         "folder); it is not asked again, nothing was run" if plan.runs else

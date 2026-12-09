@@ -34,6 +34,8 @@ OUTPUT = "output"  # /output: an output style (loop-prompt-economy D6): one of O
 OUTPUT_STYLES: tuple[str, ...] = ("concise", "normal", "explain")
 RECALL = "recall"  # /recall: on, off, or prefs on|off (memory-recall D8)
 RECALL_WORDS: tuple[str, ...] = ("on", "off", "prefs")
+BROWSER = "browser"  # /browser: on or off (browser-tool)
+BROWSER_WORDS: tuple[str, ...] = ("on", "off")
 CAPTURE = "capture"  # /capture: on or off (memory-capture D10)
 CAPTURE_WORDS: tuple[str, ...] = ("on", "off")
 CURATE = "curate"  # /curate: now (memory-curator D12, slice D2)
@@ -121,6 +123,11 @@ TABLE: tuple[CommandSpec, ...] = (
                 "what of the memory goes to the provider in this session: everything (on|off) "
                 "or the preferences you dictated (prefs on|off); nothing is sent",
                 positional=(RECALL,)),
+    # browser-tool: whether the model is offered the harness's own browser tab.
+    CommandSpec("browser", 0, 1, "/browser [on|off]",
+                "whether the model may read and act in its own tab of the harness's Edge "
+                "(each action asks you first); off by default; nothing is sent",
+                positional=(BROWSER,)),
     # memory-capture D10: whether each completed turn of this session is written to the vault.
     CommandSpec("capture", 0, 1, "/capture [on|off]",
                 "whether each completed turn of this session is written to the vault, without "

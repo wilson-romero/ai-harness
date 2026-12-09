@@ -805,6 +805,22 @@ class CopilotWebProvider:
         if held is not None:
             await held.stack.aclose()
 
+    async def browser_context(self) -> BrowserContext:
+        """browser-tool: the conversation's browser, for the harness's own second tab (never
+        the chat's tab, which `_Held` keeps to itself). Launched if it is not open yet, or
+        again if its window was closed by hand."""
+        held = self._held
+        if held is not None and held.gone:
+            self._held = None
+            await held.stack.aclose()
+        if self._held is None:
+            self._held = await self._launch_held(None)
+        return self._held.context
+
+    def chat_url(self) -> str | None:
+        """browser-tool: the chat's address, whose origin the browser tools never open."""
+        return self._settings.copilot_url
+
     async def _launch_held(self, wait_s: float | None) -> _Held:
         launcher = self._launcher or EdgeLauncher.from_settings(self._settings)
         stack = AsyncExitStack()
