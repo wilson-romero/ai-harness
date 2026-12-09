@@ -22,6 +22,7 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/remember {}", "/remember --type {} x",  # memory-remember
              "/recall {}",  # memory-recall
              "/capture {}",  # memory-capture
+             "/browser {}",  # browser-tool
              "/curate {}",  # memory-curator, slice D2
              "/copy {}"]  # shell-tui D7, revised 2026-11-30
 

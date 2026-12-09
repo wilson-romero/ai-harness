@@ -116,6 +116,8 @@ class PanelState:
     # project notes), and the lines under it: preferences off, omitted, changed. "" before.
     memory: str = ""
     memory_notes: tuple[str, ...] = ()
+    # browser-tool: whether the model is offered the harness's own browser tab
+    browser: str = "off"
 
 
 @runtime_checkable

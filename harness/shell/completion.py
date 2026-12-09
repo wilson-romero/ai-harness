@@ -27,6 +27,8 @@ from harness.shell.commands import (
     MODES,
     OUTPUT,
     OUTPUT_STYLES,
+    BROWSER,
+    BROWSER_WORDS,
     CAPTURE,
     CAPTURE_WORDS,
     CURATE,
@@ -321,6 +323,12 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
             return NONE
         items = [Item(w, "capture of each turn into the vault", MODE_ITEM)
                  for w in CAPTURE_WORDS]
+        return Suggestions(start, word, tuple(rank(word, items)))
+    if takes == BROWSER:  # browser-tool: /browser on|off
+        if args:
+            return NONE
+        items = [Item(w, "the harness's browser tab for the model", MODE_ITEM)
+                 for w in BROWSER_WORDS]
         return Suggestions(start, word, tuple(rank(word, items)))
     if takes == CURATE:  # memory-curator D12: /curate now
         if args:

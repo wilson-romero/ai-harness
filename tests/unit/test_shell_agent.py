@@ -823,6 +823,7 @@ def test_a_loop_left_running_is_marked_interrupted_and_never_resumed(conn, data_
     assert provider.calls == 1
     assert re.search(r"loop: completed \(answer\), 1 send\(s\), done in \d+ s\n"
                      r"workspace: -\n"  # workspace-tools B2
+                     r"browser: off \(/browser on\)\n"  # browser-tool
                      r"memory: 0 preference\(s\), start 0 B, project 0 note\(s\) in the last question\n"
                      r"attachment: -\n"
                      r"> <end of input>\nend of input: leaving the conversation$", terminal.text)

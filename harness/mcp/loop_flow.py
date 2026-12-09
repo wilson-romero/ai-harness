@@ -441,13 +441,17 @@ class _Loop:
         instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns,
                                          plan_mode=self.setting.plan_mode)
         catalogue = self.catalogue
-        reads = len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
+        reads = (len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
+                 - catalogue.offered_actions)
         writes = (f" and {catalogue.offered_writes} write tool(s) of the work folder "
                   "(each change asks you in its own box)" if catalogue.offered_writes
                   else "")
         if catalogue.offered_runs:  # code-run D11
             writes += (f" and {catalogue.offered_runs} run tool (each command asks you in its "
                        "own box)")
+        if catalogue.offered_actions:  # browser-tool
+            writes += (f" and {catalogue.offered_actions} browser action tool(s) (each action "
+                       "asks you in its own box)")
         mode = "plan mode, nothing is written; " if self.setting.plan_mode else ""
         self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
                       f"catalogue of {reads} read tool(s){writes}; at most "
@@ -712,7 +716,8 @@ class _Loop:
     def _check_writes(self, plan) -> None:
         """agent-by-default D5, before any box of a plan of writes opens: the loop's bound of
         boxes, and no second box for a change the person already rejected in this loop."""
-        if not plan.runs and self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
+        if not plan.runs and not plan.acts and \
+                self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
             self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more file "
                           f"change(s) and a loop asks at most {MAX_LOOP_WRITES}; nothing was "
                           "asked or written, and the loop stops")
@@ -733,7 +738,7 @@ class _Loop:
             result = by_position.get(position)
             if result is None or result.status == "not_run":
                 continue
-            if not plan.runs:  # code-run D11: runs have their own bound (`run_limit`)
+            if not plan.runs and not plan.acts:  # runs and browser actions: not file changes
                 self.writes_asked += 1  # every change tried counts, asked or refused before
             if result.status == "denied" and result.error_code == ALREADY_REJECTED:
                 what = ("a command you rejected in this loop (the same program, words and "

@@ -98,6 +98,7 @@ def test_every_command_of_d10_and_nothing_else():
                              "mode",  # response-mode, 2026-11-27
                              "recall",  # memory-recall
                              "capture",  # memory-capture
+                             "browser",  # browser-tool
                              "curate",  # memory-curator, slice D2
                              "plan",  # code-mode slice 2
                              "agent",  # code-mode A3
