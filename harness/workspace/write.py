@@ -456,8 +456,7 @@ def _replace_block(view: str, old: list[str], new: list[str]) -> str:
     size = len(old)
     starts = [i for i in range(len(lines) - size + 1) if lines[i:i + size] == old]
     if not starts:
-        raise WorkspaceRefused("no_match", "the old lines are not in the file as whole lines; "
-                               "read it again")
+        raise WorkspaceRefused("no_match", _no_match_detail(lines, old))
     if len(starts) > 1:
         raise WorkspaceRefused("ambiguous_match", f"the old lines appear {len(starts)} times; "
                                "give more lines so that they appear once")
@@ -466,6 +465,21 @@ def _replace_block(view: str, old: list[str], new: list[str]) -> str:
     if not result:
         return ""
     return "\n".join(result) + ("\n" if final else "")
+
+
+def _no_match_detail(lines: list[str], old: list[str]) -> str:
+    """Why `old` is not in the file; when it is there once but for the whitespace at the ends
+    of its lines (the indentation lost on the way), where, so that one correction fixes it.
+    The edit itself stays exact: nothing is applied on such a match."""
+    size = len(old)
+    bare = [line.strip() for line in old]
+    near = [i for i in range(len(lines) - size + 1)
+            if [line.strip() for line in lines[i:i + size]] == bare]
+    if len(near) == 1:
+        first = near[0] + 1
+        return (f"the old lines match lines {first}-{first + size - 1} except for indentation; "
+                "copy the lines exactly as given, including leading spaces")
+    return "the old lines are not in the file as whole lines; read it again"
 
 
 # -- apply -------------------------------------------------------------------------------------

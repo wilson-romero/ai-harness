@@ -537,3 +537,14 @@ def test_only_the_last_pre_images_are_kept(root, data_dir):
     for n in range(undo.KEEP_LAST + 5):
         undo.keep(data_dir, f"call-{n:03d}", change, FOLDER)
     assert len(list(undo.undo_dir(data_dir).glob("*.json"))) == undo.KEEP_LAST
+
+
+def test_an_indentation_only_mismatch_says_where_and_applies_nothing(root):
+    before = (root.path / "src" / "app.py").read_bytes()
+    with pytest.raises(WorkspaceRefused) as caught:
+        w.prepare_edit(root, "src/app.py", [GREET, 'return f"hello, {name}"'],
+                       [GREET, 'return f"hola, {name}"'], reads_of(root, "src/app.py"))
+    assert caught.value.code == "no_match"
+    assert caught.value.detail == ("the old lines match lines 4-5 except for indentation; copy "
+                                   "the lines exactly as given, including leading spaces")
+    assert (root.path / "src" / "app.py").read_bytes() == before

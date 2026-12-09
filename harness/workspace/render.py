@@ -10,6 +10,9 @@ d0a65d8, finding 2), as `loop.results_block` cleans again after its own cut. The
 
 from __future__ import annotations
 
+import json
+import re
+
 from harness.skills.approvals import is_invisible
 from harness.text.redaction import redact
 from harness.text.safe_text import terminal_safe
@@ -38,3 +41,29 @@ def shown_line(text: str, max_chars: int, cut_marker: str) -> tuple[str, int]:
 
 def prefixed(line: str) -> str:
     return RESULT_PREFIX + line if line else RESULT_PREFIX.rstrip()
+
+
+# A row of a `read` result as `run_tool` writes it: `| `, the line's number right-aligned in
+# six, two spaces, then the line.
+_READ_ROW = re.compile(r"\| *(\d+)  (.*)")
+
+
+def read_as_json_lines(text: str) -> str:
+    """A `read` result as the model gets it: its rows as one JSON array of strings, one string
+    per line, so that the file's indentation sits inside quotes and survives a transit that
+    trims or collapses whitespace at the start of a line or of a table cell (a row starting
+    with `| ` reads as a Markdown table). The same shape the model writes in `lines` and
+    `old_lines`. Any other line (the header, a cut mark) is kept as it is."""
+    out: list[str] = []
+    rows: list[str] = []
+    for line in text.split("\n"):
+        found = _READ_ROW.fullmatch(line)
+        if found:
+            rows.append(json.dumps(found.group(2), ensure_ascii=False))
+            continue
+        out.append(line)
+    if not rows:
+        return text
+    array = [("[" if i == 0 else " ") + row + ("]" if i == len(rows) - 1 else ",")
+             for i, row in enumerate(rows)]
+    return "\n".join([*out[:1], *array, *out[1:]])

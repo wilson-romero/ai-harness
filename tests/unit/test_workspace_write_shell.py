@@ -252,6 +252,7 @@ def test_agent_reads_then_edits_after_its_box_and_tells_the_model(conn, data_dir
         [f"/agent {ASK_EDIT}"], approvals=[CODE], environ=ON)
     assert _app(folder) == APP_BEFORE.replace(b"hello", b"hola")
     assert text.count("Edit approval requested") == 1
+    assert ' "    return f\\"hello, {name}\\"",' in provider.prompts[1]  # the read, as JSON
     assert "workspace.write(" in provider.prompts[0]
     assert len(provider.prompts) == 3
     assert "escrito (" in provider.prompts[2]

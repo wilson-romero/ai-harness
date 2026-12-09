@@ -411,3 +411,27 @@ def test_a_refused_path_is_corrected_with_what_a_valid_one_looks_like(config):
     bare = correction_turn(Refusal("argument_invalid", detail, "s0"), turn=2, turns=5,
                            nonce=NONCE, catalogue=build_catalogue(config))
     assert "path válido" not in bare and "omite path" not in bare
+
+
+def test_a_read_keeps_its_indentation_even_if_the_transit_strips_line_starts(config):
+    """A file read by `workspace.read` goes to the model as a JSON array of its lines: their
+    indentation sits inside quotes, so a page that trims each line's leading whitespace (or
+    reads `| ` rows as a Markdown table) cannot take it away."""
+    from harness.workspace.render import prefixed
+
+    plan = _plan(config)
+    step = dataclasses.replace(plan.steps[0], server="workspace", tool="read")
+    plan = dataclasses.replace(plan, steps=(step,))
+    rows = [prefixed(f"{n:>6}  {line}") for n, line in
+            enumerate(["def suma(a, b):", "    return a - b"], start=1)]
+    text = "\n".join(["read: calc.py, lines 1-2 of 2, sha256 0123456789ab, newline lf, bom no",
+                      *rows])
+    turn = results_turn(results_block(_report(plan, text), plan), turn=2, turns=5,
+                        marker=MARKER, nonce=NONCE, catalogue=build_catalogue(config))
+    stripped = "\n".join(line.lstrip() for line in turn.split("\n"))
+    assert '| ["def suma(a, b):",' in stripped
+    assert '|  "    return a - b"]' in turn
+    found = re.search(r'\[("def suma.*?)\]', stripped, re.DOTALL)
+    assert json.loads("[" + found.group(1).replace("\n| ", "\n") + "]") == [
+        "def suma(a, b):", "    return a - b"]
+    assert "old_lines debe copiarlas tal cual" in turn
