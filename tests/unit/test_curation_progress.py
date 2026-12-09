@@ -463,7 +463,7 @@ async def test_the_full_screen_shows_the_line_while_it_reads_and_ctrl_c_stops_it
     async with tui.app.run_test(size=(100, 30)) as pilot:
         # Under the log, where no fold hides it, while the captures are read.
         await tui.until(pilot, lambda: "memory curator" in indicator())
-        assert "ctrl+c interrupts" in indicator()
+        assert "ctrl+c stops" in indicator()
         assert SUMMARISING in logged() and "memory: curated" not in logged()
         assert reads.count < 40
         seen = reads.count

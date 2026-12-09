@@ -489,10 +489,11 @@ async def test_the_full_screen_runs_a_plan_by_rule_without_the_box(tmp_path, mcp
         await tui.until(pilot, lambda: any("completed: 2 of 2" in t
                                            for t in tui.blocks("harness")))
         assert not isinstance(tui.app.screen, ApprovalScreen)
-        harness = "\n".join(tui.blocks("harness"))
-        assert "running plan:" in harness and "allows by rule (auto_read)" in harness
-        foreign = "\n".join(tui.blocks("foreign"))
-        assert "synthetic.get_project_metadata  read  allowed  auto_read" in foreign
+        # concise (tui-messages): the rule's line and the canonical steps are in the turn's
+        # details, whole; `/copy all` holds them.
+        everything = tui.app.shown_text("all")
+        assert "running plan:" in everything and "allows by rule (auto_read)" in everything
+        assert "synthetic.get_project_metadata  read  allowed  auto_read" in everything
         await tui.ready(pilot)
         await tui.send(pilot, "/exit")
     assert mcp.calls() == ["call get_project_metadata"] * 2
