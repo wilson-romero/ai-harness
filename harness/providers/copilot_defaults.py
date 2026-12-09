@@ -9,20 +9,26 @@ calibration and, when present, wins over all of this. Without it:
 - a prompt is sent with the button that typing showed or enabled by the editor, else with
   Enter;
 - the person's own first question shows which elements are the user turn and the reply
-  (`learn_turns`, again on every new conversation), and the address after the reply shows where the conversation identifier
-  sits (`learn_reference`). What was learned is kept in `copilot/learned.json` (selectors and
+  (`learn_turns`, again on every new conversation; the question is recognised by the first
+  characters of what was sent, as a page may collapse a long one), and the address after
+  the reply shows where the conversation identifier sits (`learn_reference`). What was learned is kept in `copilot/learned.json` (selectors and
   the shape of the reference, never a value of the page) and used from then on;
 - a reply ends only after its text has not changed for DEFAULT_STABILITY_MS: no structural
-  signal is known, and a reply cut early is worse than a slow one.
+  signal is known, and a reply cut early is worse than a slow one. A reply that shows its
+  action row (two or more controls in it or right after it) ends after a shorter quiet window.
 
 Nothing here is written for one page; the selectors come from the probe's discovery rules.
 """
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.async_api import ElementHandle, Locator, Page
+from playwright.async_api import Error as PlaywrightError
 
 from harness.providers.copilot_ui import (
     MEASUREMENT_DIR,
@@ -45,6 +51,11 @@ DEFAULT_STABILITY_MS = 10_000
 DEFAULT_MAX_PROMPT_CHARS = 8000
 # Matches no element: a part not learned yet counts nothing on the page.
 UNLEARNED = LocatorSpec(css="ai-harness-unlearned")
+# Tried first, before anything is learned: the test ids a known variant of the page marks
+# its question text and its reply with (seen on the real page, by structure only, 2026-12-09).
+# On a page without them they match nothing and the run-time learning takes over.
+KNOWN_QUESTION = LocatorSpec(test_id="chatOutput")
+KNOWN_REPLY = LocatorSpec(test_id="markdown-reply")
 UNLEARNED_REF = ConversationRef(kind="query_param", param="ai-harness-unlearned")
 # Any visible editable box: enough to tell that the chat is ready, before the editor rule runs.
 ANY_EDITOR = LocatorSpec(css=", ".join(
@@ -81,8 +92,8 @@ def default_measurement(learned: Learned) -> UiMeasurement:
     locators = Locators(
         composer=ANY_EDITOR,  # the editor rule names it on each ready page
         send_with="enter",
-        user_turn=learned.user_turn or UNLEARNED,
-        assistant_turn=learned.assistant_turn or UNLEARNED,
+        user_turn=learned.user_turn or KNOWN_QUESTION,
+        assistant_turn=learned.assistant_turn or KNOWN_REPLY,
     )
     return UiMeasurement(
         schema_version=1,
@@ -151,6 +162,107 @@ async def learn_turns(page: Page, prompt: str,
         if not reply or await js(page, "count", reply[0], None) != 1:
             return None
     return LocatorSpec(css=user[0]), LocatorSpec(css=reply[0])
+
+
+async def is_question(page: Page, prompt: str, element: ElementHandle) -> bool:
+    """Whether this turn's text begins with what was sent (squeezed, as the matcher reads)."""
+    from harness.probe.copilot_discovery import js
+
+    return bool(await js(page, "startsWithQuestion", prompt, element))
+
+
+async def question_shown(page: Page, prompt: str) -> bool:
+    """Whether the question just sent is on the page, outside navigation (no reply needed)."""
+    from harness.probe.copilot_discovery import js
+
+    return bool(await js(page, "findQuestion", prompt))
+
+
+async def shows_action_row(page: Page, turn: ElementHandle) -> bool:
+    """Whether the reply shows the row of controls a page adds when a reply ends."""
+    from harness.probe.copilot_discovery import js
+
+    serial = await js(page, "serial", turn)
+    return serial is not None and bool(await js(page, "actionRow", serial))
+
+
+async def text_amount(page: Page) -> int:
+    """How many characters of visible text the page shows (a number only)."""
+    from harness.probe.copilot_discovery import js
+
+    return int(await js(page, "textAmount"))
+
+
+DIAGNOSIS_PREFIX_CHARS = 20  # of the squeezed question, searched for in the diagnosis
+
+
+def squeezed(text: str) -> str:
+    """As the page-side matcher compares: no space, line break or invisible character."""
+    return "".join(ch for ch in text if not ch.isspace()
+                   and ch not in "\u200b\u200c\u200d\u2060\ufeff").lower()
+
+
+def _path_shape(url: str) -> str:
+    """The address's path with every segment that is not a plain word as `<id>`: no host,
+    no query, no identifier."""
+    segments = [part for part in urlsplit(url).path.split("/") if part]
+    return "/" + "/".join(part if part.isalpha() and part.islower() else "<id>"
+                          for part in segments)
+
+
+async def write_diagnosis(page: Page, data_dir: Path, prompt: str, message: str,
+                          editor: ElementHandle | None) -> str | None:
+    """`copilot/unrecognised-<stamp>.txt`: what the page is made of where the question
+    should be, as structure only (see `P.diagnose`): no text of the page, no address but the
+    shape of its path, no identifier. Returns the file's name, or None when it could not be
+    written. Looks only."""
+    from harness.probe.copilot_discovery import js
+
+    needles = [squeezed(prompt)[:DIAGNOSIS_PREFIX_CHARS]]
+    person = squeezed(message)[:DIAGNOSIS_PREFIX_CHARS]
+    lines = ["# Copilot page: why the question was not recognised (structure only, no text)",
+             "", "## page", f"path shape: {_path_shape(page.url)}",
+             f"frames: {len(page.frames)}", "", "## matcher"]
+    try:
+        why = await js(page, "why")
+    except PlaywrightError:
+        why = None
+    lines.append(f"searched: the main frame's document and its open shadow roots; "
+                 f"prefix length {(why or {}).get('key', 0)} (squeezed)")
+    lines.append(f"result: {json.dumps(why, sort_keys=True)}")
+    for index, frame in enumerate(page.frames):
+        host = urlsplit(frame.url).hostname or "(none)"
+        lines += ["", f"## frame {index}", f"host: {host}"]
+        try:
+            found = await js(frame, "diagnose", needles + ([person] if person else []),
+                             editor if index == 0 else None)
+        except PlaywrightError as exc:
+            lines.append(f"not readable: {type(exc).__name__}")
+            continue
+        lines.append(f"editors visible: {found['editors']}; "
+                     f"editor shadow depth: {found['editor_shadow_depth']}")
+        lines += ["", "### shadow roots", f"open shadow roots: {found['shadow_roots']}"]
+        lines += [f"host: {host_}" for host_ in found["shadow_hosts"]]
+        titles = ["### sent text (first 20 characters of the question)",
+                  "### person's message (first 20 characters of it)"]
+        for title, needle in zip(titles, found["needles"]):
+            lines += ["", title, f"in innerText: {needle['in_inner_text']}; "
+                      f"elements examined: {needle['examined']}; matches: {len(needle['matches'])}"]
+            lines += [json.dumps(match, sort_keys=True) for match in needle["matches"]]
+        lines += ["", "### message list", json.dumps(found["list"], sort_keys=True)]
+    text = "\n".join(lines) + "\n"
+    for needle in [*needles, person]:
+        if len(needle) >= 8 and needle in squeezed(text):
+            return None  # never write anything that holds the question
+    name = f"unrecognised-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}.txt"
+    target = data_dir / MEASUREMENT_DIR / name
+    try:
+        private_dir(target.parent)
+        private_file(target)
+        target.write_text(text, encoding="utf-8")
+    except OSError:
+        return None
+    return name
 
 
 def learn_reference(before: str, after: str) -> ConversationRef | None:
