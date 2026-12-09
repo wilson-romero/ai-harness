@@ -68,8 +68,8 @@ responder, responde con texto normal, sin ningún bloque json."""
 PLAN_MODE_INTRO = """\
 Cómo trabajamos en esta conversación (vuelta 1 de {turns}, modo plan):
 Tú no puedes abrir los ficheros de mi equipo; yo sí, con un programa local (el harness) que los \
-lee por ti cuando le das un plan. Estás en modo plan: investiga leyendo con las herramientas del catálogo y responde con lo que \
-harías (qué ficheros cambiarías y cómo), sin hacerlo. En este modo no hay herramientas de \
+lee por ti cuando le das un plan. Estás en modo plan: investiga leyendo con las herramientas \
+del catálogo y responde con lo que harías (qué ficheros cambiarías y cómo), sin hacerlo. En este modo no hay herramientas de \
 escritura y no se escribe nada. Si necesitas leer, responde SOLO con un plan de lecturas; el \
 harness lo valida, lo aprueba y lo ejecuta, y en la vuelta siguiente te envía los resultados \
 como datos. Puedes proponer un plan nuevo en cada vuelta, hasta {turns}; después habrá un \
