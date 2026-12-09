@@ -30,7 +30,7 @@ from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
 from harness.outcome import DONE, NOT_DONE, UNCERTAIN, Outcome
 from harness.storage.database import transaction, utc_now
 from harness.text.safe_text import terminal_safe
-from harness.workspace import permission, run
+from harness.workspace import allowances, permission, run
 from harness.workspace.audit import SERVER, _hmac, path_hmac
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root, check_root_unchanged
@@ -582,20 +582,19 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
     hashed = folder_hmac(key, root)
     approval_hash = run.command_hash(command, session=session, source=request.source,
                                      folder=hashed, nonce=run.box_nonce())
-    # permission-modes: in `auto`, a command of the model runs without a box unless
-    # `permission.run_danger` (or the program being a file the agent wrote in this session)
-    # says why it still asks. A convenience, never a control: the box says so when it opens.
+    # permission-modes (owner decision of 2026-12-09): in `auto`, a command of the model runs
+    # without a box only when the read-only list or a pattern the person allowed lets it AND
+    # no always-ask check fires (`_auto_rule`). A convenience, never a control.
     danger: str | None = None
-    unasked = False
+    rule: str | None = None
     if permission.runs_unasked(asker.permission) and request.source == "model":
-        danger = permission.run_danger(command.argv, cwd_relative=command.cwd_relative)
-        if danger is None and command.program.inside is not None and written:
-            danger = "the program is a file the agent wrote in this session"
-        unasked = danger is None
+        rule, danger = _auto_rule(conn, key, session, command, root, data_dir, hashed)
+    unasked = rule is not None and danger is None
+    pattern = allowances.suggest(argv)
     if unasked:
         state, means = "granted", None
-        asker.say(f"auto: running without a box: {terminal_safe(run.shown_argv(argv))[:200]} "
-                  f"({permission.NOT_A_CONTROL})")
+        asker.say(f"auto: running without a box ({rule}): "
+                  f"{terminal_safe(run.shown_argv(argv))[:200]}; {permission.NOT_A_CONTROL}")
     else:
         asked = asker.clock()
         expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
@@ -608,9 +607,18 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
         if danger is not None:
             header.head.insert(1, f"  auto:     asked although the permission mode is auto: "
                                   f"{danger}")
+        elif permission.runs_unasked(asker.permission) and request.source == "model":
+            header.head.insert(1, "  auto:     asked: not on the read-only list, and no "
+                                  "pattern you allowed matches it")
         state, means = ask(asker, header, content_rows(command, where=str(root.path)),
                            approval_hash, asked,
-                           button_question=RUN_BUTTON_QUESTION)
+                           button_question=always_question(pattern), always=f'"{pattern}"')
+        if state == "always":
+            state = "granted"
+            if allowances.add(data_dir, hashed, pattern):
+                asker.say(f'permissions: "{terminal_safe(pattern)}" is allowed from now on in '
+                          "this work folder: in auto mode it runs without a box unless an "
+                          "always-ask check fires; /permissions forget removes it")
     if state == "rejected" and guard is not None:
         guard.reject(command)
     if state != "granted":
@@ -650,6 +658,55 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
         finally:
             lock.release()
             forget_lock(data_dir, call_id)
+
+
+ALWAYS_QUESTION = ('Approve runs this one command now, exactly as shown; Always allow also '
+                   'lets {pattern} run without a box in auto mode, in this work folder; '
+                   'Reject runs nothing.')
+
+
+def always_question(pattern: str) -> str:
+    """The Run box's question with its third choice (permission-modes), one short line more
+    for a pattern that runs code of the folder."""
+    question = ALWAYS_QUESTION.format(pattern=f'"{pattern}"')
+    if allowances.runner_like(pattern):
+        question += f" Note: {allowances.RUNNER_NOTE}."
+    return question
+
+
+SCRIPT_INTERPRETERS = frozenset({"python", "py", "node", "ruby", "perl", "bash", "sh", "zsh",
+                                 "pwsh", "powershell", "deno", "bun", "php", "lua", "rscript"})
+
+
+def _auto_rule(conn, key: bytes, session: str, command: run.Command, root: Root,
+               data_dir: Path, folder: str) -> tuple[str | None, str | None]:
+    """(what lets this command run without a box, why it asks anyway): the read-only list or
+    a pattern of this folder the person allowed; the always-ask layer (`run_danger`, the
+    program or the script of an interpreter being a file the agent wrote in this session)."""
+    argv = tuple(command.argv)
+    real = command.program.real.name
+    danger = permission.run_danger(argv, cwd_relative=command.cwd_relative, real=real)
+    if danger is None and command.program.inside is not None and written_here(
+            conn, key, session, command.program.inside):
+        danger = "the program is a file the agent wrote in this session"
+    if danger is None and permission.program_name(real) in SCRIPT_INTERPRETERS:
+        # The script is the first word after the options (`python -X dev evil.py`: a word
+        # after an option may be its value, so every word up to the first file counts).
+        first = next((n for n, word in enumerate(argv[1:], start=1)
+                      if not word.startswith("-")), None)
+        files = dict(file_paths(command, root))
+        module = any(word.startswith("-m") and not word.startswith("--")
+                     for word in argv[1:first])  # `python -m pytest tests/x.py`: no script
+        script = None if module else next(
+            (files[n] for n in sorted(files) if first is not None and n >= first), None)
+        if script is not None and written_here(conn, key, session, script):
+            danger = "an interpreter given a script the agent wrote in this session"
+    if permission.read_only(argv, real=real):
+        return "read-only command", danger
+    allowed = allowances.match(data_dir, folder, argv)
+    if allowed is not None:
+        return f'you allowed "{allowed}"', danger
+    return None, danger
 
 
 def _checked_root(folder: Folder, recheck: Callable[[Root], Root] | None,

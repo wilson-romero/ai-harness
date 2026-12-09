@@ -28,7 +28,7 @@ from harness.shell.commands import (
     OUTPUT,
     OUTPUT_STYLES,
     PERMISSION,
-    PERMISSION_MODES,
+    PERMISSION_WORDS,
     CAPTURE,
     CAPTURE_WORDS,
     CURATE,
@@ -351,7 +351,7 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
     if takes == PERMISSION:
         if args:
             return NONE  # /permissions takes one value at most
-        items = [Item(mode, "permission mode", MODE_ITEM) for mode in PERMISSION_MODES]
+        items = [Item(mode, "permission mode", MODE_ITEM) for mode in PERMISSION_WORDS]
         return Suggestions(start, word, tuple(rank(word, items)))
     return NONE
 

@@ -920,14 +920,21 @@ class Conversation:
 
     def _cmd_permissions(self, *words: str) -> None:
         """permission-modes: show or set how much of the agent's work asks a box, for this
-        process only. Typed by the person only: a line of the model or of a tool's result is
-        never parsed as a command. Nothing is sent or stored."""
+        process only; with no word, also the commands allowed in this work folder ("Always
+        allow"); `forget PATTERN|all` removes them. Typed by the person only: a line of the
+        model or of a tool's result is never parsed as a command. Nothing is sent."""
         if not words:
             self._say(f"permissions: {self._permission}: {permission.SAID[self._permission]}"
                       + ("" if self._permission == permission.ASK
                          else f"; {permission.NOT_A_CONTROL}")
                       + f"; one of {', '.join(permission.MODES)}")
+            self._say(self._allowed_shown())
             return
+        if words[0] == "forget":
+            self._forget_allowed(" ".join(words[1:]))
+            return
+        if len(words) > 1:
+            raise UsageError("/permissions takes ask, edits or auto, or forget PATTERN|all")
         if self._plan_busy:
             raise UsageError("the permission mode cannot change while the agent works")
         mode = permission.parse(words[0])
@@ -936,6 +943,39 @@ class Conversation:
         self._say(f"permissions: {mode}: {permission.SAID[mode]}; for this conversation only, "
                   f"nothing was sent{tail}")
         self._refresh_panel()
+
+    def _folder_key(self) -> str | None:
+        folder = self._workspace
+        return None if folder is None else folder_hmac(args_key(self._deps.data_dir),
+                                                        folder.root)
+
+    def _allowed_shown(self) -> str:
+        from harness.workspace import allowances
+
+        key = self._folder_key()
+        if key is None:
+            return "allowed commands: no work folder is set"
+        patterns = allowances.allowed(self._deps.data_dir, key)
+        if not patterns:
+            return ("allowed commands in this work folder: none (a Run box's Always allow adds "
+                    "one; in auto mode only the read-only list runs without a box)")
+        return ("allowed commands in this work folder (in auto mode they run without a box "
+                "unless an always-ask check fires): "
+                + "; ".join(f'"{terminal_safe(p)}"' for p in patterns)
+                + " (/permissions forget PATTERN|all)")
+
+    def _forget_allowed(self, pattern: str) -> None:
+        from harness.workspace import allowances
+
+        if not pattern:
+            raise UsageError("/permissions forget takes a pattern as /permissions shows it, or all")
+        key = self._folder_key()
+        if key is None:
+            raise UsageError("no work folder is set; its allowed commands are kept per folder")
+        removed = allowances.forget(self._deps.data_dir, key, pattern)
+        self._say(f"permissions: {removed} allowed command(s) removed from this work folder"
+                  if removed else f'permissions: "{terminal_safe(pattern)}" is not allowed in '
+                  "this work folder; nothing was removed")
 
     def _model_line(self) -> None:
         """login-first-time: the Mock says what it is, so nobody takes it for the real model."""

@@ -38,8 +38,9 @@ SAID = {
     ASK: "every file change and every command of the agent asks in its own box",
     EDITS: ("the agent's file changes inside the work folder are written without a box (each "
             "one is still shown as a line with its size); its commands still ask"),
-    AUTO: ("the agent's file changes and commands inside the work folder run without a box, "
-           "except the commands the harness counts as dangerous, which still ask"),
+    AUTO: ("the agent's file changes inside the work folder are written without a box, and "
+           "its commands run without one only when they are on the read-only list or match a "
+           "command you allowed with Always allow, and no always-ask check fires"),
 }
 # Said whenever a mode other than `ask` is set or shown (requirement 3: honest).
 NOT_A_CONTROL = ("this is a convenience, not a control: commands run with your account and no "
@@ -133,8 +134,9 @@ _ENV_REF = re.compile(r"\$[A-Za-z_{(]|%[A-Za-z_]+%|\$env:", re.IGNORECASE)
 
 def program_name(word: str) -> str:
     """The bare name of a program as both platforms would write it, lower case, without the
-    folder, a Windows extension or a version number."""
-    name = re.split(r"[\\/]", word)[-1].casefold()
+    folder, the trailing dots and spaces Windows ignores, a Windows extension or a version
+    number (`C:\\bin\\RM.EXE.` is `rm`)."""
+    name = re.split(r"[\\/]", word)[-1].casefold().rstrip(". ")
     for suffix in _SUFFIXES:
         if name.endswith(suffix):
             name = name[: -len(suffix)]
@@ -170,15 +172,24 @@ def _path_values(word: str) -> list[str]:
     return [value for value in values if value]
 
 
-def run_danger(argv: tuple[str, ...] | list[str], *, cwd_relative: str = ".") -> str | None:
-    """Why a command of the model still asks its box in `auto` mode, in the harness's words,
-    or None when it may run without one. Conservative and by the words only: when in doubt,
-    it asks. Never a control (see the module docstring)."""
+def run_danger(argv: tuple[str, ...] | list[str], *, cwd_relative: str = ".",
+               real: str | None = None) -> str | None:
+    """Why a command of the model asks its box in `auto` mode even when the read-only list or
+    a pattern the person allowed would let it run (the always-ask layer), in the harness's
+    words; None when nothing here asks. `real`: the name of the file the program resolves to
+    (`run.Program.real`), judged like the word typed (an alias of `rm` is `rm`). Conservative
+    and by the words only: when in doubt, it asks. Never a control (see the module
+    docstring)."""
     words = [word for word in argv if isinstance(word, str)]
     if not words:
         return "an empty command"
+    if not _PLAIN_NAME.fullmatch(words[0]) or (real is not None
+                                               and not _PLAIN_NAME.fullmatch(real)):
+        return "the program's name has an unusual character"
     program = program_name(words[0])
     names = [program_name(word) for word in words]
+    if real is not None:
+        names.append(program_name(real))
     lowered = [word.casefold() for word in words]
     for word, value in zip(words, lowered, strict=True):
         if "://" in value:
@@ -199,11 +210,15 @@ def run_danger(argv: tuple[str, ...] | list[str], *, cwd_relative: str = ".") ->
             return f"it reaches the network or runs a downloaded package ({name})"
         if name in WRAPPERS:
             return f"it runs another program or a command string ({name})"
-    if program == "chmod" and any(w in ("-r", "--recursive") for w in lowered[1:]):
-        return "it changes rights recursively (chmod -R)"
-    if program in INTERPRETERS and any(w in INLINE_FLAGS for w in lowered[1:]):
-        flag = next(w for w in lowered[1:] if w in INLINE_FLAGS)
-        return f"it runs code given in its words ({program} {flag})"
+    if any(w == "--recursive" or (w.startswith("-") and not w.startswith("--") and "r" in w)
+           for w in lowered[1:]) and program in ("chmod", "chattr", "setfacl"):
+        return f"it changes rights recursively ({program} -R)"
+    interpreter = program in INTERPRETERS or any(
+        name in INTERPRETERS for name in names[len(words):])
+    if interpreter:
+        why = _inline(lowered[1:])
+        if why is not None:
+            return f"{why} ({program})"
     if program in ("find", "fd") and any(w in FIND_RISKY or w in ("-x", "--exec", "-X",
                                                                     "--exec-batch")
                                          for w in words[1:]):
@@ -223,7 +238,36 @@ def run_danger(argv: tuple[str, ...] | list[str], *, cwd_relative: str = ".") ->
     return None
 
 
+# What a program's name may hold without asking: letters, digits, `._+-`, separators, a drive.
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9._+\-/\\: ]+")
+# Inline code, also attached (`-cimport os`, `--eval=x`, `-pe`): any option of an interpreter
+# that starts so asks.
+INLINE_STARTS = ("-c", "-e", "-p", "-r", "-x", "--eval", "--print", "--command", "--exec",
+                 "-command", "-enc", "/c", "/k")
+# The modules `python -m` may run without the always-ask layer stopping it (a pattern or the
+# read-only list must still let it run); any other module asks (`-m pip`, `-m http.server`).
+SAFE_MODULES = frozenset({"pytest", "unittest", "doctest", "mypy", "ruff", "black", "isort",
+                          "flake8", "pylint", "pyflakes", "pycodestyle", "coverage",
+                          "compileall", "py_compile", "json.tool", "timeit", "tabnanny"})
+
+
+def _inline(options: list[str]) -> str | None:
+    for position, word in enumerate(options):
+        if word.startswith("-m") and not word.startswith("--"):
+            module = word[2:] or (options[position + 1] if position + 1 < len(options) else "")
+            if module not in SAFE_MODULES:
+                return f"it runs the module {module or '?'}"
+            return None  # what follows the module is its own arguments
+        if not word.startswith(("-", "/")):
+            return None  # the script: what follows is its own arguments
+        if word.startswith(INLINE_STARTS):
+            return "it runs code given in its words"
+    return None
+
+
 def _git_danger(rest: list[str]) -> str | None:
+    if any(word.startswith(("--output", "-o")) for word in rest):
+        return "git writing its output to a file"
     if not rest or rest[0].startswith("-"):
         return "git with options before its subcommand"
     sub = rest[0]
@@ -235,3 +279,48 @@ def _git_danger(rest: list[str]) -> str | None:
     if "--" in rest[1:] and sub not in ("diff", "log", "show", "blame", "add", "grep"):
         return f"git {sub} with paths after --"
     return None
+
+
+# -- the read-only list (auto mode) ---------------------------------------------------------------
+
+# Programs that only look: they run without a box in `auto` unless the always-ask layer stops
+# them. Small and exact on purpose; anything else needs a pattern the person allowed.
+READ_ONLY = frozenset({"ls", "dir", "pwd", "cat", "type", "head", "tail", "wc", "sort", "uniq",
+                       "cut", "diff", "cmp", "file", "stat", "tree", "which", "where", "echo",
+                       "date", "whoami", "hostname", "uname", "grep", "rg", "findstr"})
+READ_ONLY_GIT = frozenset({"status", "diff", "log", "show", "blame", "ls-files", "rev-parse",
+                           "describe", "shortlog"})
+VERSION_ONLY = frozenset({"python", "node", "uv", "pip"})
+SORT_WRITES = ("-o", "--output")  # `sort -o FILE` writes
+
+
+def read_only(argv: tuple[str, ...] | list[str], *, real: str | None = None) -> bool:
+    """Whether a command is on the built-in read-only list: its program (and the name of the
+    file it resolves to, when given) one of READ_ONLY with no writing option; `find`/`fd`
+    with no action; a looking `git` subcommand with no option before it and no output file;
+    or a version or listing of python, node, uv or pip."""
+    words = [str(word) for word in argv]
+    if not words:
+        return False
+    program = program_name(words[0])
+    if real is not None and program_name(real) != program:
+        return False  # a name that resolves to another program is judged by neither
+    rest = [word.casefold() for word in words[1:]]
+    if program in READ_ONLY:
+        return not (program == "sort" and any(w.startswith(SORT_WRITES) for w in rest))
+    if program in ("find", "fd"):
+        return not any(w in FIND_RISKY or w in ("-x", "--exec", "-X", "--exec-batch")
+                       or w.startswith("-fprint") for w in words[1:])
+    if program == "git":
+        if not rest or rest[0].startswith("-") or any(
+                w.startswith(("--output", "-o")) for w in rest):
+            return False
+        sub = rest[0]
+        return (sub in READ_ONLY_GIT
+                or (sub == "branch" and rest[1:] == ["--list"])
+                or (sub == "remote" and rest[1:] == ["-v"]))
+    if program in VERSION_ONLY:
+        if words[1:] == ["--version"] or (program == "python" and words[1:] == ["-V"]):
+            return True
+        return program == "pip" and bool(rest) and rest[0] in ("list", "show")
+    return False

@@ -43,6 +43,7 @@ NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 PERMISSION = "permission"  # /permissions: one of PERMISSION_MODES (permission-modes)
 # The same words as `harness.workspace.permission.MODES`; this table stays pure data.
 PERMISSION_MODES: tuple[str, ...] = ("ask", "edits", "auto")
+PERMISSION_WORDS: tuple[str, ...] = (*PERMISSION_MODES, "forget")
 COPY = "copy"  # /copy: what to copy (shell-tui D7, revised): one of COPY_WORDS
 COPY_WORDS: tuple[str, ...] = ("all", "file")
 
@@ -175,9 +176,11 @@ TABLE: tuple[CommandSpec, ...] = (
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
     # permission-modes: how much of the agent's work asks a box; for this process only.
-    CommandSpec("permissions", 0, 1, f"/permissions [{'|'.join(PERMISSION_MODES)}]",
+    CommandSpec("permissions", 0, None,
+                f"/permissions [{'|'.join(PERMISSION_MODES)}|forget PATTERN|all]",
                 "ask: every change and command asks; edits: changes in the work folder "
-                "without a box; auto: commands too, except dangerous ones (no sandbox)",
+                "without a box; auto: also read-only commands and those you allowed "
+                "(no sandbox)",
                 positional=(PERMISSION,)),
     # shell-tui D7 (revised 2026-11-30): what the screen shows, as shown (redacted), to the
     # clipboard, else to a file under the data directory; nothing is sent.

@@ -209,8 +209,8 @@ def header_lines(change: Change, *, where: str, folder: str, source: str, approv
 
 
 def ask(asker: Asker, notice: Notice, rows: list[str], approval_hash: str,
-        asked: datetime, *, button_question: str = WRITE_BUTTON_QUESTION
-        ) -> tuple[str, str | None]:
+        asked: datetime, *, button_question: str = WRITE_BUTTON_QUESTION,
+        always: str | None = None) -> tuple[str, str | None]:
     """Show one box and decide it: (`granted`, `rejected`, `expired` or `undecided`, and the
     means of a decision). Only a grant answered before `asked + ttl_s`, on an interactive
     terminal and with no Ctrl+C while the box was open, is `granted`. The writes and `/undo`
@@ -221,7 +221,7 @@ def ask(asker: Asker, notice: Notice, rows: list[str], approval_hash: str,
     if asker.terminal.is_interactive():
         verdict = decide(asker.terminal, shown, approval_hash,
                          confirm_rejection=asker.confirm_rejection,
-                         button_question=button_question)
+                         button_question=button_question, always=always)
     else:
         asker.terminal.show(shown)  # seen, never approved: no code can be typed here
         verdict = Verdict("undecided")
@@ -230,6 +230,8 @@ def ask(asker: Asker, notice: Notice, rows: list[str], approval_hash: str,
     state = verdict.decision
     if state == "granted" and asker.clock() > asked + timedelta(seconds=asker.ttl_s):
         state = "expired"  # answered after the approval expired: it grants nothing
+    if state == "granted" and verdict.always and always is not None:
+        state = "always"  # permission-modes: granted, and the caller saves the pattern
     return state, (verdict.means if state != "undecided" else None)
 
 
