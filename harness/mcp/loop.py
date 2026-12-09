@@ -40,6 +40,11 @@ from harness.workspace.render import read_as_json_lines
 MAX_TURNS_ENV = "HARNESS_LOOP_MAX_TURNS"
 PROVIDERS_ENV = "HARNESS_LOOP_PROVIDERS"
 DEFAULT_MAX_TURNS = 5
+# permission-modes: with `edits` or `auto` the agent carries out a whole task, so the loop's
+# default cap and its bounds of changes and commands rise (HARNESS_LOOP_MAX_TURNS still wins).
+LONG_TASK_MAX_TURNS = 20
+LONG_TASK_MAX_WRITES = 40
+LONG_TASK_MAX_RUNS = 20
 # Each turn is one send: with Copilot, 11-14 s and one of the 100 sends of the budget. Ten
 # turns (and the closing one) are about two and a half minutes and a tenth of that budget.
 MAX_MAX_TURNS = 10
@@ -126,32 +131,41 @@ class LoopSettings:
     max_turns: int
     # None: every provider (agent-by-default D1, `HARNESS_LOOP_PROVIDERS` unset or blank).
     providers: frozenset[str] | None
+    # permission-modes: the file changes and the commands one loop may run; None (`ask`):
+    # `MAX_LOOP_WRITES` and `write_flow.MAX_RUNS_PER_LOOP`, as before; the LONG_TASK_ bounds
+    # in `edits` and `auto`.
+    max_writes: int | None = None
+    max_runs: int | None = None
 
     def allows(self, provider: str) -> bool:
         return self.providers is None or provider in self.providers
 
 
-def loop_settings(environ: Mapping[str, str]) -> LoopSettings:
+def loop_settings(environ: Mapping[str, str], mode: str = "ask") -> LoopSettings:
     """`HARNESS_LOOP_MAX_TURNS` (a whole number from 1 to MAX_MAX_TURNS, ASCII digits only;
     DEFAULT_MAX_TURNS when unset) and `HARNESS_LOOP_PROVIDERS`: unset, every provider may receive
     tool results (agent-by-default D1, owner decision of 2026-11-29: real use needs no
     variable); set but blank, or `none`, no provider (independent review of #60, BAJA-3: a
     variable written and left empty never opens more than one that names nothing); else the
     names of the providers allowed, separated by commas. A wrong value is refused before
-    anything is recorded or sent."""
+    anything is recorded or sent. `mode` (permission-modes): `edits` and `auto` raise the
+    default cap to LONG_TASK_MAX_TURNS and the loop's bounds of changes and commands."""
+    long = mode in ("edits", "auto")
     raw = (environ.get(MAX_TURNS_ENV) or "").strip()
     if not raw:
-        turns = DEFAULT_MAX_TURNS
+        turns = LONG_TASK_MAX_TURNS if long else DEFAULT_MAX_TURNS
     elif raw.isascii() and raw.isdigit() and len(raw) <= 2 and 1 <= int(raw) <= MAX_MAX_TURNS:
         turns = int(raw)
     else:
         raise UsageError(f"{MAX_TURNS_ENV} must be a whole number from 1 to {MAX_MAX_TURNS}; "
                          "nothing was sent")
+    bounds = ({"max_writes": LONG_TASK_MAX_WRITES, "max_runs": LONG_TASK_MAX_RUNS} if long
+              else {})
     if PROVIDERS_ENV not in environ:
-        return LoopSettings(turns, None)
+        return LoopSettings(turns, None, **bounds)
     listed = environ[PROVIDERS_ENV].strip()
     names = frozenset(name.strip() for name in listed.split(",") if name.strip())
-    return LoopSettings(turns, frozenset() if names == {NO_PROVIDER} else names)
+    return LoopSettings(turns, frozenset() if names == {NO_PROVIDER} else names, **bounds)
 
 
 # -- bounding a result ---------------------------------------------------------------------------
@@ -322,6 +336,9 @@ def write_state(result) -> str:
 
 
 def _write_state(result) -> str:
+    if result.status == "completed" and "without a box" in result.detail:
+        # permission-modes: written with no box, by the mode the person chose.
+        return f"escrito ({result.detail}); sin caja, por el modo que eligió la persona"
     if result.status == "completed":
         return f"escrito ({result.detail}); la persona aprobó su diff"
     if result.status == "denied" and result.error_code == "rejected":

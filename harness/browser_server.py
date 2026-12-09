@@ -362,9 +362,11 @@ async def run_action_plan(plan, request, request_id, config, conn, view, termina
             cut.append(True)
         return hit
 
+    # permission-modes: a browser action asks its box in EVERY mode (`ask` here whatever the
+    # person's mode is), and its box never offers "Always allow" (`ask` gets no `always`).
     asker = Asker(terminal=terminal, show=view.approval, say=view.say, ttl_s=setting.ttl_s,
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
-                  interrupted=interrupted, explain=setting.explain)
+                  interrupted=interrupted, explain=setting.explain, permission="ask")
     results: list[StepResult] = []
     stopped_at: int | None = None
     plan_error: str | None = None

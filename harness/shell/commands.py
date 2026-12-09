@@ -42,6 +42,10 @@ CURATE = "curate"  # /curate: now (memory-curator D12, slice D2)
 CURATE_WORDS: tuple[str, ...] = ("now",)
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
+PERMISSION = "permission"  # /permissions: one of PERMISSION_MODES (permission-modes)
+# The same words as `harness.workspace.permission.MODES`; this table stays pure data.
+PERMISSION_MODES: tuple[str, ...] = ("ask", "edits", "auto")
+PERMISSION_WORDS: tuple[str, ...] = (*PERMISSION_MODES, "forget")
 COPY = "copy"  # /copy: what to copy (shell-tui D7, revised): one of COPY_WORDS
 COPY_WORDS: tuple[str, ...] = ("all", "file")
 
@@ -83,6 +87,9 @@ BOX = Option("--box", TEXT, "every plan of this question asks the box, even read
 TABLE: tuple[CommandSpec, ...] = (
     CommandSpec("help", 0, 0, "/help", "this list"),
     CommandSpec("status", 0, 0, "/status", "session, project, provider and last request"),
+    # setup-assistant: typed in full only, so `/se` still means `/sessions`.
+    CommandSpec("setup", 0, 0, "/setup", "how to set up the second memory",
+                full_name_only=True),
     CommandSpec("new", 0, None, "/new [--project SLUG] [NAME]", "switch to a new session",
                 positional=(PROJECT_OR_NAME, TEXT),
                 options=(Option("--project", PROJECT, "the project whose memory is sent"),),
@@ -178,6 +185,13 @@ TABLE: tuple[CommandSpec, ...] = (
                 "what this session shows of its work (nothing is sent)", positional=(OUTPUT,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
+    # permission-modes: how much of the agent's work asks a box; for this process only.
+    CommandSpec("permissions", 0, None,
+                f"/permissions [{'|'.join(PERMISSION_MODES)}|forget PATTERN|all]",
+                "ask: every change and command asks; edits: changes in the work folder "
+                "without a box; auto: also read-only commands and those you allowed "
+                "(no sandbox)",
+                positional=(PERMISSION,)),
     # shell-tui D7 (revised 2026-11-30): what the screen shows, as shown (redacted), to the
     # clipboard, else to a file under the data directory; nothing is sent.
     CommandSpec("copy", 0, 1, "/copy [all|file]",

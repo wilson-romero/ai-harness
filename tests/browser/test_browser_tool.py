@@ -221,6 +221,27 @@ def test_the_providers_chat_origin_and_other_schemes_are_refused(tmp_path, mail)
 # -- independent review of #107 ------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("mode", ["edits", "auto"])
+def test_every_action_asks_its_box_in_every_permission_mode(conn, data_dir, tmp_path, mail,
+                                                             mode):
+    responses = {"abre el correo": plan_reply(step("open1", "open", url=mail.url("index.html"))),
+                 "(open1)": "Abierto."}
+    provider = Recording(responses)
+    terminal = ScriptedTerminal(["/browser on", "abre el correo"], [CODE])
+    launcher = EdgeLauncher(data_dir, tmp_path / "edge-profile", headless=True)
+    conversation, _, _ = make_conversation(
+        conn, data_dir, terminal, provider, mcp_config=lambda: NO_LIST,
+        environ={"HARNESS_PERMISSION_MODE": mode, "HARNESS_OUTPUT": "concise"},
+        browser_launcher=lambda: launcher)
+    asyncio.run(conversation.run())
+    text = terminal.text
+    assert "Browser action approval requested" in text  # asked, not unasked
+    box = text[text.index("Browser action approval requested"):text.index("opened \"Fake")]
+    assert "Always allow" not in box and "always" not in terminal.questions[-1].lower()
+    assert 'opened "Fake Mail - Inbox" — http://127.0.0.1:' in text  # visible in concise
+    assert "loop" in text and "of 20" in text  # the long-task turn cap holds with the browser
+
+
 def test_m3_a_bare_letter_outside_a_text_field_is_refused_before_any_box(conn, data_dir,
                                                                         tmp_path, mail):
     responses = {"abre y pulsa": plan_reply(step("open1", "open", url=mail.url("index.html")),

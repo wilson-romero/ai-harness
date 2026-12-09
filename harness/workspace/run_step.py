@@ -221,8 +221,12 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
                 plan=plan, approval_hash=proposal.sha256, deadline=deadline_s(plan, config),
                 now=setting.clock(), ttl_s=setting.ttl_s)
     _plan_started(conn, plan_id, setting.clock())
-    view.say(f"plan: {plan_id}: one command; it is shown with its exact words and asked in "
-             "its own box, like /run")
+    if setting.permission == "auto":  # permission-modes
+        view.say(f"plan: {plan_id}: one command; permission mode auto: it runs without a box "
+                 "unless the harness counts it as dangerous (then its own box, like /run)")
+    else:
+        view.say(f"plan: {plan_id}: one command; it is shown with its exact words and asked "
+                 "in its own box, like /run")
     cut: list[bool] = []
 
     def interrupted() -> bool:  # a Ctrl+C at the box stops the loop too
@@ -233,7 +237,7 @@ async def run_plan(plan, request, request_id: UUID, config, conn, view, terminal
 
     asker = Asker(terminal=terminal, show=view.approval, say=view.say, ttl_s=setting.ttl_s,
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
-                  interrupted=interrupted)
+                  interrupted=interrupted, permission=setting.permission)
     ctx = context(asker=asker, link=PlanLink(plan_id, 1), plan_mode=setting.plan_mode,
                   budget=setting.run_guard if setting.run_guard is not None else RunGuard())
     if entry_sha256(setting.load_config(), step.server, step.tool) != step.entry_sha256:

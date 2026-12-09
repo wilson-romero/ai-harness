@@ -573,7 +573,8 @@ class TuiTerminal:
         (`ask_buttons`, approval-buttons D4). Anything that still asks gets None: undecided."""
         return None
 
-    def ask_buttons(self, question: str, approval_hash: str) -> ButtonPress | None:
+    def ask_buttons(self, question: str, approval_hash: str,
+                    always: str | None = None) -> ButtonPress | None:
         """The approval box (shell-tui D6, approval-buttons D1). It blocks the core's thread,
         as every approval prompt does, and never the screen. Only a press of this box, for
         this hash, comes back; Ctrl+C or leaving answer None: undecided."""
@@ -585,7 +586,7 @@ class TuiTerminal:
             return None  # the box shows the engine's notice for this hash, or nothing opens
         self._arm("ask")
         self._post("open_approval", approval[1], approval[2], approval_hash, question,
-                   approval[3])
+                   approval[3], always)
         try:
             kind, value = self._answers.get()
         finally:
@@ -1079,6 +1080,7 @@ class SidePanel(Static):
             entry("Project", panel.project)
             entry("Provider", panel.provider)
             entry("Mode", panel.mode)
+            entry("Permissions", panel.permission)
             entry("Sends", str(panel.sends))
             entry("Last request", self.working or panel.last_request)
             if panel.loop != "-":
@@ -1550,6 +1552,7 @@ def preview_of(value: str, data: CompletionData) -> str:
 
 
 APPROVE_LABEL = "Approve"
+ALWAYS_LABEL = "Always allow"  # permission-modes: Run boxes only; the question names the pattern
 REJECT_LABEL = "Reject"
 SHOWN_ALL = "Every line of the box has been shown."
 NOT_ALL = ("{left} line(s) of the box not shown yet: Approve is enabled once every line has "
@@ -1665,8 +1668,10 @@ class ApprovalScreen(ModalScreen[None]):
     ]
 
     def __init__(self, header: list[str], content: list[str], approval_hash: str,
-                 question: str, details: list[str] | None = None) -> None:
+                 question: str, details: list[str] | None = None,
+                 always: str | None = None) -> None:
         super().__init__(id="approval")
+        self._always = always  # permission-modes: the "Always allow" button, when offered
         self._header = header
         self._content = content
         self._details = list(details or [])  # harness chrome below the content
@@ -1765,6 +1770,8 @@ class ApprovalScreen(ModalScreen[None]):
                                      disabled=True)
                 yield ApprovalButton(plain(REJECT_LABEL), id="reject", variant="error",
                                      disabled=True)
+                if self._always is not None:
+                    yield ApprovalButton(plain(ALWAYS_LABEL), id="always", disabled=True)
             # The confirmation takes the place of the question: its text above, its buttons
             # below, so both buttons stay inside the box at any width (approval-buttons D7).
             with Vertical(id="approval-confirm"):
@@ -1830,6 +1837,8 @@ class ApprovalScreen(ModalScreen[None]):
         self.armed_at = None
         for name in ("#approve", "#reject", "#reject-yes"):
             self.query_one(name, Button).disabled = True
+        for button in self.query("#always"):
+            button.disabled = True
         self._restart_silence(read)
         self._arm_later(self._left())
 
@@ -1901,6 +1910,8 @@ class ApprovalScreen(ModalScreen[None]):
             if area.is_mounted and self.armed:
                 self.query_one("#approval-more", Static).update(plain(NO_ROOM, "bold"))
             approve.disabled = True
+            for button in self.query("#always"):
+                button.disabled = True
             return
         # What is drawn, row by row (`SeenRows`): jumping to the end does not show the rows
         # in between (independent review of #63, BLOQUEA-1).
@@ -1911,6 +1922,8 @@ class ApprovalScreen(ModalScreen[None]):
         self.query_one("#approval-more", Static).update(
             plain(SHOWN_ALL if seen else NOT_ALL.format(left=left), "bold"))
         approve.disabled = not (self.armed and seen) or self.pressed
+        for button in self.query("#always"):
+            button.disabled = approve.disabled
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -1922,6 +1935,8 @@ class ApprovalScreen(ModalScreen[None]):
             return
         if which == "approve" and self.seen_end:
             self._send("approve")
+        elif which == "always" and self.seen_end and self._always is not None:
+            self._send("always")
         elif which == "reject":
             self._confirming(True)
         elif which == "reject-yes":
@@ -2829,8 +2844,10 @@ class HarnessApp(App[int]):
         return super().push_screen(*args, **kwargs)
 
     def open_approval(self, header: list[str], content: list[str], approval_hash: str,
-                      question: str, details: list[str] | None = None) -> None:
-        screen = ApprovalScreen(header, content, approval_hash, question, details or [])
+                      question: str, details: list[str] | None = None,
+                      always: str | None = None) -> None:
+        screen = ApprovalScreen(header, content, approval_hash, question, details or [],
+                                always=always)
         self._approval = screen
         self.push_screen(screen)
 

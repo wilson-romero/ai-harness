@@ -19,6 +19,7 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/workspace {}", "/workspace send {}",  # workspace-tools B2
              "/run {}", "/run --cwd {} x", "/run --timeout {} x",  # code-run: refused
              "/detail {}", "/output {}",  # loop-prompt-economy D3, D6
+             "/permissions {}",  # permission-modes
              "/remember {}", "/remember --type {} x",  # memory-remember
              "/recall {}",  # memory-recall
              "/capture {}",  # memory-capture

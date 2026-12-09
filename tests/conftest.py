@@ -53,6 +53,9 @@ HARNESS_VARS = [
     "HARNESS_APPROVAL_TTL_S",
     "HARNESS_MCP_CONFIG",
     "HARNESS_PLAIN",
+    # setup-assistant: the default project and the permission mode the settings file fills.
+    "HARNESS_PROJECT",
+    "HARNESS_PERMISSION_MODE",
     # Set in every MCP server the harness starts; a test run inside one would be refused.
     "AI_HARNESS_MCP_CHILD",
     # No longer read by the harness; cleared so a developer's shell cannot change a test.
@@ -110,6 +113,9 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
 
     users = tmp_path_factory.mktemp("user")
     monkeypatch.setenv("XDG_DATA_HOME", str(users / "share"))
+    # No test reads or writes the real settings file (`ai-harness setup`): an empty folder of
+    # its own, which reaches the processes a test starts too.
+    monkeypatch.setenv("HARNESS_CONFIG_DIR", str(users / "config"))
     monkeypatch.setattr(user_settings, "home_folder", lambda: users / "home")
     # The default Copilot address (login-first-time) is never the real one in a test.
     monkeypatch.setattr(user_settings, "DEFAULT_COPILOT_URL", NO_COPILOT_URL)
