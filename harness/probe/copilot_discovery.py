@@ -72,6 +72,7 @@ INSTALL_JS = r"""
           if (!(n.parentElement && SKIP.has(n.parentElement.tagName))) parts.push(n.nodeValue);
           continue;
         }
+        if (n.nodeType !== 1) continue;  // a shadow root itself: its children are walked
         for (const a of ["aria-label", "title", "alt", "placeholder", "value"]) {
           const v = n.getAttribute(a); if (v) parts.push(v);
         }
@@ -130,7 +131,34 @@ INSTALL_JS = r"""
     out.push({ sel: tag, score: 30 });
     return out.sort((a, b) => a.score - b.score);
   };
-  const matches = (sel, root) => { try { return [...root.querySelectorAll(sel)]; } catch { return null; } };
+  // Every match under `root`, open shadow roots included (Playwright's css locators pierce
+  // them; a closed shadow root is invisible to both).
+  const deepAll = (root, sel) => {
+    const out = [...root.querySelectorAll(sel)];
+    for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...deepAll(el.shadowRoot, sel));
+    return out;
+  };
+  const matches = (sel, root) => { try { return deepAll(root, sel); } catch { return null; } };
+  const kids = (el) => el.shadowRoot ? [...el.shadowRoot.children, ...el.children] : [...el.children];
+  // An element's text with its open shadow roots' text (a shadow host's textContent has none).
+  const deepText = (el) => {
+    if (!el.shadowRoot) {
+      if (!el.querySelector("*")) return el.textContent || "";
+      let any = false;
+      for (const x of el.querySelectorAll("*")) if (x.shadowRoot) { any = true; break; }
+      if (!any) return el.textContent || "";
+    }
+    let out = "";
+    const walk = (n) => {
+      if (n.nodeType === 3) { out += n.nodeValue; return; }
+      if (n.nodeType !== 1 && n.nodeType !== 11) return;
+      if (n.nodeType === 1 && SKIP.has(n.tagName)) return;
+      if (n.shadowRoot) walk(n.shadowRoot);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(el);
+    return out;
+  };
 
   // Selectors for `s` that match exactly `expect` elements in `scope` (or the document),
   // `s` among them. Own attributes first, then "ancestor descendant" pairs.
@@ -180,7 +208,7 @@ INSTALL_JS = r"""
   P.editors = () => {
     const seen = new Set();
     const out = [];
-    for (const raw of document.querySelectorAll(EDITABLE)) {
+    for (const raw of deepAll(document, EDITABLE)) {
       if (!visible(raw) || !enabled(raw) || raw.readOnly) continue;
       const el = editableTarget(raw);
       const outer = el.parentElement && el.parentElement.closest('[contenteditable="true"], [contenteditable=""]');
@@ -364,6 +392,7 @@ INSTALL_JS = r"""
     const walk = (n) => {
       if (n.nodeType === 3) { out += n.nodeValue; return; }
       if (n.nodeType !== 1 || SKIP.has(n.tagName) || n.matches(CONTROLS)) return;
+      if (n.shadowRoot) for (const c of n.shadowRoot.childNodes) walk(c);
       for (const c of n.childNodes) walk(c);
     };
     walk(el);
@@ -375,33 +404,41 @@ INSTALL_JS = r"""
     const hits = [];
     const descend = (el) => {
       let found = false;
-      for (const child of el.children) {
+      for (const child of kids(el)) {
         if (SKIP.has(child.tagName)) continue;
-        if (squeeze(child.textContent).includes(key)) { found = true; descend(child); }
+        if (squeeze(deepText(child)).includes(key)) { found = true; descend(child); }
       }
       if (!found && el !== document.body) hits.push(el);
     };
-    if (squeeze(document.body.textContent).includes(key)) descend(document.body);
+    P.lastSearch = { key: key.length, examined: 0 };
+    if (squeeze(deepText(document.body)).includes(key)) descend(document.body);
     return hits.filter((el) => visible(el) && !el.closest(EDITABLE)).map(reg);
   };
   P.turnPair = (prompt, editor) => {
     const found = P.findQuestion(prompt);
-    if (!found.length) return null;
     const key = P.questionKey(prompt);
+    // What the matcher did, as codes and counts, for the diagnosis.
+    const why = P.lastWhy = { key: key.length, questions: found.length, siblings: 0, hidden: 0,
+                              controls_only: 0, question_line: 0, result: "no-question" };
+    if (!found.length) return null;
     const whole = squeeze(prompt);
     const hit = get(found[found.length - 1]);  // the newest
     for (let user = hit; user && user !== document.body; user = parentOf(user)) {
-      if (editor && user.contains(editor)) return null;
+      if (editor && user.contains(editor)) { why.result = "reached-the-editor"; return null; }
       for (let r = user.nextElementSibling; r; r = r.nextElementSibling) {
         if (editor && r.contains(editor)) break;
-        if (!visible(r) || SKIP.has(r.tagName)) continue;
+        why.siblings++;
+        if (!visible(r) || SKIP.has(r.tagName)) { why.hidden++; continue; }
         // Without an ellipsis a collapsed question may end with: a later line of the
         // question itself is no reply.
         const text = ownText(r).replace(/^(…|\.\.\.)+|(…|\.\.\.)+$/g, "");
-        if (!text || text.startsWith(key) || whole.includes(text)) continue;
+        if (!text) { why.controls_only++; continue; }
+        if (text.startsWith(key) || whole.includes(text)) { why.question_line++; continue; }
+        why.result = "found";
         return { user: reg(user), reply: reg(r) };
       }
     }
+    why.result = "no-reply-sibling";
     return null;
   };
   // Whether a reply shows its action row: two or more visible controls inside it, or as the
@@ -413,9 +450,78 @@ INSTALL_JS = r"""
     const next = el.nextElementSibling;
     return count(el) >= 2 || !!(next && visible(next) && !ownText(next) && count(next) >= 2);
   };
-  // Characters of visible text on the page outside editors: to tell, when the question is not
-  // recognised, whether something new appeared after sending. A number only.
-  P.textAmount = () => squeeze(document.body.innerText || "").length;
+  P.why = () => P.lastWhy || null;
+  // Characters of the page's text, open shadow roots included: to tell, when the question is
+  // not recognised, whether something new appeared after sending. A number only.
+  P.textAmount = () => squeeze(deepText(document.body)).length;
+
+  // -- a diagnosis when the question is not recognised: STRUCTURE only, never page text ----
+  // Tags, the number of classes and children, text LENGTHS, visibility, sizes; a role or a
+  // data-testid only when it is a plain word that is not in the page's text (as the
+  // locators), else its length. `needles` are already squeezed: they are searched, never
+  // returned.
+  P.diagnose = (needles, editorHint) => {
+    const hay = haystack();
+    const safe = (v) => v == null ? null
+      : (/^[A-Za-z][A-Za-z_-]{0,40}$/.test(v) && !hay.includes(v.toLowerCase()) ? v : `<len:${v.length}>`);
+    const depthOf = (el) => { let d = 0; for (let x = el; x; x = parentOf(x)) if (x.parentNode instanceof ShadowRoot) d++; return d; };
+    const hasControl = (el) => el.matches(CONTROLS) || matches(CONTROLS, el).length > 0;
+    const sum = (el) => {
+      const r = el.getBoundingClientRect();
+      return { tag: el.tagName.toLowerCase(), role: safe(el.getAttribute("role")),
+               testid: safe(el.getAttribute("data-testid")), classes: el.classList.length,
+               children: kids(el).length, text: deepText(el).length, visible: visible(el),
+               controls_only: !ownText(el) && hasControl(el), shadow_depth: depthOf(el),
+               box: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] };
+    };
+    const short = (el) => { const x = sum(el); return `${x.tag}${x.role ? "[role=" + x.role + "]" : ""}${x.testid ? "[testid=" + x.testid + "]" : ""}(${x.classes}c)`; };
+    const path = (el) => { const out = []; for (let x = parentOf(el), i = 0; x && i < 8 && x !== document.body; x = parentOf(x), i++) out.push(short(x)); return out; };
+    const around = (el) => {
+      const out = [];
+      for (let x = el, i = 0; x && i < 8 && x !== document.body; x = parentOf(x), i++) {
+        const sibs = x.parentNode ? [...x.parentNode.children] : [];
+        const at = sibs.indexOf(x);
+        out.push({ level: i, node: short(x), before: Math.max(0, at), after: Math.max(0, sibs.length - at - 1),
+                   following: sibs.slice(at + 1, at + 9).map(sum) });
+      }
+      return out;
+    };
+    const deepest = (needle) => {
+      const hits = [];
+      let examined = 0;
+      const descend = (el) => {
+        let found = false;
+        for (const child of kids(el)) {
+          if (SKIP.has(child.tagName)) continue;
+          examined++;
+          if (squeeze(deepText(child)).includes(needle)) { found = true; descend(child); }
+        }
+        if (!found && el !== document.body && hits.length < 20) hits.push(el);
+      };
+      if (document.body && squeeze(deepText(document.body)).includes(needle)) descend(document.body);
+      return { examined, in_inner_text: squeeze(document.body ? document.body.innerText || "" : "").includes(needle),
+               matches: hits.map((el) => ({ ...sum(el), in_editor: !!el.closest(EDITABLE), path: path(el), around: around(el) })) };
+    };
+    const hosts = [];
+    let shadows = 0;
+    for (const el of deepAll(document, "*")) if (el.shadowRoot) { shadows++; if (hosts.length < 20) hosts.push(short(el)); }
+    const editors = deepAll(document, EDITABLE).filter(visible);
+    const editor = editorHint || editors[0] || null;
+    // The message list: the scrollable element with the most content, near the editor first.
+    let list = null;
+    const scrolls = (el) => { const st = getComputedStyle(el); return el.scrollHeight > el.clientHeight + 10 && /(auto|scroll)/.test(st.overflowY); };
+    for (let x = editor && parentOf(editor); x && x !== document.body; x = parentOf(x)) {
+      for (const c of kids(x)) if (scrolls(c) && (!list || c.scrollHeight > list.scrollHeight)) list = c;
+    }
+    if (!list) for (const el of deepAll(document, "*")) if (scrolls(el) && (!list || el.scrollHeight > list.scrollHeight)) list = el;
+    const lastSix = list ? kids(list).slice(-6).map(sum) : [];
+    return {
+      shadow_roots: shadows, shadow_hosts: hosts,
+      editors: editors.length, editor_shadow_depth: editor ? depthOf(editor) : null,
+      needles: needles.map((n) => ({ length: n.length, ...deepest(n) })),
+      list: list ? { ...sum(list), path: path(list), last: lastSix } : null,
+    };
+  };
 
   // -- a page that offers to sign in is not the chat: count visible elements marked so --
   P.signedOutHints = (%HINTS%);

@@ -22,9 +22,13 @@ Nothing here is written for one page; the selectors come from the probe's discov
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.async_api import ElementHandle, Locator, Page
+from playwright.async_api import Error as PlaywrightError
 
 from harness.providers.copilot_ui import (
     MEASUREMENT_DIR,
@@ -168,6 +172,78 @@ async def text_amount(page: Page) -> int:
     from harness.probe.copilot_discovery import js
 
     return int(await js(page, "textAmount"))
+
+
+DIAGNOSIS_PREFIX_CHARS = 20  # of the squeezed question, searched for in the diagnosis
+
+
+def squeezed(text: str) -> str:
+    """As the page-side matcher compares: no space, line break or invisible character."""
+    return "".join(ch for ch in text if not ch.isspace()
+                   and ch not in "\u200b\u200c\u200d\u2060\ufeff").lower()
+
+
+def _path_shape(url: str) -> str:
+    """The address's path with every segment that is not a plain word as `<id>`: no host,
+    no query, no identifier."""
+    segments = [part for part in urlsplit(url).path.split("/") if part]
+    return "/" + "/".join(part if part.isalpha() and part.islower() else "<id>"
+                          for part in segments)
+
+
+async def write_diagnosis(page: Page, data_dir: Path, prompt: str, message: str,
+                          editor: ElementHandle | None) -> str | None:
+    """`copilot/unrecognised-<stamp>.txt`: what the page is made of where the question
+    should be, as structure only (see `P.diagnose`): no text of the page, no address but the
+    shape of its path, no identifier. Returns the file's name, or None when it could not be
+    written. Looks only."""
+    from harness.probe.copilot_discovery import js
+
+    needles = [squeezed(prompt)[:DIAGNOSIS_PREFIX_CHARS]]
+    person = squeezed(message)[:DIAGNOSIS_PREFIX_CHARS]
+    lines = ["# Copilot page: why the question was not recognised (structure only, no text)",
+             "", "## page", f"path shape: {_path_shape(page.url)}",
+             f"frames: {len(page.frames)}", "", "## matcher"]
+    try:
+        why = await js(page, "why")
+    except PlaywrightError:
+        why = None
+    lines.append(f"searched: the main frame's document and its open shadow roots; "
+                 f"prefix length {(why or {}).get('key', 0)} (squeezed)")
+    lines.append(f"result: {json.dumps(why, sort_keys=True)}")
+    for index, frame in enumerate(page.frames):
+        host = urlsplit(frame.url).hostname or "(none)"
+        lines += ["", f"## frame {index}", f"host: {host}"]
+        try:
+            found = await js(frame, "diagnose", needles + ([person] if person else []),
+                             editor if index == 0 else None)
+        except PlaywrightError as exc:
+            lines.append(f"not readable: {type(exc).__name__}")
+            continue
+        lines.append(f"editors visible: {found['editors']}; "
+                     f"editor shadow depth: {found['editor_shadow_depth']}")
+        lines += ["", "### shadow roots", f"open shadow roots: {found['shadow_roots']}"]
+        lines += [f"host: {host_}" for host_ in found["shadow_hosts"]]
+        titles = ["### sent text (first 20 characters of the question)",
+                  "### person's message (first 20 characters of it)"]
+        for title, needle in zip(titles, found["needles"]):
+            lines += ["", title, f"in innerText: {needle['in_inner_text']}; "
+                      f"elements examined: {needle['examined']}; matches: {len(needle['matches'])}"]
+            lines += [json.dumps(match, sort_keys=True) for match in needle["matches"]]
+        lines += ["", "### message list", json.dumps(found["list"], sort_keys=True)]
+    text = "\n".join(lines) + "\n"
+    for needle in [*needles, person]:
+        if len(needle) >= 8 and needle in squeezed(text):
+            return None  # never write anything that holds the question
+    name = f"unrecognised-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}.txt"
+    target = data_dir / MEASUREMENT_DIR / name
+    try:
+        private_dir(target.parent)
+        private_file(target)
+        target.write_text(text, encoding="utf-8")
+    except OSError:
+        return None
+    return name
 
 
 def learn_reference(before: str, after: str) -> ConversationRef | None:

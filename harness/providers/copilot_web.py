@@ -82,6 +82,7 @@ from harness.providers.copilot_defaults import (
     send_button,
     shows_action_row,
     text_amount,
+    write_diagnosis,
     default_measurement,
     learn_composer,
     learn_reference,
@@ -141,6 +142,10 @@ REUSE_MAX_IDLE_S = 120.0
 # Without a measurement, a reply that shows its action row (copy, ratings) ends after its text
 # has not changed this long, instead of the whole built-in window.
 ACTION_ROW_WINDOW_S = 3.0
+# The page was still on a sign-in host (a redirect right after signing in) when the wait ran
+# out: the sign-in had not finished.
+SIGN_IN_FINISHING = (". The Edge window was still finishing the sign-in (on a sign-in page); "
+                     "wait until Copilot shows its chat and ask again")
 # Without a measurement, the page never showed a message box in time: what a person can do.
 NO_EDITOR_ADVICE = (". Copilot's message box was not found on the page. Ask again; if it keeps "
                     "happening, run `ai-harness login`, check in the Edge window that Copilot "
@@ -1337,7 +1342,8 @@ class _Turn:
                     f"(HARNESS_COPILOT_READY_TIMEOUT_S is {self.settings.copilot_ready_timeout_s:g} s, "
                     "within HARNESS_REQUEST_TIMEOUT_S); nothing was sent; "
                     + await self.not_ready_seen(page, state, waited_since, ready_by)
-                    + (NO_EDITOR_ADVICE if self.plan.learning else "")
+                    + (SIGN_IN_FINISHING if host_of(page.url).startswith("login.")
+                       else NO_EDITOR_ADVICE if self.plan.learning else "")
                 )
                 raise self.gave_up
             await asyncio.sleep(STATE_POLL_S)
@@ -1569,6 +1575,8 @@ class _Turn:
         turn: ElementHandle | None = None
         while True:
             if self.remaining() <= 0:
+                if self.learn_turns and new_user is None:  # nothing recognised: say what was seen
+                    raise ProviderUncertain(await self.unrecognised(page))
                 raise ProviderUncertain(
                     "the answer did not finish before the deadline (HARNESS_REQUEST_TIMEOUT_S)"
                 )
@@ -1757,10 +1765,19 @@ class _Turn:
                 seen = "New text appeared on the page after sending, so Copilot probably answered. "
         except PlaywrightError:
             pass
-        return (f"{seen}The harness could not recognise your question on the Copilot page within "
-                f"{USER_TURN_WAIT_S:g} s of sending, so the answer was not read here; it is in "
-                "the Edge window. It was not sent again. To report it, attach the file that "
-                "`ai-harness copilot structure` writes (structure only, no text of the page)")
+        lines = [line for line in self.request.prompt.splitlines() if line.strip()]
+        try:
+            name = await write_diagnosis(page, self.settings.data_dir, self.request.prompt,
+                                         lines[-1] if lines else "", self.typed_into)
+        except Exception:  # noqa: BLE001 - a diagnosis that fails never hides the outcome
+            name = None
+        report = (f"what the page is made of there is in {name} in the copilot folder of the "
+                  "data folder (structure only, no text of the page); attach it to a report"
+                  if name else "to report it, attach the file that `ai-harness copilot "
+                  "structure` writes (structure only, no text of the page)")
+        return (f"{seen}The harness could not recognise your question on the Copilot page, so "
+                "the answer was not read here; it is in the Edge window. It was not sent again. "
+                f"{report[0].upper()}{report[1:]}")
 
     def use_page_controls(self) -> None:
         """From now on in this question: built-in values and controls found on the page."""

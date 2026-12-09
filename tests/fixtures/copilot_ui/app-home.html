@@ -12,6 +12,7 @@
                  lines, with an expand chevron (the whole text stays in the page)
     clamp=prefix the same, but the page holds only the first 200 characters and an ellipsis
     echo=0       the sent question is not shown at all (negative control)
+    shadow=1     the chat (editor, thread, buttons) lives inside an open shadow root
   With clamp, a reply is followed by its action row (four icon buttons) and, under the last
   one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
@@ -61,9 +62,19 @@
 (() => {
   const params = new URLSearchParams(location.search);
   const chunkMs = Number(params.get("chunk_ms") || 40);
-  const thread = document.querySelector(".thread");
-  const box = document.querySelector(".box");
-  const send = document.querySelector(".send");
+  // shadow=1: the whole chat lives inside an open shadow root, as a web component would.
+  let root = document;
+  if (params.get("shadow") === "1") {
+    const shell = document.createElement("chat-shell");
+    document.body.appendChild(shell);
+    root = shell.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = document.querySelector("style").textContent;
+    root.append(style, document.querySelector("main"));
+  }
+  const thread = root.querySelector(".thread");
+  const box = root.querySelector(".box");
+  const send = root.querySelector(".send");
   const titles = document.querySelector(".history");
   const clamp = params.get("clamp");
   let conversation = null;
@@ -106,7 +117,7 @@
     if (!clamp) return;
     buttons("actions", ["Copiar", "Me gusta", "No me gusta", "Mas"]);
     if (!last) return;
-    for (const old of document.querySelectorAll(".chips")) old.remove();
+    for (const old of root.querySelectorAll(".chips")) old.remove();
     buttons("chips", ["Ayudame a redactar un correo", "Busca informacion sobre un tema",
                       "Crea una imagen"]);
   }
@@ -142,7 +153,7 @@
     busy = true;
     box.value = "";
     showSend();
-    for (const old of document.querySelectorAll(".chips")) old.remove();
+    for (const old of root.querySelectorAll(".chips")) old.remove();
     if (params.get("echo") !== "0") question(prompt);
     const response = await fetch("/api/send", {
       method: "POST",

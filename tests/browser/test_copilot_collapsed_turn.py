@@ -40,10 +40,12 @@ def _answer_only(out: str, prompt: str) -> None:
         assert control not in out
 
 
-@pytest.mark.parametrize("clamp", ["css", "prefix"])
+@pytest.mark.parametrize("page", [{"clamp": "css"}, {"clamp": "prefix"},
+                                  {"clamp": "css", "shadow": "1"}],
+                         ids=["css", "prefix", "css-in-shadow-root"])
 def test_a_collapsed_long_question_gets_its_answer_read(cli, copilot_app, tmp_path, data_dir,
-                                                        clamp):
-    env = _home(copilot_app, tmp_path, data_dir, clamp=clamp)
+                                                        page):
+    env = _home(copilot_app, tmp_path, data_dir, **page)
     session_id = new_session(cli, env)
     first = harness_prompt(1, "hola ZQX-END-1")
     code, out, err = cli("ask", session_id, first, **env)
@@ -60,11 +62,31 @@ def test_a_collapsed_long_question_gets_its_answer_read(cli, copilot_app, tmp_pa
     assert copilot_app.prompt_count == 2  # nothing else was sent
 
 
-def test_a_question_never_shown_stops_without_resending(cli, copilot_app, tmp_path, data_dir):
-    env = _home(copilot_app, tmp_path, data_dir, echo="0")
+# Every text the page shows, in some text node or attribute: none may reach the diagnosis.
+PAGE_TEXTS = ("ZZ-CANARY", "synthetic answer", "word1", "Nuevo", "Buscar", "Biblioteca",
+              "Agentes", "Automático", "Enviar un mensaje", "Micrófono", "hola", "ZQX-END",
+              "Copiar", "Ayudame", "Inicio sintetico", "notas")
+
+
+@pytest.mark.parametrize("shadow", ["0", "1"])
+def test_a_question_never_shown_stops_and_records_only_structure(cli, copilot_app, tmp_path,
+                                                                  data_dir, shadow):
+    env = _home(copilot_app, tmp_path, data_dir, echo="0", clamp="css", shadow=shadow)
     session_id = new_session(cli, env)
     code, out, err = cli("ask", session_id, "hola ZQX-END-9", **env)
     assert code != 0 and out == ""
     assert "could not recognise your question" in err and "Edge window" in err
-    assert "New text appeared" in err and "ai-harness copilot structure" in err
-    assert copilot_app.prompt_count == 1
+    assert "New text appeared" in err
+    assert copilot_app.prompt_count == 1  # never resent
+    [dump] = (data_dir / "copilot").glob("unrecognised-*.txt")
+    assert dump.name in err  # the person is told which file
+    text = dump.read_text(encoding="utf-8")
+    for section in ("## page", "## matcher", "## frame 0", "### shadow roots",
+                    "### sent text (first 20 characters of the question)",
+                    "### person's message (first 20 characters of it)", "### message list"):
+        assert section in text
+    assert f"open shadow roots: {shadow}" in text
+    assert "path shape: /chat/conversation/<id>" in text
+    lowered = text.lower()
+    for page_text in PAGE_TEXTS:
+        assert page_text.lower() not in lowered, page_text
