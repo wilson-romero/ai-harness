@@ -30,13 +30,20 @@ from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
 from harness.outcome import DONE, NOT_DONE, UNCERTAIN, Outcome
 from harness.storage.database import transaction, utc_now
 from harness.text.safe_text import terminal_safe
-from harness.workspace import run
+from harness.workspace import permission, run
 from harness.workspace.audit import SERVER, _hmac, path_hmac
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root, check_root_unchanged
 from harness.workspace.render import visible
 from harness.workspace.server import Folder, folder_hmac
-from harness.workspace.write_flow import ALREADY_REJECTED, Asker, Notice, RunGuard, ask
+from harness.workspace.write_flow import (
+    ALREADY_REJECTED,
+    Asker,
+    Notice,
+    RunGuard,
+    ask,
+    record_unasked,
+)
 
 RUN_BUTTON_QUESTION = ("Approve runs this one command now, exactly as shown; Reject runs "
                        "nothing.")
@@ -575,17 +582,35 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
     hashed = folder_hmac(key, root)
     approval_hash = run.command_hash(command, session=session, source=request.source,
                                      folder=hashed, nonce=run.box_nonce())
-    asked = asker.clock()
-    expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
-    paths = file_paths(command, root)
-    header = header_lines(command, request, folder=hashed, approval_hash=approval_hash,
-                          expires=expires, written=written,
-                          files=[position for position, _ in paths],
-                          written_words=[position for position, relative in paths
-                                         if written_here(conn, key, session, relative)])
-    state, means = ask(asker, header, content_rows(command, where=str(root.path)),
-                       approval_hash, asked,
-                       button_question=RUN_BUTTON_QUESTION)
+    # permission-modes: in `auto`, a command of the model runs without a box unless
+    # `permission.run_danger` (or the program being a file the agent wrote in this session)
+    # says why it still asks. A convenience, never a control: the box says so when it opens.
+    danger: str | None = None
+    unasked = False
+    if permission.runs_unasked(asker.permission) and request.source == "model":
+        danger = permission.run_danger(command.argv, cwd_relative=command.cwd_relative)
+        if danger is None and command.program.inside is not None and written:
+            danger = "the program is a file the agent wrote in this session"
+        unasked = danger is None
+    if unasked:
+        state, means = "granted", None
+        asker.say(f"auto: running without a box: {terminal_safe(run.shown_argv(argv))[:200]} "
+                  f"({permission.NOT_A_CONTROL})")
+    else:
+        asked = asker.clock()
+        expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
+        paths = file_paths(command, root)
+        header = header_lines(command, request, folder=hashed, approval_hash=approval_hash,
+                              expires=expires, written=written,
+                              files=[position for position, _ in paths],
+                              written_words=[position for position, relative in paths
+                                             if written_here(conn, key, session, relative)])
+        if danger is not None:
+            header.head.insert(1, f"  auto:     asked although the permission mode is auto: "
+                                  f"{danger}")
+        state, means = ask(asker, header, content_rows(command, where=str(root.path)),
+                           approval_hash, asked,
+                           button_question=RUN_BUTTON_QUESTION)
     if state == "rejected" and guard is not None:
         guard.reject(command)
     if state != "granted":
@@ -607,7 +632,8 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
             return refuse(refused.code, refused.detail, command, **granted)
         # Said before the start: "starting", never "running", since the start can still
         # fail (outcome-always-visible); what became of it is the outcome line after it.
-        asker.say(f"run: approved; starting {terminal_safe(run.shown_argv(argv))[:200]} in "
+        how = "auto (no box)" if unasked else "approved"
+        asker.say(f"run: {how}; starting {terminal_safe(run.shown_argv(argv))[:200]} in "
                   f"{terminal_safe(command.cwd_relative)}, {command.timeout_s} s at most "
                   "(Ctrl+C stops it and ends its process group)")
         call_id = new_call_id()
@@ -617,6 +643,9 @@ async def _run_command(conn, request: RunRequest, argv: tuple[str, ...], *, key:
             record_run(conn, key, session_id=session, source=request.source, code="uncertain",
                        state="running", argv=argv, command=command, call_id=call_id,
                        duration_ms=took(), link=request.link, **granted)
+            if unasked:
+                record_unasked(conn, call_id, session=session, mode=asker.permission,
+                               tool="run")
             return await _execute(conn, call_id, command, argv, runner, took)
         finally:
             lock.release()

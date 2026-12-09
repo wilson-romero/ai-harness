@@ -52,7 +52,7 @@ def _fresh(tmp_path: Path) -> sqlite3.Connection:
 def test_024_applies_over_023_and_keeps_every_capture(tmp_path):
     conn = _at_023(tmp_path)
     before = [tuple(r) for r in conn.execute("SELECT * FROM memory_captures")]
-    assert migrate(conn, MIGRATIONS_DIR) == [24]
+    assert migrate(conn, MIGRATIONS_DIR)[0] == 24  # 025 (permission-modes) follows
     after = conn.execute("SELECT * FROM memory_captures").fetchall()
     assert [tuple(r)[:-1] for r in after] == before
     assert [r["archived"] for r in after] == ["no"]

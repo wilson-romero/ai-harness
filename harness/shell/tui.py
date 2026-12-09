@@ -975,6 +975,7 @@ class SidePanel(Static):
             entry("Project", panel.project)
             entry("Provider", panel.provider)
             entry("Mode", panel.mode)
+            entry("Permissions", panel.permission)
             entry("Sends", str(panel.sends))
             entry("Last request", self.working or panel.last_request)
             if panel.loop != "-":

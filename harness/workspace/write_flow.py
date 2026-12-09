@@ -15,6 +15,7 @@ the plan as `interrupted`, which stops the loop.
 
 from __future__ import annotations
 
+import dataclasses
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -27,7 +28,7 @@ from harness.mcp.audit import PlanLink, call_lock, forget_lock, new_call_id
 from harness.outcome import UNCERTAIN, Outcome, of_status
 from harness.skills.approvals import Terminal, Verdict, decide
 from harness.text.safe_text import terminal_safe
-from harness.workspace import undo
+from harness.workspace import permission, undo
 from harness.workspace.audit import WriteCall, finish_write, record_write, recover_writes
 from harness.workspace.codes import OK, WorkspaceRefused
 from harness.workspace.paths import Root
@@ -124,6 +125,10 @@ class Asker:
     confirm_rejection: bool = False
     interrupted: Callable[[], bool] = lambda: False  # Ctrl+C while the box was open
     explain: bool = False  # loop-prompt-economy D6: every technical field on its own line
+    # permission-modes: the person's mode for the agent's plans (`permission.MODES`). Only
+    # the plan writers (`run_write_plan`, `run_step.run_plan`) pass it; `/undo`, `/remember`,
+    # `/run` and the CLI keep `ask` and so always show their box.
+    permission: str = "ask"
 
 
 def prepare(root: Root, tool: str, arguments: Mapping[str, Any], reads: Reads) -> Change:
@@ -276,11 +281,20 @@ def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, con
         return WriteOutcome("not_approved", ALREADY_REJECTED, "the person rejected this same "
                             "change in this loop; it is not asked again", call_id)
     approval_hash = change_hash(change, session=session, source=source, folder=folder)
-    asked = asker.clock()
-    expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
-    header = header_lines(change, where=str(root.path), folder=folder, source=source,
-                          approval_hash=approval_hash, expires=expires)
-    state, means = ask(asker, header, list(change.diff), approval_hash, asked)
+    unasked = permission.writes_unasked(asker.permission)
+    if unasked:
+        # permission-modes: the person's mode grants it, with no box. Everything else is the
+        # box path's: the same preparation above, the same rows, publication and undo copy.
+        state, means = "granted", None
+        asker.say(f"{asker.permission}: writing without a box: {terminal_safe(change.relative)}"
+                  f" ({'new file' if change.kind == 'create' else 'edit'}, +{change.added} "
+                  f"-{change.removed} lines)")
+    else:
+        asked = asker.clock()
+        expires = (asked + timedelta(seconds=asker.ttl_s)).astimezone(UTC).isoformat()
+        header = header_lines(change, where=str(root.path), folder=folder, source=source,
+                              approval_hash=approval_hash, expires=expires)
+        state, means = ask(asker, header, list(change.diff), approval_hash, asked)
     if state == "rejected" and guard is not None:
         guard.reject(change)
     if state != "granted":
@@ -297,13 +311,41 @@ def _run_change(tool: str, arguments: Mapping[str, Any], call: WriteCall, *, con
         record_write(conn, key, call, kind=kind, code="uncertain", state="applying",
                      approval="granted", means=means, approval_hash=approval_hash,
                      duration_ms=took(), call_id=call_id, **sizes)
+        if unasked:
+            record_unasked(conn, call_id, session=session, mode=asker.permission, tool=tool)
         try:
-            return _apply(change, root, conn, call_id, data_dir, folder, reads, took)
+            outcome = _apply(change, root, conn, call_id, data_dir, folder, reads, took)
+            if unasked and outcome.status == "applied":
+                outcome = dataclasses.replace(outcome, detail=f"{outcome.detail}, "
+                                              + permission.UNASKED.format(mode=asker.permission))
+            return outcome
         except Exception as exc:  # noqa: BLE001 - review of #56, finding 1 (see `_apply`)
             return WriteOutcome("uncertain", "uncertain", after_publishing(exc), call_id)
     finally:
         lock.release()
         forget_lock(data_dir, call_id)
+
+
+UNASKED_EVENT = "workspace.unasked"
+
+
+def record_unasked(conn, call_id: str, *, session: str, mode: str, tool: str) -> None:
+    """permission-modes: the audit row that says a call was granted by the person's mode, not
+    in a box (its `workspace_writes`/`workspace_runs` row says `granted` with no means). Only
+    identifiers and fixed words, as every audit detail."""
+    from uuid import UUID as _UUID
+
+    from harness.storage import repositories as repo
+    from harness.storage.database import transaction
+
+    assert mode in permission.MODES and tool in ("write", "edit", "run")
+    try:
+        session_id = _UUID(session)
+    except ValueError:
+        session_id = None
+    with transaction(conn):
+        repo.insert_audit(conn, event_type=UNASKED_EVENT, outcome=mode, actor="cli",
+                          session_id=session_id, detail=f"call={call_id};tool={tool};mode={mode}")
 
 
 def after_publishing(exc: BaseException) -> str:
@@ -376,8 +418,13 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
                 now=setting.clock(), ttl_s=setting.ttl_s)
     _plan_started(conn, plan_id, setting.clock())
     total = len(plan.steps)
-    view.say(f"plan: {plan_id}: {total} file change(s); each one is shown as its exact diff "
-             "and asked on its own, in order; the first one not written stops the plan")
+    if permission.writes_unasked(setting.permission):
+        view.say(f"plan: {plan_id}: {total} file change(s); permission mode "
+                 f"{setting.permission}: each one is written without a box, in order, with "
+                 "one line of its size; the first one not written stops the plan")
+    else:
+        view.say(f"plan: {plan_id}: {total} file change(s); each one is shown as its exact "
+                 "diff and asked on its own, in order; the first one not written stops the plan")
     cut: list[bool] = []
 
     def interrupted() -> bool:  # agent-by-default D5: a Ctrl+C at a box stops the loop too
@@ -388,7 +435,8 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
 
     asker = Asker(terminal=terminal, show=view.approval, say=view.say, ttl_s=setting.ttl_s,
                   clock=setting.clock, confirm_rejection=setting.confirm_rejection,
-                  interrupted=interrupted, explain=setting.explain)
+                  interrupted=interrupted, explain=setting.explain,
+                  permission=setting.permission)
     results: list[StepResult] = []
     skipped: list[int] = []
     stopped: WriteOutcome | None = None
