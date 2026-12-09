@@ -419,7 +419,7 @@ class TuiTerminal:
                                             done=state == DONE)
             if short is not None:
                 self._post("show_details", rows)
-                rows = [[(HARNESS, short)]]
+                rows = [[(HARNESS_WARNING if short.warn else HARNESS, short.short)]]
         self._post("show_outcome", rows, state)
 
     def copy_shown(self, which: str) -> None:

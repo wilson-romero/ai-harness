@@ -36,6 +36,13 @@ _NO_PLAN = re.compile(r"loop \S+: the reply holds no plan; it is the answer")
 _ANSWERED = re.compile(r"loop \S+: completed \(answer\) after (\d+) send\(s\) to (\S+)")
 _READS_DONE = re.compile(r"plan: \S+ completed: (\d+) of (\d+) step\(s\); the results go back "
                          r"to (\S+) in the next turn; .*")
+# A command that ran to its exit with its process group ended (run_flow.outcome_line, DONE):
+# anything else (a timeout, Ctrl+C, something left running) never matches and stays whole.
+_RAN_EXIT = re.compile(r"ran: (.+): exit (-?\d+) in (\d+(?:\.\d+)?) s; its process group was "
+                       r"ended; a program that left the group is not tracked; its output is "
+                       r"above \(foreign text\)")
+_PLAN_RAN = re.compile(r"plan: \S+: run: exit -?\d+ in \d+(?:\.\d+)? s; its process group was "
+                       r"ended; ")
 _NARRATION = ("running plan: ", "plan sha256: ",
               "note: this conversation now holds what the reads returned")
 
@@ -80,7 +87,8 @@ class Compactor:
         self.plan_block = False
         line = text.split("\n", 1)[0]
         if text.startswith(_NARRATION) or _LOOP_TURN.match(line) or _NO_PLAN.fullmatch(line) \
-                or _RESULT_OF.match(line) or _PLAN_NOTES.match(line):
+                or _RESULT_OF.match(line) or _PLAN_NOTES.match(line) \
+                or _PLAN_RAN.match(line):
             self.plan_block = text.startswith("running plan: ")
             return Route(DETAILS)
         if (match := _PLAN_STEPS.fullmatch(_FOLDED.sub("", line))) is not None:
@@ -108,15 +116,23 @@ class Compactor:
             return Route(SHORT, " · ".join(words))
         return Route(KEEP)
 
-    def outcome(self, text: str, *, done: bool) -> str | None:
+    def outcome(self, text: str, *, done: bool) -> Route | None:
         """The short words of an outcome, or None to show it as it is. Only a plan of reads
-        that completed is shortened (its badge stays `done`); an outcome not done or
-        uncertain, and any approval's outcome, is always shown whole."""
-        match = _READS_DONE.fullmatch(text) if done and "\n" not in text else None
-        if match is None:
+        that completed and a command that ran to its exit are shortened (the badge stays
+        `done`; a non-zero exit gets the warning mark); an outcome not done or uncertain, and
+        any other approval's outcome, is always shown whole."""
+        if not done or "\n" in text:
             return None
-        run, total, provider = match.groups()
-        return f"plan completed: {run} of {total} step(s); the results go to {provider}"
+        if (match := _READS_DONE.fullmatch(text)) is not None:
+            run, total, provider = match.groups()
+            return Route(SHORT, f"plan completed: {run} of {total} step(s); the results go "
+                                f"to {provider}")
+        if (match := _RAN_EXIT.fullmatch(text)) is not None:
+            words, code, took = match.groups()
+            failed = code != "0"
+            mark = SENT_MARK if failed else DONE_MARK
+            return Route(SHORT, f"{mark} {words} — exit {code} ({took} s)", warn=failed)
+        return None
 
     def _step(self, match: re.Match[str]) -> Route:
         position, server, tool, size, redacted = match.groups()

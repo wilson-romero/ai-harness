@@ -73,7 +73,51 @@ def test_only_a_completed_plan_of_reads_is_a_shorter_outcome():
     c = _turn()
     done = (f"plan: {PLAN} completed: 2 of 2 step(s); the results go back to mock in the next "
             "turn; that turn is one line here when it goes")
-    assert c.outcome(done, done=True) == "plan completed: 2 of 2 step(s); the results go to mock"
+    assert c.outcome(done, done=True).short == \
+        "plan completed: 2 of 2 step(s); the results go to mock"
     assert c.outcome(done, done=False) is None
     assert c.outcome("written: step 1 of 1 (e): workspace.edit src/app.py, sha256 ab, 1 bytes",
                      done=True) is None
+
+
+TREE = "its process group was ended; a program that left the group is not tracked"
+
+
+@pytest.mark.parametrize(("code", "short", "warn"), [
+    ("0", "+ pytest -q — exit 0 (0.8 s)", False),
+    ("1", "! pytest -q — exit 1 (0.8 s)", True),
+])
+def test_a_command_that_ran_to_its_exit_is_one_short_line(code, short, warn):
+    ran = f"ran: pytest -q: exit {code} in 0.8 s; {TREE}; its output is above (foreign text)"
+    route = _turn().outcome(ran, done=True)
+    assert (route.how, route.short, route.warn) == (SHORT, short, warn)
+    again = f"plan: {PLAN}: run: exit {code} in 0.8 s; {TREE}; how it ended goes back to mock"
+    assert _turn().harness(again, now=0).how == DETAILS
+
+
+@pytest.mark.parametrize("line", [
+    "ran: pytest -q: stopped at its timeout of 60 s after 60.0 s; "
+    f"{TREE}; it may have done only part of its work: check the folder; its output is above "
+    "(foreign text)",
+    "ran: pytest -q: interrupted (Ctrl+C) after 1.0 s; "
+    f"{TREE}; it may have done only part of its work: check the folder; its output is above "
+    "(foreign text)",
+    "ran: pytest -q: exit 0 in 0.8 s; WARNING: something it started may still be running; "
+    "it may have done only part of its work: check the folder; its output is above "
+    "(foreign text)",
+    "refused: run: not_allowed: the program is not on the list; nothing was run",
+    "not run: pytest -q: rejected; nothing was run",
+    "uncertain: pytest -q: an error once the start was asked; check the folder",
+])
+def test_a_run_that_did_not_simply_exit_stays_whole(line):
+    assert _turn().outcome(line, done=True) is None
+    assert _turn().outcome(line, done=False) is None
+
+
+@pytest.mark.parametrize("line", [
+    f"plan: {PLAN}: run: stopped at its timeout of 60 s after 60.0 s; {TREE}; how it ended",
+    f"plan: {PLAN}: not run: the person rejected it in its box; nothing more is sent",
+    "run: approved; starting pytest -q",
+])
+def test_the_plan_line_of_a_run_that_did_not_simply_exit_is_kept(line):
+    assert _turn().harness(line, now=0).how == KEEP

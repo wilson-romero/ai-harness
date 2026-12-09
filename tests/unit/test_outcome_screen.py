@@ -95,15 +95,17 @@ async def test_every_outcome_of_a_run_is_on_the_screen(tmp_path, monkeypatch, si
         # done: exit 0, and a long output that comes before the outcome, never after it
         await tui.send(pilot, "/run python mark.py uno")
         await decide(tui, pilot, "approve")
-        await outcome_shown(tui, pilot, "ran: python mark.py uno: exit 0", "done")
+        await outcome_shown(tui, pilot, "+ python mark.py uno — exit 0", "done")
         await tui.send(pilot, "/run python long.py")
         await decide(tui, pilot, "approve")
-        line = await outcome_shown(tui, pilot, "ran: python long.py: exit 0", "done")
-        assert "its output is above" in line
+        # concise (tui-messages): one short line; the whole `ran:` line is in the details
+        await outcome_shown(tui, pilot, "+ python long.py — exit 0", "done")
+        assert "ran: python long.py: exit 0" in tui.app.shown_text("all")
+        assert "its output is above" in tui.app.shown_text("all")
         # done with a failing exit: it ran, and the line says how it ended
         await tui.send(pilot, "/run python fail.py")
         await decide(tui, pilot, "approve")
-        await outcome_shown(tui, pilot, "ran: python fail.py: exit 3", "done")
+        await outcome_shown(tui, pilot, "! python fail.py — exit 3", "done")
         # declined: rejected, and undecided (Ctrl+C at the box)
         await tui.send(pilot, "/run python mark.py dos")
         await decide(tui, pilot, "reject")
@@ -160,7 +162,7 @@ async def test_every_outcome_of_a_model_run_is_on_the_screen(tmp_path, monkeypat
         await _workspace(tui, pilot, work)
         await tui.send(pilot, "corre-a")
         await decide(tui, pilot, "approve")
-        await outcome_shown(tui, pilot, "ran: python mark.py: exit 0", "done",
+        await outcome_shown(tui, pilot, "+ python mark.py — exit 0", "done",
                             waiting=provider.waiting)
         provider.release()
         await tui.ready(pilot)
@@ -452,7 +454,7 @@ async def test_a_turn_with_an_outcome_not_done_never_folds_by_itself(tmp_path):
         await _workspace(tui, pilot, work)
         await tui.send(pilot, "/run python mark.py uno")
         await decide(tui, pilot, "approve")
-        await outcome_shown(tui, pilot, "ran: python mark.py uno", "done")
+        await outcome_shown(tui, pilot, "+ python mark.py uno —", "done")
         await tui.send(pilot, "/run python mark.py dos")
         await decide(tui, pilot, "reject")
         await outcome_shown(tui, pilot, "not run: python mark.py dos", "not_done")
@@ -494,7 +496,7 @@ async def test_the_outcome_is_shown_when_the_person_scrolled_up_while_it_ran(tmp
         await pilot.pause()
         assert log.max_scroll_y > 0 and log.scroll_y < log.max_scroll_y - 1  # scrolled up
         (work / "go").write_text("", encoding="utf-8", newline="\n")
-        await outcome_shown(tui, pilot, "ran: python gated.py", "done")
+        await outcome_shown(tui, pilot, "+ python gated.py —", "done")
         await tui.send(pilot, "/exit")
 
 
