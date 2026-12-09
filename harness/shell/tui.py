@@ -315,7 +315,7 @@ class TuiTerminal:
         self._label: str | None = None  # the provider just asked: the title of its reply
         self._conversation: Any = None
         # tui-messages: the concise style's short lines and its per-turn details.
-        self._compactor = Compactor()
+        self._compactor = Compactor(today=self._today)
 
     # -- set up -----------------------------------------------------------------------------
 
@@ -410,6 +410,12 @@ class TuiTerminal:
 
     def _session(self) -> str:
         return str(getattr(self._conversation, "_session_id", ""))
+
+    def _today(self, provider: str) -> str:
+        """usage-stats: `today N` for the footer of a completed loop, from the conversation
+        (its thread, its database); "" without one."""
+        said = getattr(self._conversation, "today_short", None)
+        return said(provider) if callable(said) else ""
 
     def show_outcome(self, rows: list[Row], state: str) -> None:
         """What became of an approval (outcome-always-visible): a block of its own. In the
@@ -1082,6 +1088,8 @@ class SidePanel(Static):
             entry("Mode", panel.mode)
             entry("Permissions", panel.permission)
             entry("Sends", str(panel.sends))
+            if panel.today:
+                lines.extend([(f" {panel.today}", "dim"), "\n"])
             entry("Last request", self.working or panel.last_request)
             if panel.loop != "-":
                 entry("Loop", panel.loop)

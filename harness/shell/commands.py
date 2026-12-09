@@ -198,6 +198,10 @@ TABLE: tuple[CommandSpec, ...] = (
                 "copy the model's last answer shown to the clipboard (all: this session's whole "
                 "conversation; file: save it under the data folder instead); nothing is sent",
                 positional=(COPY,)),
+    # usage-stats: how much went to each provider; counts and sizes only, nothing is sent.
+    # Typed in full only, so `/st` still means `/status`.
+    CommandSpec("stats", 0, 0, "/stats", "messages sent today and in the last 7 days",
+                full_name_only=True),
     CommandSpec("exit", 0, 0, "/exit", "leave (end of input leaves too)"),
 )
 
@@ -249,4 +253,8 @@ def resolve_name(word: str) -> str | None:
     found = names_starting(word) if word else []
     if len(found) == 1 and not BY_NAME[found[0]].full_name_only:
         return found[0]
+    # usage-stats: `/stats` is typed in full, so `/st` still means `/status`; only for those
+    # two, so no other start changes what it names.
+    if word.startswith("st") and found == ["status", "stats"]:
+        return "status"
     return None

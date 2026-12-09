@@ -16,6 +16,7 @@ the plan's one-line summary, whose paths the plan grammar already bounded (`plan
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 KEEP, DETAILS, SHORT = "keep", "details", "short"
@@ -74,6 +75,9 @@ class Compactor:
     told: set[tuple[str, str]] = field(default_factory=set)
     started: float | None = None
     plan_block: bool = False  # the canonical steps of a plan run by rule come next
+    # usage-stats: the provider's name -> `today N` (`today N of LIMIT`), "" when not known;
+    # the footer of a completed loop gains it.
+    today: Callable[[str], str] | None = None
 
     def start_turn(self, now: float) -> None:
         self.targets = {}
@@ -120,6 +124,12 @@ class Compactor:
             words = [provider, f"{sends} send{'s' if sends != '1' else ''}"]
             if self.started is not None:
                 words.append(f"{max(0, round(now - self.started))} s")
+            if self.today is not None:
+                try:
+                    if said := self.today(provider):
+                        words.append(said)
+                except Exception:  # noqa: BLE001 - display only: the footer stays as it was
+                    pass
             return Route(SHORT, " · ".join(words))
         return Route(KEEP)
 
