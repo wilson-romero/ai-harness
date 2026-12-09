@@ -132,6 +132,12 @@ def test_crlf_line_ends_and_a_longer_or_tilde_fence_are_read():
     assert isinstance(read(fenced(json.dumps(TWO_READS), label="JSON")), Plan)
 
 
+def test_a_json_line_right_before_a_block_without_a_label_labels_it():
+    # As the reply is read from a page that shows a block's language as a header line.
+    for gap in ("\n", "\n\n"):
+        assert isinstance(read("Plan:\n\nJSON" + gap + fenced(json.dumps(TWO_READS), label="")), Plan)
+
+
 def test_foreign_text_is_kept_literally_never_expanded():
     value = "~/$HOME/${USER}/{{name}}/%PATH%/$(id)"
     result = read(reply(plan(step("a", "echo_env", name=value))))
@@ -180,6 +186,8 @@ CASES = [
     ("a block never closed", "Plan:\n```json\n" + PLAN_TEXT, "block_not_closed", None),
     ("a plan labelled javascript", reply(TWO_READS, label="javascript"), "wrong_language", None),
     ("a plan without a label", reply(TWO_READS, label=""), "wrong_language", None),
+    ("a json line, then prose, then a plan without a label",
+     "JSON\nthe plan:\n" + fenced(json.dumps(TWO_READS), label=""), "wrong_language", None),
     ("a plan labelled json5", reply(TWO_READS, label="json5"), "wrong_language", None),
     ("a json block inside a markdown block", NESTED, "wrong_language", None),
     ("a plan inside a quote", "See:\n\n" + QUOTED, "plan_outside_block", None),

@@ -87,6 +87,10 @@ class _Fence:
     info: str  # the info string, trimmed: its first word is the language
     body: list[str]
     closed: bool
+    # The last line before the opening that is not blank, when it and the blank lines after
+    # it are outside any block, else None: the plan reader takes a lone `json` line there as
+    # the label a page showed as a header (code-mode D3).
+    before: str | None = None
 
 
 def _split(text: str) -> tuple[list[str], list[_Fence]]:
@@ -95,10 +99,13 @@ def _split(text: str) -> tuple[list[str], list[_Fence]]:
     outside: list[str] = []
     fences: list[_Fence] = []
     i = 0
+    before: str | None = None
     while i < len(lines):
         opening = _OPEN_FENCE.fullmatch(lines[i])
         if opening is None or (opening.group(1)[0] == "`" and "`" in opening.group(2)):
             outside.append(lines[i])
+            if lines[i].strip():
+                before = lines[i]
             i += 1
             continue
         marker = opening.group(1)
@@ -113,7 +120,8 @@ def _split(text: str) -> tuple[list[str], list[_Fence]]:
                 break
             body.append(lines[i])
             i += 1
-        fences.append(_Fence(opening.group(2).strip(), body, closed))
+        fences.append(_Fence(opening.group(2).strip(), body, closed, before))
+        before = None
     return outside, fences
 
 
