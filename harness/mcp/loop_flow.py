@@ -100,6 +100,7 @@ from harness.storage import repositories as repo
 from harness.storage.database import transaction
 from harness.storage.locks import NamedLock
 from harness.text.safe_text import safe_line
+from harness.workspace import permission
 from harness.workspace.write_flow import ALREADY_REJECTED, RunGuard, WriteGuard
 
 AGENT_COMMAND = "/agent"
@@ -392,7 +393,9 @@ class _Loop:
         # conversation's loop): the panel shows `running step k of n`.
         self.setting = dataclasses.replace(setting, progress=self._step, bounded_only=IN_A_LOOP,
                                            outside=not synthetic,
-                                           write_guard=WriteGuard(), run_guard=RunGuard())
+                                           write_guard=WriteGuard(),
+                                           run_guard=(RunGuard() if loop.max_runs is None
+                                                      else RunGuard(limit=loop.max_runs)))
         self.provider_name, self.state, self.record = provider_name, state, record
         # A synthetic provider's content never leaves the machine: it gets the line only. Any
         # other is asked once, in the box, before the first turn that carries results (A3-14).
@@ -442,12 +445,16 @@ class _Loop:
                                          plan_mode=self.setting.plan_mode)
         catalogue = self.catalogue
         reads = len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
+        mode = self.setting.permission  # permission-modes
+        change_box = ("written without a box, permission mode " + mode
+                      if permission.writes_unasked(mode) else "each change asks you in its own box")
+        run_box = ("without a box unless the harness counts it as dangerous, permission mode "
+                   "auto" if permission.runs_unasked(mode)
+                   else "each command asks you in its own box")
         writes = (f" and {catalogue.offered_writes} write tool(s) of the work folder "
-                  "(each change asks you in its own box)" if catalogue.offered_writes
-                  else "")
+                  f"({change_box})" if catalogue.offered_writes else "")
         if catalogue.offered_runs:  # code-run D11
-            writes += (f" and {catalogue.offered_runs} run tool (each command asks you in its "
-                       "own box)")
+            writes += f" and {catalogue.offered_runs} run tool ({run_box})"
         mode = "plan mode, nothing is written; " if self.setting.plan_mode else ""
         self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
                       f"catalogue of {reads} read tool(s){writes}; at most "
@@ -712,9 +719,10 @@ class _Loop:
     def _check_writes(self, plan) -> None:
         """agent-by-default D5, before any box of a plan of writes opens: the loop's bound of
         boxes, and no second box for a change the person already rejected in this loop."""
-        if not plan.runs and self.writes_asked + len(plan.steps) > MAX_LOOP_WRITES:
+        bound = MAX_LOOP_WRITES if self.loop.max_writes is None else self.loop.max_writes
+        if not plan.runs and self.writes_asked + len(plan.steps) > bound:
             self.view.say(f"{self.tag}: this plan would ask {len(plan.steps)} more file "
-                          f"change(s) and a loop asks at most {MAX_LOOP_WRITES}; nothing was "
+                          f"change(s) and a loop asks at most {bound}; nothing was "
                           "asked or written, and the loop stops")
             raise _Stop("stopped", "plan_stopped")
         if any((step.tool, step.canonical_arguments) in self.rejected for step in plan.steps):

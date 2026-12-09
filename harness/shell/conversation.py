@@ -120,7 +120,7 @@ from harness.storage.database import transaction
 from harness.storage.locks import SessionLock
 from harness.workspace import session as workspace
 from harness.workspace.audit import SERVER as WORKSPACE_SERVER
-from harness.workspace import undo_flow, write_flow
+from harness.workspace import permission, undo_flow, write_flow
 from harness.workspace.codes import WorkspaceRefused
 from harness.workspace.paths import Root
 from harness.workspace.server import Folder, folder_hmac
@@ -412,6 +412,14 @@ class Conversation:
         # conversation had at start (the PATH it searches included), never from a later one;
         # `run.command_env` keeps only its allow-list of it.
         self._run_environ = dict(self._environ())
+        # permission-modes: how much of the agent's work asks a box, for this process only.
+        # Set by the person only (`HARNESS_PERMISSION_MODE` at start, `/permissions`); a wrong
+        # value of the variable falls back to `ask` and is said at the opening.
+        try:
+            self._permission = permission.from_environ(self._environ())
+            self._permission_problem: str | None = None
+        except UsageError as wrong:
+            self._permission, self._permission_problem = permission.ASK, str(wrong)
         # loop-prompt-economy D3: what was shown folded, by number: (summary, text, markdown).
         self._details: dict[int, tuple[str, str, bool]] = {}
         self._detail_count = 0
@@ -895,6 +903,7 @@ class Conversation:
             self._model_line()
             self._say_output_problem()
             self._agent_off_line()
+            self._permission_line()
             self._memory_line()
             return
         self._say("\n".join([
@@ -907,7 +916,75 @@ class Conversation:
         self._model_line()
         self._say_output_problem()
         self._agent_off_line()
+        self._permission_line()
         self._memory_line()
+
+    def _permission_line(self) -> None:
+        """permission-modes: at the opening, a wrong variable, or a mode other than `ask`."""
+        if self._permission_problem is not None:
+            self._say(f"warning: {self._permission_problem}; the permission mode is ask")
+        if self._permission != permission.ASK:
+            self._say(f"permissions: {self._permission} ({permission.ENV}): "
+                      f"{permission.SAID[self._permission]}; {permission.NOT_A_CONTROL}")
+
+    def _cmd_permissions(self, *words: str) -> None:
+        """permission-modes: show or set how much of the agent's work asks a box, for this
+        process only; with no word, also the commands allowed in this work folder ("Always
+        allow"); `forget PATTERN|all` removes them. Typed by the person only: a line of the
+        model or of a tool's result is never parsed as a command. Nothing is sent."""
+        if not words:
+            self._say(f"permissions: {self._permission}: {permission.SAID[self._permission]}"
+                      + ("" if self._permission == permission.ASK
+                         else f"; {permission.NOT_A_CONTROL}")
+                      + f"; one of {', '.join(permission.MODES)}")
+            self._say(self._allowed_shown())
+            return
+        if words[0] == "forget":
+            self._forget_allowed(" ".join(words[1:]))
+            return
+        if len(words) > 1:
+            raise UsageError("/permissions takes ask, edits or auto, or forget PATTERN|all")
+        if self._plan_busy:
+            raise UsageError("the permission mode cannot change while the agent works")
+        mode = permission.parse(words[0])
+        self._permission = mode
+        tail = ("" if mode == permission.ASK else f"; {permission.NOT_A_CONTROL}")
+        self._say(f"permissions: {mode}: {permission.SAID[mode]}; for this conversation only, "
+                  f"nothing was sent{tail}")
+        self._refresh_panel()
+
+    def _folder_key(self) -> str | None:
+        folder = self._workspace
+        return None if folder is None else folder_hmac(args_key(self._deps.data_dir),
+                                                        folder.root)
+
+    def _allowed_shown(self) -> str:
+        from harness.workspace import allowances
+
+        key = self._folder_key()
+        if key is None:
+            return "allowed commands: no work folder is set"
+        patterns = allowances.allowed(self._deps.data_dir, key)
+        if not patterns:
+            return ("allowed commands in this work folder: none (a Run box's Always allow adds "
+                    "one; in auto mode only the read-only list runs without a box)")
+        return ("allowed commands in this work folder (in auto mode they run without a box "
+                "unless an always-ask check fires): "
+                + "; ".join(f'"{terminal_safe(p)}"' for p in patterns)
+                + " (/permissions forget PATTERN|all)")
+
+    def _forget_allowed(self, pattern: str) -> None:
+        from harness.workspace import allowances
+
+        if not pattern:
+            raise UsageError("/permissions forget takes a pattern as /permissions shows it, or all")
+        key = self._folder_key()
+        if key is None:
+            raise UsageError("no work folder is set; its allowed commands are kept per folder")
+        removed = allowances.forget(self._deps.data_dir, key, pattern)
+        self._say(f"permissions: {removed} allowed command(s) removed from this work folder"
+                  if removed else f'permissions: "{terminal_safe(pattern)}" is not allowed in '
+                  "this work folder; nothing was removed")
 
     def _model_line(self) -> None:
         """login-first-time: the Mock says what it is, so nobody takes it for the real model."""
@@ -1161,6 +1238,7 @@ class Conversation:
             sends=int(sends),
             last_request=last[1] if last is not None else "-",
             mode=self._mode_shown(session),
+            permission=self._permission,
             loop=self._loop_counter or last_loop(self._deps.conn, session.session_id),
             workspace=self._workspace_shown(),
             workspace_send=(self._send_shown(short=True) if self._workspace is not None
@@ -1521,6 +1599,7 @@ class Conversation:
             + (f", {shown}" if last and (shown := describe_mode(
                 last.requested_mode, last.confirmed_mode)) else ""),
             f"mode:     {session.response_mode}",
+            f"permissions: {self._permission} ({permission.SAID[self._permission]})",
             f"output:   {self._output_shown()}",
             f"sends: {panel.sends}",
             f"loop: {panel.loop}",
@@ -1860,7 +1939,7 @@ class Conversation:
         box, words = box_option(words)
         question = self._checked_question(words)
         environ = self._environ()
-        loop = loop_settings(environ)  # a wrong value: stop here
+        loop = loop_settings(environ, self._permission)  # a wrong value: stop here
         if loop.allows(self._deps.provider.name):
             agent = self._agent(writes=False, required=True)
             assert agent is not None
@@ -1916,7 +1995,7 @@ class Conversation:
         reason, and nothing is sent. A wrong value of a variable is always refused."""
         environ = self._environ()
         provider = self._deps.provider
-        loop = loop_settings(environ)  # a wrong value: stop here, nothing sent
+        loop = loop_settings(environ, self._permission)  # a wrong value: stop here
         auto_read_setting(environ)  # the same
         if not loop.allows(provider.name):
             if required:
@@ -1963,6 +2042,10 @@ class Conversation:
             explain=self._output_style() == output.EXPLAIN,
             run_writes=None if plan_mode else self._run_writes(),
             plan_mode=plan_mode,
+            # permission-modes: read when the loop starts; a later /permissions holds for the
+            # next message (the command is refused while the agent works).
+            # `--box` asks every box whatever the mode (independent review of #104).
+            permission=permission.ASK if plan_mode or box else self._permission,
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True

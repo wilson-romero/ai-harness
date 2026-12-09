@@ -38,6 +38,9 @@ class Verdict:
 
     decision: Decision
     means: Means | None = None
+    # permission-modes: the person chose "Always allow" (a grant that also saves the pattern
+    # the box offered); only when the box offered it.
+    always: bool = False
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ class ButtonPress:
     `decide` accepts it only from a `ButtonApprovalTerminal`, as the return value of
     `ask_buttons`, and only with the hash of the proposal that prompt was asked for."""
 
-    choice: Literal["approve", "reject"]
+    choice: Literal["approve", "reject", "always"]
     approval_hash: str
 
 
@@ -217,28 +220,39 @@ BUTTON_QUESTION = "Approve applies this proposal; Reject cancels the run."
 
 
 def decide(terminal: Terminal, shown: str, approval_hash: str, *,
-           confirm_rejection: bool = False, button_question: str = BUTTON_QUESTION) -> Verdict:
+           confirm_rejection: bool = False, button_question: str = BUTTON_QUESTION,
+           always: str | None = None) -> Verdict:
     """Show the proposal and ask for a decision: by buttons on the full screen, otherwise by
     the typed code (approval-buttons D1). `button_question` is the line the box asks; a plan
-    of code mode says what its buttons do (code-mode D9)."""
+    of code mode says what its buttons do (code-mode D9). `always` (permission-modes): the
+    label of a third choice, "Always allow", offered by a Run box: a button, or `always` and
+    the code typed."""
     if isinstance(terminal, ButtonApprovalTerminal):
         terminal.show(shown)
-        press = terminal.ask_buttons(button_question, approval_hash)
+        press = (terminal.ask_buttons(button_question, approval_hash) if always is None
+                 else terminal.ask_buttons(button_question, approval_hash, always=always))
         # Only an object of the button type, answered to this very prompt, for this hash.
         if not isinstance(press, ButtonPress) or press.approval_hash != approval_hash:
             return Verdict("undecided")
         if press.choice == "approve":
             return Verdict("granted", "button")
+        if press.choice == "always" and always is not None:
+            return Verdict("granted", "button", always=True)
         if press.choice == "reject":  # confirmed inside the box before it is sent
             return Verdict("rejected", "button")
         return Verdict("undecided")
     decision = decide_by_code(terminal, shown, approval_hash,
-                              confirm_rejection=confirm_rejection)
+                              confirm_rejection=confirm_rejection, always=always)
+    if decision == ALWAYS:
+        return Verdict("granted", "code", always=True)
     return Verdict(decision, "code" if decision != "undecided" else None)
 
 
+ALWAYS = "always"  # what `decide_by_code` returns for `always CODE`, only when offered
+
+
 def decide_by_code(terminal: Terminal, shown: str, approval_hash: str, *,
-                   confirm_rejection: bool = False) -> Decision:
+                   confirm_rejection: bool = False, always: str | None = None) -> Decision:
     """Show the proposal and ask for the code, at most MAX_ATTEMPTS times.
 
     The question blocks the session (its lock is held) until the person answers or closes the
@@ -252,6 +266,9 @@ def decide_by_code(terminal: Terminal, shown: str, approval_hash: str, *,
     terminal.show(shown)
     code = approval_hash[:CODE_LENGTH]
     question = f"Type the first {CODE_LENGTH} characters of the hash to approve, or n to reject: "
+    if always is not None:
+        question = (f"Type the first {CODE_LENGTH} characters of the hash to approve, "
+                    f"always and them to approve and {always}, or n to reject: ")
     for _ in range(MAX_ATTEMPTS):
         answer = terminal.ask(question)
         if not isinstance(answer, str):  # end of input, or anything that is not typed text
@@ -267,5 +284,7 @@ def decide_by_code(terminal: Terminal, shown: str, approval_hash: str, *,
             return "undecided"
         if answer == code:
             return "granted"
+        if always is not None and answer.split() == [ALWAYS, code]:
+            return ALWAYS  # type: ignore[return-value]
         terminal.show("That is not the start of the hash shown above.")
     return "undecided"
