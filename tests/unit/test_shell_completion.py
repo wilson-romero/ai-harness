@@ -66,6 +66,16 @@ def test_typing_filters_by_the_start_first(text, expected):
     assert inserts(suggest(text, DATA))[: len(expected)] == expected
 
 
+@pytest.mark.parametrize(("text", "first"), [
+    ("/st", "/status"), ("/stats", "/stats"), ("/ru", "/run "), ("/rul", "/rules "),
+    ("/b", "/browser "), ("/setu", "/setup"), ("/pe", "/permissions "),
+])
+def test_the_commands_of_0_8_0_complete(text, first):
+    """Release 0.8.0: /rules, /stats and /browser complete next to /setup and /permissions;
+    `/st` offers /status first."""
+    assert inserts(suggest(text, DATA))[0] == first
+
+
 def test_then_fuzzy_after_the_prefix_matches():
     found = inserts(suggest("/hsy", DATA))
     assert found == ["/history"]  # h..s..y in order; not a prefix of anything
