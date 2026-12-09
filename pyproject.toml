@@ -1,6 +1,6 @@
 [project]
 name = "ai-harness"
-version = "0.5.1"
+version = "0.5.2"
 description = "Local architecture copilot: Copilot Web, MCP, Skills, memory and Enterprise Architect"
 requires-python = ">=3.14,<3.15"
 dependencies = [

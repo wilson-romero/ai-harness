@@ -509,3 +509,23 @@ def test_only_one_command_runs_at_a_time(root, folder):
     with run.one_at_a_time() as again:
         assert again
     assert execute(cmd).exit_code == 0
+
+
+def test_output_in_a_legacy_code_page_is_decoded_without_replacement_marks(monkeypatch):
+    """Windows PowerShell 5.1 writes its messages to a pipe in the OEM/ANSI code page, not
+    UTF-8: its accents were shown as replacement marks. The first legacy code page this
+    Python has decodes it (on Windows the console's `oem` one comes first)."""
+    monkeypatch.setattr(run.locale, "getpreferredencoding", lambda _=True: "cp1252")
+    raw = "El t\u00e9rmino no se reconoce".encode("cp1252")
+    legacy = run._legacy_encodings()
+    assert "cp1252" in legacy
+    assert run.decode_output(raw) == raw.decode(legacy[0])
+    assert "\ufffd" not in run.decode_output(raw)
+    assert run.decode_output("t\u00e9rmino".encode()) == "t\u00e9rmino"
+    # A character cut by the head bound is still UTF-8, not two letters of a legacy page.
+    assert run.decode_output("t\u00e9".encode()[:2]) == "t\ufffd"
+
+
+def test_undecodable_output_never_raises(monkeypatch):
+    monkeypatch.setattr(run, "_legacy_encodings", lambda: ["ascii"])
+    assert run.decode_output(b"caf\xff\xfe") == "caf\\xff\\xfe"

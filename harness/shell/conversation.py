@@ -618,6 +618,12 @@ class Conversation:
             if line is None:
                 self._say("end of input: leaving the conversation")
                 return
+            if "\n" in line and not line.startswith("/remember "):
+                # multiline paste: a block of several lines (pasted at the full screen) is a
+                # question, whatever its first line starts with: never `!` nor a command. The
+                # one exception is `/remember`, whose note may hold several lines.
+                await self._run_action(Question(line))
+                continue
             if line.startswith(BANG):  # bang command: the typed line only, at its first column
                 await self._run_action(Command("bang", (line,)))
                 continue
@@ -1770,10 +1776,12 @@ class Conversation:
         body = line.rstrip("\r\n")
         if "\n" in body or "\r" in body:
             raise UsageError(bang.ONE_LINE)
-        text = body[len(BANG):].strip()
+        text, changed = bang.clean_command(body[len(BANG):])
         if not text:
             self._say(bang.USAGE)
             return
+        if changed:
+            self._say(bang.cleaned_notice(changed))
         folder = self._workspace
         where = (folder.root.path if folder is not None
                  else self._deps.launch_folder or Path.cwd())
