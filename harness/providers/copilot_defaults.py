@@ -108,11 +108,12 @@ def default_measurement(learned: Learned) -> UiMeasurement:
 
 
 async def learn_composer(page: Page) -> LocatorSpec | None:
-    """The probe's editor rule on the ready page: the largest visible editable box. Looks only."""
+    """The probe's editor rule on the ready page: of the visible editable boxes outside any
+    question, reply or code block and not read-only, the lowest one. Looks only."""
     from harness.probe.copilot_discovery import Discovery, find_editor  # Playwright helpers
 
     found = Discovery()
-    if await find_editor(page, found) is None:
+    if await find_editor(page, found, lowest=True) is None:
         return None
     return LocatorSpec(**found.locators["composer"])
 

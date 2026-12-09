@@ -24,7 +24,11 @@
                  others as new elements, as scrolling up does
     short=1      every reply is the single character "4"
     code=1       the reply is a code block widget holding the person's last line: a header
-                 with the language in capitals ("JSON") and a copy button, then pre > code
+                 with the language in capitals ("JSON"), a copy and a "more" button, then a
+                 read-only code viewer larger than the editor (role=textbox, aria-readonly)
+                 with a line-number gutter drawn by CSS and pre > code, then the viewer's
+                 own 1-pixel textarea, as code viewers have; any change to that textarea is
+                 reported to the server as an extra prompt, so a test sees it was touched
   With clamp, a reply is followed by its action row (four icon buttons) and, under the last
   one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
@@ -40,6 +44,9 @@
   .bubble { margin: .25rem 0; padding: .25rem; }
   .bubble.mine { background: #eef; }
   textarea { width: 32rem; min-height: 3rem; }
+  .code-view { display: flex; width: 40rem; min-height: 8rem; }
+  .code-gutter::before { content: "1"; }
+  .code-input { position: absolute; width: 1px; height: 1px; min-height: 0; opacity: 0; }
   .send[hidden] { display: none; }
   .mine { align-self: flex-end; }
   .clamp { max-height: 3.6em; overflow: hidden; }
@@ -201,11 +208,31 @@
     if (!response.ok) return;
     conversation = match[1];
     const turns = (await response.json()).turns;
+    let lastLine = "";
     turns.forEach((turn, i) => {
-      if (turn.role === "user") { question(turn.text); return; }
-      bubble(false, params.get("short") === "1" ? "4" : turn.text);
+      if (turn.role === "user") {
+        question(turn.text);
+        lastLine = turn.text.split("\n").filter((line) => line.trim()).pop() || "";
+        return;
+      }
+      const p = bubble(false, params.get("short") === "1" ? "4" : turn.text);
+      if (params.get("code") === "1") codeWidget(p, lastLine);
       endOfReply(i === turns.length - 1);
     });
+  }
+  function codeWidget(p, text) {
+    const widget = document.createElement("div");
+    widget.innerHTML = '<div><span>JSON</span><button type="button">Copiar</button>' +
+      '<button type="button" aria-label="Más">…</button></div>' +
+      '<div class="code-view" role="textbox" aria-readonly="true" aria-multiline="true">' +
+      '<div class="code-gutter" aria-hidden="true"></div><pre><code></code></pre></div>' +
+      '<textarea class="code-input" aria-hidden="true"></textarea>';
+    widget.querySelector("code").textContent = text;
+    widget.querySelector(".code-input").addEventListener("input", (event) => {
+      fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation, prompt: "CODE-WIDGET-TOUCHED " + event.target.value }) });
+    });
+    p.replaceWith(widget);
   }
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -244,13 +271,7 @@
       : ids ? data.reply + " (" + lines[lines.length - 1] + ")" : data.reply;
     const p = bubble(false, "");
     const code = params.get("code") === "1";
-    if (code) {
-      const widget = document.createElement("div");
-      widget.innerHTML = '<div><span>JSON</span><button type="button">Copiar</button></div>' +
-        "<pre><code></code></pre>";
-      widget.querySelector("code").textContent = lines[lines.length - 1];
-      p.replaceWith(widget);
-    }
+    if (code) codeWidget(p, lines[lines.length - 1]);
     for (let i = 0; !code && i < reply.length; i += 5) {
       p.textContent = reply.slice(0, i + 5);
       await sleep(chunkMs);

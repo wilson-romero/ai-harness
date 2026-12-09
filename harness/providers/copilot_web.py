@@ -47,6 +47,7 @@ from dataclasses import dataclass
 
 from playwright.async_api import BrowserContext, ElementHandle, Locator, Page
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from harness.browser.edge import SHUTDOWN_S, EdgeLauncher
 from harness.browser.login import recorded_ready_path
@@ -119,6 +120,7 @@ NOT_READY_READ_S = 1.0  # at most, for what the page showed when it was not read
 STATE_PERSIST_S = 3.0  # a sign-in or guest page must stay that long (redirects pass through)
 SETTLE_S = 2.0  # the page's element count unchanged that long before typing
 RESUBMIT_AFTER_S = 4.0  # nothing left the editor and no turn was added: the key press was lost
+DUMP_S = 5.0  # at most this long for the structure dump after a step before sending timed out
 # D13: right before the key press, how long the page may take to be ready to send (the editor
 # holding the prompt, the send control shown and enabled); and after it, how long a question
 # may take to show on the page once the editor no longer holds the prompt as typed (a slow
@@ -922,8 +924,13 @@ class CopilotWebProvider:
                 raise ProviderUncertain(turn.uncertain_reason(exc)) from None
             if is_target_gone(exc):
                 raise ProviderError("the Edge window was closed before the prompt was sent") from None
+            step = f" while {turn.step}" if turn.step else ""
+            dump = (f"; what the page is made of there is in {turn.dump} in the copilot folder "
+                    "of the data folder (structure only, no text of the page)"
+                    if turn.dump else "")
             raise ProviderError(
-                f"the browser failed before the prompt was sent ({type(exc).__name__})"
+                f"the browser failed{step} before the prompt was sent ({type(exc).__name__})"
+                f"; nothing was sent{dump}"
             ) from None
         except Exception as exc:
             if turn.sent:
@@ -1032,6 +1039,10 @@ class _Turn:
         self.bound = request.remote_ref is not None
         self.bound_id: str | None = None
         self.stage = "before sending"
+        # Before sending: the step under way, and the structure dump written when it timed
+        # out, both named by the error (nothing was sent).
+        self.step: str | None = None
+        self.dump: str | None = None
         # The fast end of this question (D3): only in a mode it was measured in (review
         # 2026-11-28, finding 1a), and never again in this question once it was early (1b).
         fast = self.speed.fast_end
@@ -1087,20 +1098,28 @@ class _Turn:
         # The turns shown now, by identity: after sending, only an unmarked one is new.
         await users.evaluate_all(MARK_SEEN_JS, True)
         await assistants.evaluate_all(MARK_SEEN_JS, False)
-        composer = self.locators.composer.resolve(page).first
-        expected = editor_length(self.request.prompt)
-        with timings.phase("type"):
-            near = await buttons_near(page, composer) if self.plan.learning else None
-            await self.put_prompt(page, composer, expected)
-            if near is not None:
-                # Without a measurement: a button that typing showed or enabled by the editor
-                # sends; with none, Enter does (both as the probe's discovery decides).
-                button = await send_button(page, composer, near)
-                if button is not None:
-                    self.locators = self.locators.model_copy(
-                        update={"send_with": "button", "send": button})
-        with timings.phase("send"):
-            await self.send(composer)
+        try:
+            composer = await self.find_composer(page)
+            expected = editor_length(self.request.prompt)
+            with timings.phase("type"):
+                self.step = "focusing the message box"
+                near = await buttons_near(page, composer) if self.plan.learning else None
+                self.step = "typing the prompt"
+                await self.put_prompt(page, composer, expected)
+                if near is not None:
+                    # Without a measurement: a button that typing showed or enabled by the
+                    # editor sends; with none, Enter does (as the probe's discovery decides).
+                    button = await send_button(page, composer, near)
+                    if button is not None:
+                        self.locators = self.locators.model_copy(
+                            update={"send_with": "button", "send": button})
+            with timings.phase("send"):
+                self.step = "pressing send"
+                await self.send(composer)
+        except PlaywrightTimeoutError:
+            if not self.sent:
+                await self.dump_before_sending(page)
+            raise
         while True:
             self.stage = "while waiting for the answer"
             text, cut = await self.await_reply(page, composer, users, last_user, assistants)
@@ -1499,6 +1518,34 @@ class _Turn:
                 f"the remote conversation has {extra} more turn(s) than the harness completed; "
                 "an uncertain request may have reached it (it stays uncertain and was not resent)"
             )
+
+    async def find_composer(self, page: Page) -> Locator:
+        """The message box to type into. Without a measurement, the editor rule names it again
+        right now (a reply shown since the page loaded, such as a code viewer with its own
+        text box, is never it); when it names none within the ready timeout, nothing is typed
+        and nothing was sent."""
+        self.step = "finding the message box"
+        if not self.plan.learning:
+            return self.locators.composer.resolve(page).first
+        until = min(self.deadline, time.monotonic() + self.settings.copilot_ready_timeout_s)
+        while True:
+            composer = await learn_composer(page)
+            if composer is not None:
+                self.locators = self.locators.model_copy(update={"composer": composer})
+                return composer.resolve(page).first
+            if time.monotonic() >= until:
+                raise ProviderError("no message box was found on the Copilot page (only boxes "
+                                    "inside the conversation); nothing was sent. Ask again")
+            await asyncio.sleep(POLL_S)
+
+    async def dump_before_sending(self, page: Page) -> None:
+        """A step before sending timed out: the structure dump, as for an unrecognised
+        question (structure only, no text of the page). Never hides the error."""
+        lines = [line for line in self.request.prompt.splitlines() if line.strip()]
+        with contextlib.suppress(Exception):
+            self.dump = await asyncio.wait_for(write_diagnosis(
+                page, self.settings.data_dir, self.request.prompt,
+                lines[-1] if lines else "", None), timeout=DUMP_S)
 
     async def put_prompt(self, page: Page, composer: Locator, expected: int) -> None:
         for _ in range(2):  # a page that resets its editor while loading gets one more fill
