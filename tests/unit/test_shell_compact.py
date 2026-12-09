@@ -1,0 +1,79 @@
+"""tui-messages: the concise full screen shows one short line per step and folds the
+harness's narration of a turn into its details; it never shortens or hides an alert."""
+
+from __future__ import annotations
+
+import pytest
+
+from harness.shell.compact import DETAILS, KEEP, SHORT, Compactor
+
+LOOP = "loop 01a25c71-aaaa-bbbb-cccc-000000000000"
+PLAN = "01a25c73-aaaa-bbbb-cccc-000000000000"
+
+
+def _turn() -> Compactor:
+    compactor = Compactor()
+    compactor.start_turn(100.0)
+    return compactor
+
+
+def test_a_turn_of_two_reads_is_two_short_lines_a_send_and_a_footer():
+    c = _turn()
+    assert c.harness(f"{LOOP}: turn 1 of 5: the question, with the catalogue",
+                     now=100).how == DETAILS
+    assert c.harness("plan: 2 steps: workspace.read calc.py; workspace.read test_calc.py; "
+                     "folded: /detail 11 shows it whole once this command ends",
+                     now=100).how == DETAILS
+    assert c.harness(f"running plan: {PLAN}, 2 step(s), every one a read", now=100).how \
+        == DETAILS
+    assert c.foreign() == DETAILS  # the canonical steps under it
+    assert c.foreign() == KEEP  # and nothing after them
+    first = c.harness("step 1 of 2 (read_calc): workspace.read completed in 1 ms, 123 bytes, "
+                      "0 credential(s) redacted", now=101)
+    assert (first.how, first.short, first.warn) == (SHORT, "+ read calc.py (123 bytes)", False)
+    second = c.harness("step 2 of 2 (t): workspace.read completed in 0 ms, 9 bytes, "
+                       "2 credential(s) redacted", now=101)
+    assert second.short == "+ read test_calc.py (9 bytes), 2 credential(s) redacted"
+    assert second.warn  # a redaction is never hidden
+    sent = c.harness("sending to copilot_web: turn 2 of 5, 1454 characters, 2 result(s); the "
+                     "rules", now=102)
+    assert sent.short == "! sent 2 results to copilot_web (1454 characters)"
+    assert c.harness(f"{LOOP}: the reply holds no plan; it is the answer", now=110).how \
+        == DETAILS
+    end = c.harness(f"{LOOP}: completed (answer) after 2 send(s) to copilot_web", now=114)
+    assert end.short == "copilot_web · 2 sends · 14 s"
+
+
+def test_the_provider_outside_the_machine_is_said_once_per_session_in_short():
+    c = _turn()
+    line = (f"{LOOP}: from here on, what the reads return goes to copilot_web, a provider "
+            "outside this machine; each turn is one line here")
+    first = c.harness(line, now=1, session="s1")
+    assert first.how == SHORT and first.warn
+    assert first.short == "! reads and command output are sent to copilot_web"
+    assert c.harness(line, now=2, session="s1").how == DETAILS
+    assert c.harness(line, now=3, session="s2").how == SHORT  # a new session: said again
+
+
+@pytest.mark.parametrize("line", [
+    "error: step 1 of 1 (e): workspace.edit failed: the old lines are not in the file",
+    "warning: 2 credential(s) redacted",
+    "interrupted: step 1 of 2 (a): workspace.read interrupted: Ctrl+C",
+    "step 1 of 2 (a): workspace.read not run: the plan stopped",
+    f"{LOOP}: completed (limit) after 5 send(s) to mock",
+    "plan: the reply holds no plan; it is the answer, and nothing was run",
+    "Edit approval requested",
+    "anything else the harness says",
+])
+def test_alerts_refusals_and_unknown_lines_are_shown_as_they_are(line):
+    assert _turn().harness(line, now=0).how == KEEP
+
+
+def test_only_a_completed_plan_of_reads_is_a_shorter_outcome():
+    c = _turn()
+    done = (f"plan: {PLAN} completed: 2 of 2 step(s); the results go back to mock in the next "
+            "turn; that turn is one line here when it goes")
+    assert c.outcome(done, done=True) == "plan completed: 2 of 2 step(s); the results go to mock"
+    assert c.outcome(done, done=False) is None
+    assert c.outcome("written: step 1 of 1 (e): workspace.edit src/app.py, sha256 ab, 1 bytes",
+                     done=True) is None

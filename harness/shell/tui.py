@@ -110,7 +110,8 @@ from harness.shell.render import (
     row_text,
     rows_of_plain_text,
 )
-from harness.shell import spacing
+from harness.shell import output, spacing
+from harness.shell.compact import DETAILS, SHORT, Compactor
 from harness.shell.clipboard import Clipboard
 from harness.shell.clipboard import deliver as deliver_copy
 from harness.shell.palette import ROLES
@@ -274,8 +275,8 @@ def plain(text: str, style: str = "") -> Content:
 CORE_CALLS = frozenset({
     "bind_completion", "bind_state", "close_approval", "copy_shown", "exit", "open_approval",
     "open_session_picker",
-    "set_ready", "set_working", "show_approval_header", "show_folded", "show_outcome",
-    "show_panel", "show_rows",
+    "set_ready", "set_working", "show_approval_header", "show_details", "show_folded",
+    "show_outcome", "show_panel", "show_rows",
 })
 
 
@@ -313,6 +314,8 @@ class TuiTerminal:
         self._approval: tuple[str, list[str], list[str], list[str]] | None = None
         self._label: str | None = None  # the provider just asked: the title of its reply
         self._conversation: Any = None
+        # tui-messages: the concise style's short lines and its per-turn details.
+        self._compactor = Compactor()
 
     # -- set up -----------------------------------------------------------------------------
 
@@ -373,12 +376,50 @@ class TuiTerminal:
         # The provider's name titles the foreign text that follows its answer; a harness
         # line in between (a warning of the request) does not use it up (collapsible-blocks).
         label = self._label
-        if any(_is_foreign(row) for row in rows):
+        foreign = any(_is_foreign(row) for row in rows)
+        if rows and self._concise():
+            # tui-messages: narration goes whole to the turn's details; a short line, when
+            # there is one, is shown instead. Anything not recognised is shown as it is.
+            if foreign:
+                if self._compactor.foreign() == DETAILS:
+                    self._post("show_details", rows)
+                    return
+            else:
+                route = self._compactor.harness("\n".join(row_text(row) for row in rows),
+                                                now=time.monotonic(), session=self._session())
+                if route.how == DETAILS or route.how == SHORT:
+                    self._post("show_details", rows)
+                    if route.how == SHORT:
+                        style = HARNESS_WARNING if route.warn else HARNESS
+                        self._post("show_rows", [[(style, route.short)]], label)
+                    return
+        if foreign:
             self._label = None
         self._post("show_rows", rows, label)
 
+    def _concise(self) -> bool:
+        """Whether the conversation's output style is concise (loop-prompt-economy D6): the
+        style this screen shows as one short line per step (tui-messages). Any doubt shows
+        everything as it is."""
+        style = getattr(self._conversation, "_output_style", None)
+        try:
+            return callable(style) and style() == output.CONCISE
+        except Exception:  # noqa: BLE001 - display only: never stop the conversation
+            return False
+
+    def _session(self) -> str:
+        return str(getattr(self._conversation, "_session_id", ""))
+
     def show_outcome(self, rows: list[Row], state: str) -> None:
-        """What became of an approval (outcome-always-visible): a block of its own."""
+        """What became of an approval (outcome-always-visible): a block of its own. In the
+        concise style a completed plan of reads says it in fewer words, still as an outcome
+        with its state; the whole line goes to the turn's details (tui-messages)."""
+        if self._concise():
+            short = self._compactor.outcome("\n".join(row_text(row) for row in rows),
+                                            done=state == DONE)
+            if short is not None:
+                self._post("show_details", rows)
+                rows = [[(HARNESS, short)]]
         self._post("show_outcome", rows, state)
 
     def copy_shown(self, which: str) -> None:
@@ -510,6 +551,7 @@ class TuiTerminal:
                 if kind == "sessions":
                     self._offer_sessions()
                     continue
+                self._compactor.start_turn(time.monotonic())
                 return text
         finally:
             self._disarm("line")
@@ -804,6 +846,31 @@ class NoticeBlock(FoldBlock):
         if not hidden:
             return content
         return Content.assemble(content, "\n", (hidden_footer(hidden), CHROME))
+
+
+class DetailsBlock(NoticeBlock):
+    """tui-messages: the narration of one turn in the concise style (the loop's turns, the
+    plan's canonical steps and hash, what each send said), word for word, folded to one line
+    by default. Opened, it shows its rows as they came: harness rows plain, foreign rows
+    behind their gutter."""
+
+    def __init__(self, rows: list[Row], *, preview: int,
+                 height_of: HeightOf | None = None) -> None:
+        super().__init__(rows, kind=DETAIL, preview=preview, height_of=height_of)
+        self.who = "details"
+
+    @property
+    def toggleable(self) -> bool:
+        return True  # one line of details still opens
+
+    def add_rows(self, rows: list[Row]) -> None:
+        self.rows = self.rows + rows
+        self.long = folds_by_default(self.rows, self.preview, self.height_of)
+        self._show()
+
+    def summary(self) -> Content:
+        return chrome_line(CLOSED, f"details ({plural(self.total, 'line')})", "",
+                           foreign=False)
 
 
 class OutcomeBlock(FoldBlock):
@@ -2441,6 +2508,20 @@ class HarnessApp(App[int]):
         turn.add(block)
         self._follow()
 
+    def show_details(self, rows: list[Row]) -> None:
+        """tui-messages: the harness's narration of a turn, whole, in the one details block of
+        that turn: folded to one line until the person opens it (ctrl+o, enter, a click)."""
+        turn = self._turn()
+        block = next((item for item in turn.items if isinstance(item, DetailsBlock)), None)
+        if block is None:
+            turn.add(DetailsBlock(rows, preview=self._preview(),
+                                  height_of=self._height_of(False)))
+        else:
+            block.add_rows(rows)
+            if turn.closed:
+                turn.refresh_summary()
+        self._follow()
+
     def show_outcome(self, rows: list[Row], state: str) -> None:
         """What became of an approval (outcome-always-visible): a block of its own, never
         folded and never joined to the block of the box's notice, and the pane goes to its
@@ -2690,7 +2771,7 @@ class HarnessApp(App[int]):
             working.display = False
             return
         seconds = int(time.monotonic() - self._started)
-        working.update(plain(f"{self._working}: thinking ({seconds} s), ctrl+c interrupts"))
+        working.update(plain(f"{self._working} · thinking {seconds} s · ctrl+c stops"))
         working.display = True
 
     def push_screen(self, *args, **kwargs):  # type: ignore[override]
