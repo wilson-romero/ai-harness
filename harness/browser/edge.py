@@ -35,6 +35,12 @@ DROPPED_DEFAULT_ARGS = (
     "--disable-component-update",
     "--disable-background-networking",
     "--disable-infobars",
+    # Owner's decision of 2026-12-09: the extensions the person installs in the dedicated
+    # profile run there too (a password manager holding the passkey of the sign-in). Nothing
+    # is installed by the harness; an extension can read and change the pages of this
+    # browser, like in any Edge, so only what the person trusts belongs in this profile.
+    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",
 )
 # Bounds for putting the browser away. With background networking on (above), Edge took
 # 9.6 s to close once a page had been open a few seconds (2026-11-25, macOS arm64, Edge 158;

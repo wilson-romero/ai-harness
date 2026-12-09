@@ -80,6 +80,11 @@ from harness.providers.copilot_defaults import (
     Learned,
     buttons_near,
     send_button,
+    is_question,
+    question_shown,
+    shows_action_row,
+    text_amount,
+    write_diagnosis,
     default_measurement,
     learn_composer,
     learn_reference,
@@ -136,6 +141,13 @@ MODE_REREAD_S = 5.0  # bound on reading the mode again after the answer
 # (change copilot-turn-speed, D2): the back-and-forth of a conversation. After a longer pause a
 # reload costs little next to the pause, and the page may have changed in ways it does not show.
 REUSE_MAX_IDLE_S = 120.0
+# Without a measurement, a reply that shows its action row (copy, ratings) ends after its text
+# has not changed this long, instead of the whole built-in window.
+ACTION_ROW_WINDOW_S = 3.0
+# The page was still on a sign-in host (a redirect right after signing in) when the wait ran
+# out: the sign-in had not finished.
+SIGN_IN_FINISHING = (". The Edge window was still finishing the sign-in (on a sign-in page); "
+                     "wait until Copilot shows its chat and ask again")
 # Without a measurement, the page never showed a message box in time: what a person can do.
 NO_EDITOR_ADVICE = (". Copilot's message box was not found on the page. Ask again; if it keeps "
                     "happening, run `ai-harness login`, check in the Edge window that Copilot "
@@ -939,6 +951,7 @@ class _Turn:
         # No measurement and a new conversation: the person's question shows the turns.
         self.learn_turns = plan.learning and request.remote_ref is None
         self.url_at_send = ""
+        self.text_at_send: int | None = None  # characters of page text, without a measurement
         self.request = request
         self.on_sent = on_sent
         self.events = events
@@ -1331,7 +1344,8 @@ class _Turn:
                     f"(HARNESS_COPILOT_READY_TIMEOUT_S is {self.settings.copilot_ready_timeout_s:g} s, "
                     "within HARNESS_REQUEST_TIMEOUT_S); nothing was sent; "
                     + await self.not_ready_seen(page, state, waited_since, ready_by)
-                    + (NO_EDITOR_ADVICE if self.plan.learning else "")
+                    + (SIGN_IN_FINISHING if host_of(page.url).startswith("login.")
+                       else NO_EDITOR_ADVICE if self.plan.learning else "")
                 )
                 raise self.gave_up
             await asyncio.sleep(STATE_POLL_S)
@@ -1441,6 +1455,8 @@ class _Turn:
             self.on_mode(self.confirmed_mode)  # the mode this attempt confirmed (finding 5)
         self.stage = "while sending"
         self.url_at_send = composer.page.url
+        if self.plan.learning:
+            self.text_at_send = await text_amount(composer.page)
         self.sent = True
         self.on_sent()  # just before the key press: a failure during it counts as sent
         await self.submit(composer)
@@ -1561,11 +1577,15 @@ class _Turn:
         turn: ElementHandle | None = None
         while True:
             if self.remaining() <= 0:
+                if self.learn_turns and new_user is None:  # nothing recognised: say what was seen
+                    raise ProviderUncertain(await self.unrecognised(page))
                 raise ProviderUncertain(
                     "the answer did not finish before the deadline (HARNESS_REQUEST_TIMEOUT_S)"
                 )
             self.try_bind(page)
-            if self.learn_turns:
+            # Learned only while the turn locators (a known variant's, or learned before) find
+            # nothing: they are tried first.
+            if self.learn_turns and new_user is None and not await users.count():
                 learned = await learn_turns(page, self.request.prompt, self.typed_into)
                 if learned is not None:
                     self.learn_turns = False
@@ -1582,6 +1602,9 @@ class _Turn:
             if new_user is None or not await users.evaluate_all(IS_NEW_USER_JS,
                                                                 [last_user, new_user]):
                 new_user = await _new_user_turn(users, last_user)
+                if new_user is not None and self.plan.learning and not await is_question(
+                        page, self.request.prompt, new_user):
+                    new_user = None  # a turn, but not the one just sent
             if turn is not None and (new_user is None or not await assistants.evaluate_all(
                     IS_ANSWER_JS, [new_user, turn])):
                 with contextlib.suppress(PlaywrightError):
@@ -1629,7 +1652,14 @@ class _Turn:
                     )
                     await self.submit(composer)
                     pressed_at = time.monotonic()
+                elif (not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S
+                      and self.plan.learning and await question_shown(page, self.request.prompt)):
+                    # The question is on the page, its reply not yet: the request's deadline
+                    # governs from here, not the recognition window.
+                    confirmed = True
                 elif not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S:
+                    if self.plan.learning:
+                        raise ProviderUncertain(await self.unrecognised(page))
                     raise ProviderUncertain(
                         f"no question appeared on the page within {USER_TURN_WAIT_S:g} s of "
                         "sending, and what the page shows does not prove the prompt stayed "
@@ -1650,6 +1680,10 @@ class _Turn:
                 end = None
                 if text.strip() and stable and await self.signal_met(page, composer, turn):
                     end = "window"
+                elif (self.plan.learning and text.strip()
+                      and time.monotonic() - since >= ACTION_ROW_WINDOW_S
+                      and await shows_action_row(page, turn)):
+                    end = "window"  # the reply's action row, then a shorter quiet window
                 elif (text.strip() and done_since is not None
                       and time.monotonic() - max(done_since, since) >= confirm_s):
                     end = "signal"
@@ -1731,6 +1765,31 @@ class _Turn:
             send_ok = loc.send is None or await loc.send.resolve(page).first.is_visible()
             return send_ok and await composer.is_editable()
         return True  # text_stable: the stability window is the signal
+
+    async def unrecognised(self, page: Page) -> str:
+        """Without a measurement, the question was sent and not recognised on the page: what
+        the person can do. Never resent."""
+        seen = ""
+        try:
+            grown = await text_amount(page) - (self.text_at_send or 0)
+            # More new text than the whole question could show: an answer is there.
+            if self.text_at_send is not None and grown > len("".join(self.request.prompt.split())):
+                seen = "New text appeared on the page after sending, so Copilot probably answered. "
+        except PlaywrightError:
+            pass
+        lines = [line for line in self.request.prompt.splitlines() if line.strip()]
+        try:
+            name = await write_diagnosis(page, self.settings.data_dir, self.request.prompt,
+                                         lines[-1] if lines else "", self.typed_into)
+        except Exception:  # noqa: BLE001 - a diagnosis that fails never hides the outcome
+            name = None
+        report = (f"what the page is made of there is in {name} in the copilot folder of the "
+                  "data folder (structure only, no text of the page); attach it to a report"
+                  if name else "to report it, attach the file that `ai-harness copilot "
+                  "structure` writes (structure only, no text of the page)")
+        return (f"{seen}The harness could not recognise your question on the Copilot page, so "
+                "the answer was not read here; it is in the Edge window. It was not sent again. "
+                f"{report[0].upper()}{report[1:]}")
 
     def use_page_controls(self) -> None:
         """From now on in this question: built-in values and controls found on the page."""

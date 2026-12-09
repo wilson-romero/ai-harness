@@ -7,7 +7,19 @@
   button appears only once something is typed (Enter sends too). The first send files the
   question under /chat/conversation/<id>, and its title shows in the history list on the left.
   Query parameters:
-    chunk_ms=N delay between reply chunks (default 40)
+    chunk_ms=N   delay between reply chunks (default 40)
+    clamp=css    a question shows collapsed: each line a paragraph, cut by CSS after a few
+                 lines, with an expand chevron (the whole text stays in the page)
+    clamp=prefix the same, but the page holds only the first 200 characters and an ellipsis
+    echo=0       the sent question is not shown at all (negative control)
+    shadow=1     the chat (editor, thread, buttons) lives inside an open shadow root
+    ids=1        the question's text and the reply carry the test ids a known variant uses
+                 (chatQuestion > article > chatOutput; lastChatMessage > markdown-reply), the
+                 history gets five entries titled by the question's first 50 characters, each
+                 with a 1-pixel copy, and the reply repeats the person's last line
+    reply_delay_ms=N  the reply's first text comes N ms after the question shows
+  With clamp, a reply is followed by its action row (four icon buttons) and, under the last
+  one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
 <html lang="es">
 <head>
@@ -22,6 +34,9 @@
   .bubble.mine { background: #eef; }
   textarea { width: 32rem; min-height: 3rem; }
   .send[hidden] { display: none; }
+  .mine { align-self: flex-end; }
+  .clamp { max-height: 3.6em; overflow: hidden; }
+  .spacer { height: 150vh; }
 </style>
 </head>
 <body>
@@ -38,6 +53,7 @@
 <main>
   <div class="picker"><button type="button" class="picker-button">Automático</button></div>
   <section class="thread"></section>
+  <div class="spacer"></div>
   <div class="composer">
     <textarea class="box" placeholder="Enviar un mensaje a Copilot"></textarea>
     <div class="tools">
@@ -51,14 +67,94 @@
 (() => {
   const params = new URLSearchParams(location.search);
   const chunkMs = Number(params.get("chunk_ms") || 40);
-  const thread = document.querySelector(".thread");
-  const box = document.querySelector(".box");
-  const send = document.querySelector(".send");
+  // shadow=1: the whole chat lives inside an open shadow root, as a web component would.
+  let root = document;
+  if (params.get("shadow") === "1") {
+    const shell = document.createElement("chat-shell");
+    document.body.appendChild(shell);
+    root = shell.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = document.querySelector("style").textContent;
+    root.append(style, document.querySelector("main"));
+  }
+  const thread = root.querySelector(".thread");
+  const box = root.querySelector(".box");
+  const send = root.querySelector(".send");
   const titles = document.querySelector(".history");
+  const clamp = params.get("clamp");
+  const ids = params.get("ids") === "1";
   let conversation = null;
   let busy = false;
 
+  function question(text) {
+    if (!clamp) return bubble(true, text);
+    const wrap = document.createElement("div");
+    wrap.className = "bubble mine";
+    const box = document.createElement("div");
+    box.className = "clamp";
+    const shown = clamp === "prefix" ? text.slice(0, 200) + "\u2026" : text;
+    for (const line of shown.split("\n")) {
+      const p = document.createElement("p");
+      // Spaces re-flowed, and nothing between two paragraphs: the page's text runs the lines
+      // together.
+      p.textContent = line.replace(/ /g, "  ");
+      box.appendChild(p);
+    }
+    const chevron = document.createElement("button");
+    chevron.type = "button";
+    chevron.className = "chevron";
+    chevron.setAttribute("aria-label", "Expandir");
+    chevron.textContent = "v";
+    if (!ids) {
+      wrap.append(box, chevron);
+      thread.appendChild(wrap);
+      return;
+    }
+    box.dataset.testid = "chatOutput";
+    const article = document.createElement("div");
+    article.setAttribute("role", "article");
+    article.append(box, chevron);
+    const holder = document.createElement("div");
+    holder.dataset.testid = "chatQuestion";
+    holder.appendChild(article);
+    const turn = document.createElement("div");
+    turn.appendChild(holder);
+    thread.appendChild(turn);
+  }
+  function buttons(cls, labels) {
+    const row = document.createElement("div");
+    row.className = cls;
+    for (const label of labels) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      row.appendChild(b);
+    }
+    thread.appendChild(row);
+  }
+  function endOfReply(last) {
+    if (!clamp) return;
+    buttons("actions", ["Copiar", "Me gusta", "No me gusta", "Mas"]);
+    if (!last) return;
+    for (const old of root.querySelectorAll(".chips")) old.remove();
+    buttons("chips", ["Ayudame a redactar un correo", "Busca informacion sobre un tema",
+                      "Crea una imagen"]);
+  }
+
   function bubble(mine, text) {
+    if (ids && !mine) {
+      for (const old of root.querySelectorAll('[data-testid="lastChatMessage"]')) delete old.dataset.testid;
+      const last = document.createElement("div");
+      last.dataset.testid = "lastChatMessage";
+      const reply = document.createElement("div");
+      reply.dataset.testid = "markdown-reply";
+      const p = document.createElement("p");
+      p.textContent = text;
+      reply.appendChild(p);
+      last.appendChild(reply);
+      thread.appendChild(last);
+      return p;
+    }
     const wrap = document.createElement("div");
     wrap.className = mine ? "bubble mine" : "bubble";
     const p = document.createElement("p");
@@ -74,7 +170,12 @@
     const response = await fetch("/api/conversation/" + match[1]);
     if (!response.ok) return;
     conversation = match[1];
-    for (const turn of (await response.json()).turns) bubble(turn.role === "user", turn.text);
+    const turns = (await response.json()).turns;
+    turns.forEach((turn, i) => {
+      if (turn.role === "user") { question(turn.text); return; }
+      bubble(false, turn.text);
+      endOfReply(i === turns.length - 1);
+    });
   }
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -84,7 +185,8 @@
     busy = true;
     box.value = "";
     showSend();
-    bubble(true, prompt);
+    for (const old of root.querySelectorAll(".chips")) old.remove();
+    if (params.get("echo") !== "0") question(prompt);
     const response = await fetch("/api/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -94,16 +196,27 @@
     if (!conversation) {
       const title = document.createElement("li");
       title.innerHTML = '<a href="#" class="history-link"></a>';
-      title.firstChild.textContent = prompt;  // the real list titles a chat by its question
+      title.firstChild.textContent = prompt.slice(0, 40);  // a chat is titled by its question
       titles.prepend(title);
+      for (let n = 0; ids && n < 5; n++) {  // earlier attempts, titled the same way
+        const entry = document.createElement("li");
+        entry.innerHTML = '<a href="#" class="history-link"><span></span>' +
+          '<span style="position:absolute;width:1px;height:1px;overflow:hidden"></span></a>';
+        for (const span of entry.querySelectorAll("span")) span.textContent = prompt.slice(0, 50);
+        titles.prepend(entry);
+      }
     }
     conversation = data.conversation;
     window.history.replaceState(null, "", "/chat/conversation/" + conversation + location.search);
+    await sleep(Number(params.get("reply_delay_ms") || 0));
+    const lines = prompt.split("\n").filter((line) => line.trim());
+    const reply = ids ? data.reply + " (" + lines[lines.length - 1] + ")" : data.reply;
     const p = bubble(false, "");
-    for (let i = 0; i < data.reply.length; i += 5) {
-      p.textContent = data.reply.slice(0, i + 5);
+    for (let i = 0; i < reply.length; i += 5) {
+      p.textContent = reply.slice(0, i + 5);
       await sleep(chunkMs);
     }
+    endOfReply(true);
     busy = false;
   }
 
