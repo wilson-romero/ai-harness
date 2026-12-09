@@ -267,7 +267,22 @@ La segunda memoria es una carpeta de notas Markdown (un vault de Obsidian con la
 
 **Aviso: lo que el modelo lee del vault viaja al proveedor**, sin preguntar. Con Copilot, sale de tu equipo.
 
-Se enciende con dos variables, antes de arrancar `chat` (cambia la ruta y el nombre del equipo por los tuyos):
+### Configurar la memoria (asistente)
+
+1. Fuera de la conversación, ejecuta:
+
+   ```sh
+   ai-harness setup
+   ```
+
+   Pregunta la carpeta del vault (puedes pegarla con comillas; Enter la salta), el nombre corto de este equipo, si cada turno se guarda en el vault y el proyecto por defecto. Al final guarda tus respuestas en `settings.toml` y hace una comprobación que no envía nada: PASS o FAIL, con el arreglo de cada FAIL.
+2. Abre `ai-harness` como siempre. La primera línea de memoria dice `memory: on (vault …, machine …)`; si dice `memory: off`, vuelve al paso 1.
+
+`ai-harness setup --show` muestra los valores y de dónde sale cada uno; `ai-harness setup --check` repite solo la comprobación. Dentro de la conversación, `/setup` te recuerda esta orden.
+
+### Con variables de entorno
+
+También se enciende con dos variables, antes de arrancar `chat` (cambia la ruta y el nombre del equipo por los tuyos); una variable siempre gana al fichero:
 
 ```sh
 export HARNESS_VAULT_ROOT="$HOME/ruta/al/vault"
@@ -1063,6 +1078,9 @@ Por variables de entorno (ver `.env.example`):
 | Variable | Por defecto | Para qué |
 |---|---|---|
 | `HARNESS_DATA_DIR` | `./data` | Dónde viven SQLite, los bloqueos, la clave de los HMAC de MCP (`keys/`), los logs de stderr de los servidores MCP (`logs/mcp/`) y, con Copilot, el perfil dedicado de Edge (`edge-profile/`) y `copilot/`. En macOS y Linux, lo que el harness crea ahí (la carpeta y las que le falten por encima, la base y sus `-wal`/`-shm`, `locks/` y sus ficheros, `copilot/login.json`) es solo de su dueño (`0700`/`0600`); lo que ya existía conserva sus permisos. En Windows esos modos no se usan: lo creado hereda los permisos de la carpeta y el harness no fija ninguna ACL. Debe ser un **disco local**: en una unidad de red los bloqueos de fichero no son fiables. No puede estar dentro de `HARNESS_VAULT_ROOT`. |
+| `settings.toml` | (no existe) | Fichero de cada usuario que escribe `ai-harness setup`: en macOS `~/Library/Application Support/ai-harness/settings.toml`, en Windows `%LOCALAPPDATA%\ai-harness\settings.toml`, en Linux `~/.config/ai-harness/settings.toml`. Claves: `vault_root`, `memory_machine`, `memory_capture`, `default_project`, `permission_mode`, `data_dir`; cada una rellena su variable (`HARNESS_VAULT_ROOT`, `HARNESS_MEMORY_MACHINE`, `HARNESS_MEMORY_CAPTURE`, `HARNESS_PROJECT`, `HARNESS_PERMISSION_MODE`, `HARNESS_DATA_DIR`) solo si no está definida: la variable siempre gana. Si no se puede leer, un aviso y se sigue sin él. Nunca guarda contraseñas ni tokens. |
+| `HARNESS_CONFIG_DIR` | la carpeta de configuración del usuario | Ruta **absoluta** de la carpeta de `settings.toml`. Sirve para pruebas. |
+| `HARNESS_PROJECT` | (vacía) | Proyecto por defecto de una conversación nueva sin `--project`, solo con vault. Si su carpeta no existe en `projects/`, los turnos no se guardan y la apertura lo dice. |
 | `HARNESS_PROVIDER` | `copilot_web` | Proveedor de las sesiones nuevas: `copilot_web` (el modelo real) o `mock` (modelo de prueba sintético, para desarrollar y para los tests). |
 | `HARNESS_REQUEST_TIMEOUT_S` | `120` | Plazo de cada pregunta. Con Copilot cubre todo: esperar el navegador, arrancarlo, enviar y recibir la respuesta. La sonda propone un valor. |
 | `HARNESS_DEEP_REQUEST_TIMEOUT_S` | el triple de `HARNESS_REQUEST_TIMEOUT_S` | Plazo de una pregunta en modo `deep` (`/mode deep`, `ask --mode deep`), que razona antes de responder. No puede ser menor que `HARNESS_REQUEST_TIMEOUT_S`. Los estados no cambian: `timeout` si vence antes de enviar, `uncertain` después, sin reenvío. El triple es una cota sin medir: la sonda no envía en `deep`. Un paso de Skill conserva su propio plazo. |

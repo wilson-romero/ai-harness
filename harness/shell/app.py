@@ -16,6 +16,7 @@ from harness.config import Settings
 from harness.core.errors import HarnessError, UsageError
 from harness.core.service import SessionService, parse_session_id
 from harness.memory.config import (
+    VAULT_ROOT_ENV,
     ensure_data_dir_outside_vault,
     load_memory_settings,
 )
@@ -131,6 +132,7 @@ def interrupts_to(conversation: Conversation) -> Iterator[None]:
         signal.signal(signal.SIGINT, previous)
 
 
+DEFAULT_PROJECT_ENV = "HARNESS_PROJECT"
 Runner = Callable[[Conversation, Coroutine[Any, Any, int]], int]
 
 
@@ -145,6 +147,10 @@ def run_chat(args: argparse.Namespace, terminal: ConversationTerminal | None = N
         parse_session_id(args.session)
         if args.project is not None or args.name is not None:
             raise UsageError("--project and --name are for a new session, not with --session")
+    if args.session is None and args.project is None and os.environ.get(VAULT_ROOT_ENV):
+        # The default project of the settings file (`ai-harness setup`) or the environment,
+        # only with a vault: without one there is no project memory to send.
+        args.project = (os.environ.get(DEFAULT_PROJECT_ENV) or "").strip() or None
     if args.project is not None:
         validate_project_slug(args.project)
     settings = Settings.from_env(os.environ)

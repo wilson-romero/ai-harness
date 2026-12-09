@@ -58,7 +58,7 @@ def test_slash_lists_every_command_of_the_one_table_with_its_summary():
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    ("/s", ["/status", "/sessions", "/skill "]),
+    ("/s", ["/status", "/setup", "/sessions", "/skill "]),  # setup-assistant: /setup
     ("/sk", ["/skill "]),
     ("/nada", []),
 ])

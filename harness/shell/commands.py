@@ -81,6 +81,9 @@ BOX = Option("--box", TEXT, "every plan of this question asks the box, even read
 TABLE: tuple[CommandSpec, ...] = (
     CommandSpec("help", 0, 0, "/help", "this list"),
     CommandSpec("status", 0, 0, "/status", "session, project, provider and last request"),
+    # setup-assistant: typed in full only, so `/se` still means `/sessions`.
+    CommandSpec("setup", 0, 0, "/setup", "how to set up the second memory",
+                full_name_only=True),
     CommandSpec("new", 0, None, "/new [--project SLUG] [NAME]", "switch to a new session",
                 positional=(PROJECT_OR_NAME, TEXT),
                 options=(Option("--project", PROJECT, "the project whose memory is sent"),),
