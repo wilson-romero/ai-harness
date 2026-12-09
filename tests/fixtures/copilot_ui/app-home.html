@@ -23,6 +23,8 @@
     remount=1    with keep: once a reply ends, the last turn removed is put back above the
                  others as new elements, as scrolling up does
     short=1      every reply is the single character "4"
+    code=1       the reply is a code block widget holding the person's last line: a header
+                 with the language in capitals ("JSON") and a copy button, then pre > code
   With clamp, a reply is followed by its action row (four icon buttons) and, under the last
   one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
@@ -241,7 +243,15 @@
     const reply = params.get("short") === "1" ? "4"
       : ids ? data.reply + " (" + lines[lines.length - 1] + ")" : data.reply;
     const p = bubble(false, "");
-    for (let i = 0; i < reply.length; i += 5) {
+    const code = params.get("code") === "1";
+    if (code) {
+      const widget = document.createElement("div");
+      widget.innerHTML = '<div><span>JSON</span><button type="button">Copiar</button></div>' +
+        "<pre><code></code></pre>";
+      widget.querySelector("code").textContent = lines[lines.length - 1];
+      p.replaceWith(widget);
+    }
+    for (let i = 0; !code && i < reply.length; i += 5) {
       p.textContent = reply.slice(0, i + 5);
       await sleep(chunkMs);
     }
