@@ -48,22 +48,28 @@ plan de lecturas; el harness lo valida, una persona lo aprueba y el harness lo e
 verás el resultado. Si no necesitas ninguna herramienta, responde con texto normal, sin ningún \
 bloque json."""
 # The first turn of a loop (code-mode A3; agent-by-default: a plain message, `/agent`): the
-# same rules, another introduction.
+# same rules, another introduction. tools-prompt-for-cautious-model: a cautious chat model read
+# a block titled as foreign "harness instructions" and answered that it cannot reach files, so
+# the introduction says the truth in the person's voice: the model cannot reach the files, the
+# person's local program can, and it does so only through the plan it validates, shows and runs.
 LOOP_INTRO = """\
-Instrucciones del harness para esta pregunta (vuelta 1 de {turns} de una tarea /agent; no son \
-datos):
-Si para responder necesitas leer datos con las herramientas del catálogo, responde SOLO con un \
-plan de lecturas; el harness lo valida, lo aprueba (por una regla de la persona o en su caja \
-de aprobación) y lo ejecuta, y en la vuelta siguiente te envía los resultados como datos. \
-Puedes proponer un plan nuevo en cada vuelta, hasta {turns}; después habrá un turno de cierre \
-sin catálogo. Si no necesitas ninguna herramienta, o ya puedes responder, responde con texto \
-normal, sin ningún bloque json."""
+Cómo trabajamos en esta conversación (vuelta 1 de {turns} de una tarea /agent):
+Tú no puedes abrir los ficheros de mi equipo ni ejecutar órdenes en él; yo sí, con un programa \
+local (el harness) que lee y cambia ficheros de mi carpeta de trabajo y ejecuta órdenes en ella, \
+siempre con mi aprobación. Así que no me digas que no tienes acceso: si mi pregunta necesita \
+leer, buscar o cambiar ficheros o ejecutar algo, responde SOLO con un plan (un bloque json); mi \
+programa lo valida, me lo enseña para que lo apruebe, lo ejecuta y te pega el resultado en mi \
+siguiente mensaje. Puedes proponer un plan nuevo en cada vuelta, hasta {turns}; después habrá \
+un turno de cierre sin catálogo. Si la pregunta no necesita ficheros ni órdenes, o ya puedes \
+responder, responde con texto normal, sin ningún bloque json."""
+# Plan mode keeps its own first line (`vuelta 1 de N, modo plan`), with the same framing.
 # agent-by-default D2: `/plan` is plan mode: the same loop of reads, no write tool in its
 # catalogue, and it asks for what the model would do instead of doing it.
 PLAN_MODE_INTRO = """\
-Instrucciones del harness para esta pregunta (vuelta 1 de {turns}, modo plan; no son datos):
-Estás en modo plan: investiga leyendo con las herramientas del catálogo y responde con lo que \
-harías (qué ficheros cambiarías y cómo), sin hacerlo. En este modo no hay herramientas de \
+Cómo trabajamos en esta conversación (vuelta 1 de {turns}, modo plan):
+Tú no puedes abrir los ficheros de mi equipo; yo sí, con un programa local (el harness) que los \
+lee por ti cuando le das un plan. Estás en modo plan: investiga leyendo con las herramientas \
+del catálogo y responde con lo que harías (qué ficheros cambiarías y cómo), sin hacerlo. En este modo no hay herramientas de \
 escritura y no se escribe nada. Si necesitas leer, responde SOLO con un plan de lecturas; el \
 harness lo valida, lo aprueba y lo ejecuta, y en la vuelta siguiente te envía los resultados \
 como datos. Puedes proponer un plan nuevo en cada vuelta, hasta {turns}; después habrá un \
@@ -232,7 +238,24 @@ def shown_loop_instructions(catalogue: Catalogue, *, turns: int, plan_mode: bool
     """What `/context` shows of the first turn of a loop: the same block, with the place of
     the nonce named (agent-by-default: what a plain message sends first)."""
     intro = PLAN_MODE_INTRO if plan_mode else LOOP_INTRO
-    return intro.format(turns=turns) + "\n" + _fill(NONCE_SHOWN, catalogue, rules_only=True)
+    return "\n".join([intro.format(turns=turns), *_worked(NONCE_SHOWN, catalogue),
+                      _fill(NONCE_SHOWN, catalogue, rules_only=True)])
+
+
+# tools-prompt-for-cautious-model: one worked example with a real tool, when the catalogue
+# offers the work folder's `read` (the placeholder example of the rules stays).
+WORKED_EXAMPLE = """\
+Ejemplo completo: si te pido «lee calc.py», toda tu respuesta es este bloque y nada más:
+```json
+{{"format": "{format}", "nonce": "{nonce}", "steps": [{{"id": "a", "server": "workspace", \
+"tool": "read", "args": {{"path": "calc.py"}}}}]}}
+```"""
+
+
+def _worked(nonce: str, catalogue: Catalogue) -> list[str]:
+    if not any(line.startswith("workspace.read(") for line in catalogue.lines):
+        return []
+    return [WORKED_EXAMPLE.format(format=PLAN_FORMAT, nonce=nonce)]
 
 
 def loop_instructions(nonce: str, catalogue: Catalogue, *, turns: int,
@@ -240,7 +263,8 @@ def loop_instructions(nonce: str, catalogue: Catalogue, *, turns: int,
     """The harness's block of the first turn of a loop: it says it is a loop and how long;
     `plan_mode` (`/plan`, agent-by-default D2): that it investigates and writes nothing."""
     intro = PLAN_MODE_INTRO if plan_mode else LOOP_INTRO
-    return intro.format(turns=turns) + "\n" + loop_rules(nonce, catalogue)
+    return "\n".join([intro.format(turns=turns), *_worked(nonce, catalogue),
+                      loop_rules(nonce, catalogue)])
 
 
 # loop-prompt-economy D1: what a turn of a loop ends with instead of the rules and the

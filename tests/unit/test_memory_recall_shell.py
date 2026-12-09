@@ -25,7 +25,7 @@ from tests.workspace_support import builder
 ENV = {"HARNESS_MEMORY_MACHINE": "equipo-demo"}
 NO_LIST = LoadedConfig(None)
 STYLE = "Responde siempre en español, en máximo tres líneas, y termina con la palabra LISTO"
-INTRO = "Instrucciones del harness para esta pregunta (vuelta 1 de"
+INTRO = "Cómo trabajamos en esta conversación (vuelta 1 de"
 READ_APP = {"id": "a", "server": "workspace", "tool": "read", "args": {"path": "src/app.py"}}
 WRITE_TODO = {"id": "w", "server": "workspace", "tool": "write",
               "args": {"path": "docs/todo.md", "lines": ["# Pendiente"]}}

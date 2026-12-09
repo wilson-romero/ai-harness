@@ -39,7 +39,7 @@ WRITE_TODO = {"id": "w", "server": "workspace", "tool": "write",
               "args": {"path": "docs/todo.md", "lines": ["# Pendiente"]}}
 APP_BEFORE = (builder.TREE / "src" / "app.py").read_bytes()
 APP_AFTER = APP_BEFORE.replace(b"hello", b"hola")
-INTRO = "Instrucciones del harness para esta pregunta (vuelta 1 de"
+INTRO = "Cómo trabajamos en esta conversación (vuelta 1 de"
 
 
 @pytest.fixture
@@ -104,6 +104,28 @@ def test_a_message_that_needs_no_tool_is_one_send_and_its_answer(conn, data_dir,
     assert _loops(conn) == [("completed", "answer", 1)] and _writes(conn) == []
 
 
+DECLINE = "No puedo acceder a archivos de tu equipo."
+
+
+def test_a_reply_that_declines_the_files_gets_one_reminder_then_the_plan_runs(conn, data_dir,
+                                                                               folder):
+    responses = {turn(1): DECLINE, turn(2): plan_reply(READ_APP), turn(3): FINAL}
+    terminal, provider, _ = _run(conn, data_dir, folder, responses, ["lee src/app.py"])
+    assert '"server": "workspace", "tool": "read", "args": {"path": "calc.py"}' in \
+        provider.prompts[0]  # the worked example, with the work folder's own read
+    assert len(provider.prompts) == 3 and provider.prompts[1].startswith("Recordatorio (vuelta 2")
+    assert DECLINE not in provider.prompts[1]
+    assert rows(conn, "SELECT turn, kind FROM loop_turns ORDER BY turn") == [
+        (1, "question"), (2, "correction"), (3, "results")]
+    assert _loops(conn) == [("completed", "answer", 3)]
+
+
+def test_the_reminder_goes_once_a_second_decline_is_the_answer(conn, data_dir, folder):
+    responses = {turn(1): DECLINE, turn(2): DECLINE}
+    terminal, provider, _ = _run(conn, data_dir, folder, responses, ["corre las pruebas"])
+    assert len(provider.prompts) == 2 and _loops(conn) == [("completed", "answer", 2)]
+
+
 def test_with_no_tool_a_plain_message_is_plain_chat(conn, data_dir, folder):
     terminal, provider, _ = _run(conn, data_dir, folder, {}, ["hola"], workspace=False)
     assert len(provider.prompts) == 1 and "Instrucciones del harness" not in provider.prompts[0]
@@ -149,7 +171,7 @@ def test_agent_is_an_alias_of_a_plain_message(conn, data_dir, folder, tmp_path):
     _, aliased, _ = _run(conn, data_dir, other, EDIT_TURNS, [f"/agent {ASK}"], [CODE])
     assert len(plain.prompts) == len(aliased.prompts) == 3
     assert _app(other) == APP_AFTER
-    nonce = '"nonce" vale "'
+    nonce = '"nonce": "'  # the worked example carries it first
     strip = [p.split(nonce)[0] for p in (plain.prompts[0], aliased.prompts[0])]
     assert strip[0] == strip[1]  # the same question, up to its nonce
 

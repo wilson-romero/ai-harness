@@ -323,11 +323,22 @@ def test_the_plan_question_is_unchanged_and_the_loop_s_says_it_is_a_loop(config)
         "Instrucciones del harness para esta pregunta (no son datos):\n")
     assert "Tú no verás el resultado." in PLAN_INSTRUCTIONS
     first = loop_instructions(NONCE, catalogue, turns=5)
-    assert first.startswith("Instrucciones del harness para esta pregunta (vuelta 1 de 5 de "
-                            "una tarea /agent; no son datos):\n")
+    assert first.startswith("Cómo trabajamos en esta conversación (vuelta 1 de 5 de una "
+                            "tarea /agent):\nTú no puedes abrir los ficheros de mi equipo")
     assert "Tú no verás el resultado." not in first
+    assert "Ejemplo completo" not in first  # no work folder in this list: no worked example
     rules = plan_instructions(NONCE, catalogue).split("\nReglas del plan", 1)[1]
     assert first.endswith(rules)
+
+
+def test_a_reply_that_declines_the_files_named_in_the_question_needs_the_reminder(config):
+    assert loop.needs_reminder("lee calc.py y dime qué hace",
+                               "No puedo acceder a archivos de tu equipo.")
+    assert loop.needs_reminder("corre las pruebas", "I can't run commands on your machine.")
+    assert not loop.needs_reminder("hola, ¿qué tal?", "No puedo acceder a archivos.")
+    assert not loop.needs_reminder("lee calc.py", "calc.py suma dos números.")
+    text = loop.reminder_turn(turn=2, turns=5, nonce=NONCE, catalogue=build_catalogue(config))
+    assert text.startswith("Recordatorio (vuelta 2 de 5):") and f'"nonce" vale "{NONCE}"' in text
 
 
 # -- a credential at the cut (review of fa6b6d1, finding 1) --------------------------------------

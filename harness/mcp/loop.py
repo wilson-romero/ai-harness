@@ -89,6 +89,32 @@ CLOSING_ASK = ("Responde con texto normal, sin ningún bloque json: resume lo qu
                "lo que muestran los resultados, y lo que queda pendiente.")
 
 
+# tools-prompt-for-cautious-model: a reply that says the model cannot reach files or run
+# commands, to a question that names a file or asks to read, change or run something, gets ONE
+# short reminder of the protocol (it uses the loop's one correction, so it never repeats).
+REMINDER_NOTICE = """\
+Recordatorio (vuelta {turn} de {turns}): no hace falta que tú abras mis ficheros ni ejecutes \
+nada; lo hace mi programa local, con mi aprobación. Si mi pregunta necesita leer, buscar o \
+cambiar ficheros o ejecutar una orden, responde SOLO con el bloque json del plan, con las \
+reglas y el catálogo de abajo; te pegaré el resultado en mi siguiente mensaje. Si de verdad no \
+hace falta, responde con texto normal."""
+_CANNOT = re.compile(
+    r"\b(?:no\s+(?:puedo|tengo|dispongo|me\s+es\s+posible|es\s+posible|cuento\s+con)"
+    r"|cannot|can't|can\u2019t|unable\s+to|(?:don't|don\u2019t|do\s+not)\s+have)"
+    r"\W+(?:\w+\W+){0,4}?(?:acceso|acceder|abrir|leer|ejecutar|correr|access|open|read|run"
+    r"|execute)", re.IGNORECASE)
+_WORKSPACE_ASK = re.compile(
+    r"\b[\w-]+\.[A-Za-z][A-Za-z0-9]{0,7}\b|\b(?:lee|leer|abre|busca|edita|cambia|corre|"
+    r"ejecuta|ejecutar|pruebas|fichero|ficheros|archivo|archivos|carpeta|read|open|run|tests?"
+    r"|files?)\b", re.IGNORECASE)
+
+
+def needs_reminder(question: str, reply: str) -> bool:
+    """Whether a reply with no plan is the model declining the files the question asks
+    about: then the loop reminds it of the protocol once (`reminder_turn`)."""
+    return bool(_CANNOT.search(reply)) and bool(_WORKSPACE_ASK.search(question))
+
+
 class TurnTooLarge(UsageError):
     """A turn whose text would pass TURN_SEND_MAX_CHARS: it is never sent."""
 
@@ -377,6 +403,18 @@ def correction_turn(refusal: Refusal, *, turn: int, turns: int, nonce: str,
     text = "\n".join([
         CORRECTION_NOTICE.format(turn=turn, turns=turns, **_reason(refusal)),
         *([refusal.hint] if refusal.hint else []),  # its server's fixed text
+        *_reminded(preferences, retraction),
+        loop_rules(nonce, catalogue),
+    ])
+    return _checked(text)
+
+
+def reminder_turn(*, turn: int, turns: int, nonce: str, catalogue: Catalogue,
+                  preferences: int = 0, retraction: str | None = None) -> str:
+    """The one reminder a loop allows, after a reply that declined the files: the protocol in
+    short, then the grammar and the catalogue with a new nonce. Nothing of the reply goes."""
+    text = "\n".join([
+        REMINDER_NOTICE.format(turn=turn, turns=turns),
         *_reminded(preferences, retraction),
         loop_rules(nonce, catalogue),
     ])
