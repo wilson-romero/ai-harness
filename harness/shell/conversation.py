@@ -62,6 +62,7 @@ from harness.mcp.plan_flow import (
     withdraw_pending_interrupt,
 )
 from harness.mcp.plan_prompt import PlanUnavailable, build_catalogue, shown_instructions
+from harness.mcp.rules_memory import RulesMemory, every_question
 from harness.memory.config import MemorySettings, ensure_data_dir_outside_vault
 from harness.memory.context import ProjectContext, build_context, new_nonce
 from harness.memory.paths import PROJECTS_DIR, is_safe_name, resolve_project, validate_project_slug
@@ -423,6 +424,9 @@ class Conversation:
         # loop-prompt-economy D3: what was shown folded, by number: (summary, text, markdown).
         self._details: dict[int, tuple[str, str, bool]] = {}
         self._detail_count = 0
+        # rules-once-per-conversation: the rules and catalogue each chat thread already holds,
+        # for this process only; `/rules full` makes the next question send them whole.
+        self._rules = RulesMemory()
         # memory-capture D11: the codes of a capture not written that were already said (each
         # one once per run), and the vault path of the last capture written.
         self._capture_said: set[str] = set()
@@ -1494,12 +1498,18 @@ class Conversation:
             attachment=attachment,
             recall=self._recall,
         )
-        if isinstance(self._terminal, StyledTerminal):
-            async with self._terminal.working(self._deps.provider_name):
+        try:
+            if isinstance(self._terminal, StyledTerminal):
+                async with self._terminal.working(self._deps.provider_name):
+                    response = await ask
+            else:
+                self._say("waiting for the provider (Ctrl+C interrupts)")
                 response = await ask
-        else:
-            self._say("waiting for the provider (Ctrl+C interrupts)")
-            response = await ask
+        except BaseException:
+            self._rules.forget(self._session_id)  # the thread's state is not known
+            raise
+        if response.status is not RequestStatus.COMPLETED:
+            self._rules.forget(self._session_id)
         for warning in response.warnings:
             self._say(f"warning: {warning}")
         if response.status is RequestStatus.COMPLETED and response.text is not None:
@@ -1533,6 +1543,15 @@ class Conversation:
                  is None and self._environ().get(output.OUTPUT_ENV, "").strip()
                  else "the default")
         return f"{style} ({where})"
+
+    def _cmd_rules(self, *words: str) -> None:
+        """rules-once-per-conversation: `/rules full`: the next question sends the agent's
+        rules and catalogue whole, whatever the thread holds. Nothing is sent now."""
+        if words != ("full",):
+            raise UsageError("/rules takes full")
+        self._rules.force_full()
+        self._say("rules: the next question sends the rules and the catalogue whole; nothing "
+                  "was sent")
 
     def _cmd_output(self, *words: str) -> None:
         """loop-prompt-economy D6: show or set what this session's conversation shows of its
@@ -1997,6 +2016,7 @@ class Conversation:
         provider = self._deps.provider
         loop = loop_settings(environ, self._permission)  # a wrong value: stop here
         auto_read_setting(environ)  # the same
+        every_question(environ)  # the same
         if not loop.allows(provider.name):
             if required:
                 raise UsageError(
@@ -2046,6 +2066,7 @@ class Conversation:
             # next message (the command is refused while the agent works).
             # `--box` asks every box whatever the mode (independent review of #104).
             permission=permission.ASK if plan_mode or box else self._permission,
+            rules_memory=self._rules,
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True

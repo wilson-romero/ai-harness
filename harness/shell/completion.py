@@ -33,6 +33,8 @@ from harness.shell.commands import (
     CAPTURE_WORDS,
     CURATE,
     CURATE_WORDS,
+    RULES,
+    RULES_WORDS,
     RECALL,
     RECALL_WORDS,
     NOTE_TYPE,
@@ -329,6 +331,12 @@ def _for(takes: str | None, spec: CommandSpec, start: int, word: str, args: list
             return NONE
         items = [Item(w, "summarise the closed sessions now", MODE_ITEM)
                  for w in CURATE_WORDS]
+        return Suggestions(start, word, tuple(rank(word, items)))
+    if takes == RULES:  # rules-once-per-conversation: /rules full
+        if args:
+            return NONE
+        items = [Item(w, "send the rules whole with the next question", MODE_ITEM)
+                 for w in RULES_WORDS]
         return Suggestions(start, word, tuple(rank(word, items)))
     if takes == NOTE_TYPE:  # memory-remember: /remember --type
         items = [Item(f"{kind} ", "note type", MODE_ITEM) for kind in NOTE_TYPES]

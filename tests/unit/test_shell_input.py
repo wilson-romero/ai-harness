@@ -24,6 +24,7 @@ TEMPLATES = ["/new {}", "/new --project {}", "/resume {}", "/memory {}", "/skill
              "/recall {}",  # memory-recall
              "/capture {}",  # memory-capture
              "/curate {}",  # memory-curator, slice D2
+             "/rules {}",  # rules-once-per-conversation
              "/copy {}"]  # shell-tui D7, revised 2026-11-30
 
 

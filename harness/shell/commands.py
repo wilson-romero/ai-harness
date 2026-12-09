@@ -38,6 +38,8 @@ CAPTURE = "capture"  # /capture: on or off (memory-capture D10)
 CAPTURE_WORDS: tuple[str, ...] = ("on", "off")
 CURATE = "curate"  # /curate: now (memory-curator D12, slice D2)
 CURATE_WORDS: tuple[str, ...] = ("now",)
+RULES = "rules"  # /rules: full (rules-once-per-conversation)
+RULES_WORDS: tuple[str, ...] = ("full",)
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 PERMISSION = "permission"  # /permissions: one of PERMISSION_MODES (permission-modes)
@@ -176,6 +178,11 @@ TABLE: tuple[CommandSpec, ...] = (
     # loop-prompt-economy D6: how much of its own work the conversation shows; display only.
     CommandSpec("output", 0, 1, f"/output [{'|'.join(OUTPUT_STYLES)}]",
                 "what this session shows of its work (nothing is sent)", positional=(OUTPUT,)),
+    # rules-once-per-conversation: the agent's rules go whole once per chat thread; this
+    # makes the next question send them whole again. Nothing is sent now.
+    CommandSpec("rules", 1, 1, "/rules full",
+                "the next question sends the agent's rules and tool list whole (nothing is "
+                "sent now)", positional=(RULES,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
     # permission-modes: how much of the agent's work asks a box; for this process only.

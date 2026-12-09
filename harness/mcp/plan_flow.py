@@ -193,6 +193,9 @@ class PlanSetting:
     # permission-modes: the person's mode (`workspace.permission.MODES`), handed to the
     # writers of the agent's plans only; `ask` keeps a box for every change and command.
     permission: str = "ask"
+    # rules-once-per-conversation: the conversation's memory of the rules each chat thread
+    # holds (`rules_memory.RulesMemory`); None: every question sends them whole, as before.
+    rules_memory: object | None = None
 
 
 def results_shown_whole(setting: PlanSetting, servers) -> bool:
