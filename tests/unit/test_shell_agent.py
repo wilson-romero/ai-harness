@@ -824,6 +824,8 @@ def test_a_loop_left_running_is_marked_interrupted_and_never_resumed(conn, data_
     assert re.search(r"loop: completed \(answer\), 1 send\(s\), done in \d+ s\n"
                      r"workspace: -\n"  # workspace-tools B2
                      r"memory: 0 preference\(s\), start 0 B, project 0 note\(s\) in the last question\n"
+                     # setup-assistant: /status says memory is off without a vault.
+                     r"memory: off — run \"ai-harness setup\" to turn on the second memory\n"
                      r"attachment: -\n"
                      r"> <end of input>\nend of input: leaving the conversation$", terminal.text)
 

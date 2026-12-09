@@ -167,6 +167,11 @@ AGENT_OFF = ("the agent is off for {provider} ({env}); plain messages go as plai
              "/agent is refused")
 BLANK_PROVIDERS = ("{env} is set but blank, which means no provider; unset it to let the "
                    "agent run for every provider")
+# setup-assistant: said at the opening and in /status when no vault is configured.
+MEMORY_OFF = 'memory: off — run "ai-harness setup" to turn on the second memory'
+SETUP_SAID = ('setup: leave the conversation (/exit) and run "ai-harness setup" in the '
+              'terminal; it asks a few questions and saves your settings')
+
 # memory-recall A.11 (design, «Problema conocido»): said after /new when the session starts
 # without a work folder, so that a message going as plain chat is no surprise.
 NO_FOLDER = ("this session has no work folder: a message goes as plain chat unless another "
@@ -578,6 +583,7 @@ class Conversation:
                     # memory-curator D3: after the `memory:` lines, before the first prompt.
                     self._curate()
                     self._launch_workspace()
+                    self._memory_off_line()
                     await self._lines()
                 else:
                     self._say("interrupted: the provider was still opening; nothing was asked. "
@@ -881,7 +887,10 @@ class Conversation:
             columns = self._deps.columns()
             status = self._status_line()
             rule = "-" * min(max(columns, MIN_COLUMNS) - 1, len(status))
-            self._emit(harness_rows([status], columns, STATUS) + harness_rows([rule], columns))
+            # setup-assistant: memory off goes under the rule, where the fold never hides it.
+            off = [MEMORY_OFF] if self._vault_settings() is None else []
+            self._emit(harness_rows([status], columns, STATUS) + harness_rows([rule], columns)
+                       + harness_rows(off, columns))
             self._say("\n".join(STYLED_HINT))
             self._model_line()
             self._say_output_problem()
@@ -909,8 +918,10 @@ class Conversation:
         """memory-recall D8: once, at the opening, when a vault is configured: what of it
         goes to the provider without asking, and how to stop it; cut B: also what the model
         searches or reads in it with memory.search and memory.read."""
-        if self._vault_settings() is None:
-            return
+        memory = self._vault_settings()
+        if memory is None:
+            return  # said after the workspace line (`_memory_off_line`)
+        self._say(self._memory_on(memory))
         name = terminal_safe(self._deps.provider.name)
         said = (f"memory: what the vault holds (preferences, start block, project notes and "
                 f"what the model searches or reads in it) goes to {name} without asking; "
@@ -920,6 +931,20 @@ class Conversation:
         self._say(said)
         self._say(f"memory: {self._capture_shown()}")
         self._say(f"memory: {self._curation_shown()}")
+
+    def _memory_off_line(self) -> None:
+        """setup-assistant: one line at the opening when no vault is configured, last (the
+        full screen says it under its header rule instead)."""
+        if not isinstance(self._terminal, StyledTerminal) and self._vault_settings() is None:
+            self._say(MEMORY_OFF)
+
+    def _memory_on(self, memory: MemorySettings) -> str:
+        """One line: the vault folder's name (never its full path) and the machine name."""
+        from harness.memory.remember import MACHINE_ENV
+
+        machine = (self._environ().get(MACHINE_ENV) or "").strip() or "not set"
+        return (f"memory: on (vault {terminal_safe(memory.vault_root.name)}, machine "
+                f"{terminal_safe(machine)})")
 
     def _capture_shown(self) -> str:
         """memory-capture D10: whether each completed turn is written to the vault, and how
@@ -1419,6 +1444,9 @@ class Conversation:
     def _cmd_help(self) -> None:
         self._say(HELP)
 
+    def _cmd_setup(self) -> None:
+        self._say(SETUP_SAID)
+
     def _output_shown(self) -> str:
         session = self._service.require_session(str(self._session_id))
         style = self._output_style()
@@ -1502,6 +1530,7 @@ class Conversation:
               if holds_results(self._deps.conn, session.session_id) else []),
             f"memory: {panel.memory}",
             *(f"  {line}" for line in panel.memory_notes),
+            self._memory_on(vault) if (vault := self._vault_settings()) else MEMORY_OFF,
             *(f"  {terminal_safe(note)}" for note in panel.notes),
             "attachment: " + (self._attachment[0] if self._attachment else "-"),
         ]))

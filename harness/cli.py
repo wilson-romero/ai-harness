@@ -10,7 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness import user_settings
+from harness import settings_file, user_settings
 from harness.config import Settings
 from harness.core.answer_style import with_notice
 from harness.core.contracts import RequestStatus, Session
@@ -143,6 +143,13 @@ def build_parser(prog: str = "main.py") -> argparse.ArgumentParser:
                           help="feedback (the default), user, reference or project")
     remember.add_argument("--project", default=None,
                           help="tag the note with this project (default: no project)")
+    setup = commands.add_parser(
+        "setup", help="set up the second memory step by step (writes the settings file)")
+    setup_only = setup.add_mutually_exclusive_group()
+    setup_only.add_argument("--show", action="store_true",
+                            help="print the effective values and where each comes from")
+    setup_only.add_argument("--check", action="store_true",
+                            help="only the self-check of the memory; sends nothing")
     add_skill_parser(commands)
     add_mcp_parser(commands)
     add_plan_parser(commands)  # code-mode slice 2
@@ -175,8 +182,14 @@ def main(argv: Sequence[str] | None = None, prog: str = "main.py") -> int:
         raw = ["chat"]  # at a console, the program alone opens the conversation (D1)
     args = build_parser(prog).parse_args(raw)
     try:
-        # Without HARNESS_DATA_DIR, the default data folder, for the time of this command only.
-        with user_settings.applied(os.environ, user_settings.home_folder()):
+        if args.command == "setup":  # reads the environment and the file as they are
+            from harness.setup_assistant import run_setup
+
+            return run_setup(show_only=args.show, check_only=args.check, environ=os.environ)
+        # The settings file fills the unset variables, then, without HARNESS_DATA_DIR, the
+        # default data folder: both for the time of this command only, for every command.
+        with (settings_file.applied(os.environ, _warn),
+              user_settings.applied(os.environ, user_settings.home_folder())):
             return _run(args)
     except UsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -187,6 +200,10 @@ def main(argv: Sequence[str] | None = None, prog: str = "main.py") -> int:
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         return EXIT_INTERRUPTED
+
+
+def _warn(line: str) -> None:
+    print(line, file=sys.stderr)
 
 
 def _run(args: argparse.Namespace) -> int:

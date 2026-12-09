@@ -298,7 +298,9 @@ async def test_the_full_screen_says_the_launch_folder(tmp_path, folder):
     data_dir.mkdir()
     tui = Tui(data_dir, Recording({}), environ={}, mcp_config=lambda: NO_LIST,
               launch_folder=folder.root)
-    async with tui.app.run_test(size=(100, 30)) as pilot:
+    # setup-assistant: the opening has one more row (memory off), so two more rows of screen
+    # keep the launch line out of the fold.
+    async with tui.app.run_test(size=(100, 32)) as pilot:
         await tui.until(pilot, lambda: LAUNCH in tui.text())
         await tui.until(pilot, lambda: "demo-alpha" in tui.side())
         await tui.ready(pilot)

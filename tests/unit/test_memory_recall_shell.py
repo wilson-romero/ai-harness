@@ -451,9 +451,21 @@ def test_the_opening_says_the_vault_goes_to_the_provider_once(conn, data_dir, va
     assert "(mock is synthetic: nothing leaves this machine)" not in real
 
 
-def test_without_a_vault_the_opening_says_nothing_of_memory(conn, data_dir):
-    text, _ = converse(conn, data_dir, None, [])
+def test_without_a_vault_the_opening_says_memory_is_off_in_one_line(conn, data_dir):
+    """setup-assistant: was silence without a vault; now one line that names the assistant,
+    also in /status."""
+    text, _ = converse(conn, data_dir, None, ["/status", "/setup"])
     assert "memory: what the vault holds" not in text
+    off = 'memory: off — run "ai-harness setup" to turn on the second memory'
+    assert text.count(off) == 2  # the opening and /status
+    assert 'run "ai-harness setup" in the terminal' in text
+
+
+def test_with_a_vault_the_opening_names_its_folder_and_the_machine(conn, data_dir, vault):
+    """setup-assistant: the vault folder's name, never its full path, and the machine."""
+    text, _ = converse(conn, data_dir, vault, [])
+    assert f"memory: on (vault {vault.name}, machine equipo-demo)" in text
+    assert str(vault) not in text
 
 
 def test_recall_off_holds_for_the_agent_and_for_plan(conn, data_dir, vault, folder):
