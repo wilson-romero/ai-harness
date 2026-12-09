@@ -117,3 +117,33 @@ async def test_the_full_screen_runs_a_bang_line(tmp_path, work):
         await tui.until(pilot, lambda: "exit 0 in" in tui.text())
         assert "| pantalla" in tui.text()
         await tui.send(pilot, "/exit")
+
+
+def _program(folder: Path, name: str) -> Path:
+    folder.mkdir(exist_ok=True)
+    found = folder / name
+    found.write_text("", encoding="utf-8")
+    found.chmod(0o755)
+    return found
+
+
+def test_the_shell_is_chosen_by_the_environment_not_the_platform(tmp_path):
+    """No spawning: fake programs in `tmp_path` and a synthetic environment."""
+    posix_shell = _program(tmp_path / "posix", "fake-shell")
+    windows = tmp_path / "windows"
+    powershell = _program(windows, "powershell.EXE")
+    cmd = _program(windows, "cmd.EXE")
+    only_cmd = tmp_path / "only-cmd"
+    cmd_only = _program(only_cmd, "cmd.EXE")
+    comspec = str(cmd)
+
+    assert bang.shell_argv("ls", {"PATH": str(windows), "SHELL": str(posix_shell)}) == (
+        str(posix_shell), "-c", "ls")
+    # Windows-style even where a terminal also sets SHELL: PowerShell wins.
+    assert bang.shell_argv("dir", {"PATH": str(windows), "PATHEXT": ".EXE", "COMSPEC": comspec,
+                                   "SHELL": str(posix_shell)}) == (
+        str(powershell), "-NoProfile", "-Command", "dir")
+    assert bang.shell_argv("dir", {"PATH": str(only_cmd), "PATHEXT": ".EXE",
+                                   "COMSPEC": comspec}) == (str(cmd_only), "/c", "dir")
+    assert bang.shell_argv("dir", {"PATH": str(tmp_path / "posix"), "COMSPEC": comspec}) == (
+        comspec, "/c", "dir")
