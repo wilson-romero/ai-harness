@@ -48,7 +48,7 @@ _RUN_OUTPUT = re.compile(r"step \d+ of \d+ \([^)\n]*\): workspace\.run output \(
 # The lines of a decided box's copy kept in its fold, after its title (tui-messages).
 BOX_KEPT = {"Edit approval requested": ("file:", "bytes:"),
             "Write approval requested": ("file:", "bytes:"),
-            "Run approval requested": ("source:",)}
+            "Run approval requested": ("auto:", "source:")}  # auto: permission-modes
 _NARRATION = ("running plan: ", "plan sha256: ",
               "note: this conversation now holds what the reads returned")
 

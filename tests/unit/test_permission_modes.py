@@ -321,3 +321,30 @@ def test_the_loop_says_its_cap_of_20_in_edits(conn, data_dir, folder):
     assert "vuelta 1 de 20" in provider.prompts[0]
     assert "at most 20 turns" in terminal.text
     assert rows(conn, "SELECT max_turns FROM loop_runs") == [(20,)]
+
+
+# -- the compact full screen (concise style) -----------------------------------------------------
+
+
+@pytest.mark.parametrize("line", [
+    "edits: writing without a box: src/app.py (edit, +1 -1 lines)",
+    "auto: running without a box: python mark.py (this is a convenience, not a control)",
+    "run: auto (no box); starting python mark.py in ., 120 s at most",
+    "permissions: auto: the agent's file changes and commands inside the work folder run "
+    "without a box; for this conversation only, nothing was sent",
+    "plan: p1: one command; permission mode auto: it runs without a box unless the harness "
+    "counts it as dangerous (then its own box, like /run)",
+])
+def test_the_compact_screen_keeps_the_lines_of_the_modes(line):
+    from harness.shell.compact import KEEP, Compactor
+
+    assert Compactor().harness(line, now=0.0).how == KEEP
+
+
+def test_a_folded_run_box_keeps_why_auto_asked():
+    from harness.shell.compact import box_preview
+
+    box = ["Run approval requested",
+           "  auto:     asked although the permission mode is auto: it deletes (rm)",
+           "  warning:  x", "  source:   the model's plan"]
+    assert box_preview(box) == [0, 1, 3]
