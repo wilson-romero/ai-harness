@@ -78,6 +78,8 @@ from harness.mcp.loop import (
     TurnTooLarge,
     closing_turn,
     correction_turn,
+    needs_reminder,
+    reminder_turn,
     results_block,
     results_turn,
 )
@@ -622,6 +624,17 @@ class _Loop:
         # anything else (an answer, a refused plan) is shown whole, as before.
         show_reply(view, response.text, reading)
         last = turn.number >= self.loop.max_turns
+        if isinstance(reading, NoPlan) and turn.kind == "question" and not last \
+                and self.corrections < CORRECTIONS \
+                and needs_reminder(self.request.question, response.text):
+            # tools-prompt-for-cautious-model: the model declined the files the question
+            # names; the protocol goes back ONCE (the loop's one correction, a turn like any
+            # other), and a second reply with no plan is the answer.
+            self.corrections += 1
+            self.record.correction()
+            view.say(f"{self.tag}: the reply says it cannot reach the files; the protocol "
+                     "goes back once as a reminder")
+            return _Turn(turn.number + 1, "correction", new_nonce()), None, None, None
         if isinstance(reading, NoPlan):
             view.say(f"{self.tag}: the reply holds no plan; it is the answer")
             self.answer = response.text
@@ -770,6 +783,11 @@ class _Loop:
             if turn.kind == "correction":
                 self.full_sent = (turn.number, self.catalogue.text)
                 self.rules_note = " with the rules and the catalogue whole (correction)"
+                if refusal is None:  # a reminder of the protocol, not a refused plan
+                    return reminder_turn(turn=turn.number, turns=self.loop.max_turns,
+                                         nonce=turn.nonce, catalogue=self.catalogue,
+                                         preferences=self.preferences,
+                                         retraction=self.retraction)
                 return correction_turn(refusal, turn=turn.number, turns=self.loop.max_turns,
                                        nonce=turn.nonce, catalogue=self.catalogue,
                                        preferences=self.preferences,
