@@ -142,8 +142,25 @@ def test_the_shell_is_chosen_by_the_environment_not_the_platform(tmp_path):
     # Windows-style even where a terminal also sets SHELL: PowerShell wins.
     assert bang.shell_argv("dir", {"PATH": str(windows), "PATHEXT": ".EXE", "COMSPEC": comspec,
                                    "SHELL": str(posix_shell)}) == (
-        str(powershell), "-NoProfile", "-Command", "dir")
+        str(powershell), "-NoProfile", "-Command", bang.POWERSHELL_UTF8 + "dir")
     assert bang.shell_argv("dir", {"PATH": str(only_cmd), "PATHEXT": ".EXE",
                                    "COMSPEC": comspec}) == (str(cmd_only), "/c", "dir")
     assert bang.shell_argv("dir", {"PATH": str(tmp_path / "posix"), "COMSPEC": comspec}) == (
         comspec, "/c", "dir")
+
+
+@pytest.mark.parametrize(("typed", "command", "changed"), [
+    ("\ufeffpython -m pip", "python -m pip", 1),
+    (" \u00a0uv tool install pytest", "uv tool install pytest", 1),
+    ("py\u200bthon --version", "python --version", 1),
+    ("\u200epython\u202f-V", "python -V", 2),
+    ('python -c "print(1)"', 'python -c "print(1)"', 0),
+])
+def test_a_pasted_command_loses_its_invisible_characters(typed, command, changed):
+    assert bang.clean_command(typed) == (command, changed)
+
+
+def test_the_cleaning_is_said_only_when_something_changed(conn, data_dir, work):
+    terminal, _ = converse(conn, data_dir, work, ["!\u200becho limpio", "!echo normal"])
+    assert terminal.text.count("invisible character(s)") == 1
+    assert "ran !echo limpio: exit 0 in " in terminal.text

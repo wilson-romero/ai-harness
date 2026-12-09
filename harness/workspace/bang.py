@@ -11,12 +11,15 @@ caps and redaction of the output (`run.render`), the same allow-listed environme
 person's shell with the line as its one argument (POSIX `$SHELL -c`, else `/bin/sh -c`;
 Windows `powershell.exe -NoProfile -Command`, else `cmd.exe /c`; told apart by PATHEXT or
 COMSPEC in the environment, not by the platform's name), which `/run` refuses by name.
+PowerShell is first told to write UTF-8 (`POWERSHELL_UTF8`); any other output in a legacy code
+page is decoded by `run.decode_output`. The typed line is cleaned first (`clean_command`).
 """
 
 from __future__ import annotations
 
 import os
 import time
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -31,6 +34,37 @@ USAGE = ("usage: !COMMAND runs COMMAND at once with your own shell in the work f
          "no sandbox); its output is shown and goes to the provider with your next question")
 ONE_LINE = "a ! command is one line; nothing was run"
 SHOWN_MAX = 200
+# Windows PowerShell 5.1 writes to a pipe in the console's OEM code page (cp850 on a Spanish
+# system); this makes it write UTF-8 first. In try/catch: where it cannot be set, nothing is
+# printed and the person's command still runs. It does not change the exit code: that is still
+# PowerShell's (0, or 1 when the last statement failed), as without it.
+POWERSHELL_UTF8 = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; "
+
+
+def clean_command(text: str) -> tuple[str, int]:
+    """The typed command without what a paste can carry and the screen does not show, and how
+    many characters were removed or replaced. Format characters (category Cf: BOM, zero-width,
+    direction marks, soft hyphen) and control characters are removed, a tab and any other space
+    (no-break, narrow, figure; line and paragraph separators) become a plain space; then the
+    ends are stripped. Nothing visible, and no quoting, is touched."""
+    out, changed = [], 0
+    for char in text:
+        kind = unicodedata.category(char)
+        if char == " ":
+            out.append(char)
+        elif char == "\t" or kind in ("Zs", "Zl", "Zp"):
+            out.append(" ")
+            changed += 1
+        elif kind in ("Cf", "Cc"):
+            changed += 1
+        else:
+            out.append(char)
+    return "".join(out).strip(), changed
+
+
+def cleaned_notice(changed: int) -> str:
+    return (f"shell: removed or replaced {changed} invisible character(s) in the command "
+            "(a paste can carry them); it runs as shown")
 
 
 def shell_argv(text: str, environ: Mapping[str, str]) -> tuple[str, ...] | None:
@@ -47,7 +81,7 @@ def shell_argv(text: str, environ: Mapping[str, str]) -> tuple[str, ...] | None:
         for name, flags in (("powershell", ("-NoProfile", "-Command")), ("cmd", ("/c",))):
             hit = find_on_path(name, entries=entries, pathext=pathext)
             if hit is not None:
-                return (str(hit), *flags, text)
+                return (str(hit), *flags, POWERSHELL_UTF8 + text if name == "powershell" else text)
         if comspec and os.path.isabs(comspec) and os.path.isfile(comspec):
             return (comspec, "/c", text)
         return None
