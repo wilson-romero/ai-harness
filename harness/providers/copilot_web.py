@@ -273,18 +273,49 @@ REPLY_TEXT_JS = r"""
       return l.replace(/^(\s*)/, "$1\\");
     return l;
   };
+  // The exact text of a code block (review 2026-12-09: `innerText` drew a run of spaces as
+  // one where the viewer does not keep white space, and a no-break space is not JSON's):
+  // every text node as it is, a line break only where the DOM has one (a BR, or between
+  // block elements, as the measured viewer's one element per line), no-break spaces as
+  // spaces; controls and hidden elements left out. A raw copy the widget carries
+  // (RAW_CODE) is preferred when it holds the same characters but for white space.
+  const RAW_CODE = ["data-code", "data-clipboard-text", "data-copy-text"];
+  const codeText = (el, widget) => {
+    let s = "";
+    const go = (n) => {
+      if (n.nodeType === 3) { s += n.textContent; return; }
+      if (n.nodeType !== 1 || skip(n)) return;
+      if (n.tagName === "BR") { s += "\n"; return; }
+      const d = getComputedStyle(n).display;
+      const block = d !== "contents" && !d.startsWith("inline");
+      if (block && s && !s.endsWith("\n")) s += "\n";
+      for (const c of n.childNodes) go(c);
+      if (block && s && !s.endsWith("\n")) s += "\n";
+    };
+    for (const c of el.childNodes) go(c);
+    s = s.replace(/\u00a0/g, " ");
+    const bare = (t) => t.replace(/[\s\u00a0]+/g, "");
+    for (const holder of [el, ...(widget || el).querySelectorAll(RAW_CODE.map((a) => `[${a}]`).join(","))]) {
+      for (const a of RAW_CODE) {
+        const raw = holder.getAttribute(a);
+        if (raw && bare(raw) === bare(s)) return raw.replace(/\u00a0/g, " ").replace(/\r\n?/g, "\n");
+      }
+    }
+    return s;
+  };
   const codeBlock = (e) => {
     if (e.tagName === "PRE") {
       const code = e.querySelector("code") || e;
       const cls = [...code.classList, ...e.classList].find((c) => /^lang(uage)?-/.test(c)) || "";
-      return fence(cls.replace(/^lang(uage)?-/, ""), code.textContent);
+      return fence(cls.replace(/^lang(uage)?-/, ""), code.textContent.replace(/\u00a0/g, " "));
     }
-    if (e.matches("[role=textbox]")) return fence("", e.innerText || "");
+    if (e.matches("[role=textbox]")) return fence("", codeText(e, null));
     const boxes = e.querySelectorAll("[role=textbox]");
     const pres = boxes.length ? [] : e.querySelectorAll("pre");
     if (boxes.length + pres.length !== 1) return null;
     const box = boxes[0] || pres[0];
-    const code = () => boxes.length ? box.innerText || "" : (box.querySelector("code") || box).textContent;
+    const code = () => boxes.length ? codeText(box, e)
+      : (box.querySelector("code") || box).textContent.replace(/\u00a0/g, " ");
     let label = null;
     if (labelSelector) {
       for (const l of e.querySelectorAll(labelSelector)) {

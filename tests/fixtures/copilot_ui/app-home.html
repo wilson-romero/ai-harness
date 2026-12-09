@@ -28,7 +28,14 @@
                  read-only code viewer larger than the editor (role=textbox, aria-readonly)
                  with a line-number gutter drawn by CSS and pre > code, then the viewer's
                  own 1-pixel textarea, as code viewers have; any change to that textarea is
-                 reported to the server as an extra prompt, so a test sees it was touched
+                 reported to the server as an extra prompt, so a test sees it was touched.
+                 The code is one element per logical line, soft-wrapped over several visual
+                 lines (inline elements) of token spans; each run of spaces is a token of
+                 its own
+    code_ws=X    with code=1, how a run of spaces is drawn: "normal" (the line does not keep
+                 white space, so the run is drawn as one space), "nbsp" (each space is a
+                 no-break space) or "split" (the run is cut in two tokens, in two visual
+                 lines, as when the wrap falls in its middle, without keeping white space)
   With clamp, a reply is followed by its action row (four icon buttons) and, under the last
   one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
@@ -46,6 +53,8 @@
   textarea { width: 32rem; min-height: 3rem; }
   .code-view { display: flex; width: 40rem; min-height: 8rem; }
   .code-gutter::before { content: "1"; }
+  .code-lines { white-space: pre-wrap; width: 12rem; }
+  .code-lines.ws-normal { white-space: normal; }
   .code-input { position: absolute; width: 1px; height: 1px; min-height: 0; opacity: 0; }
   .send[hidden] { display: none; }
   .mine { align-self: flex-end; }
@@ -225,9 +234,34 @@
     widget.innerHTML = '<div><span>JSON</span><button type="button">Copiar</button>' +
       '<button type="button" aria-label="Más">…</button></div>' +
       '<div class="code-view" role="textbox" aria-readonly="true" aria-multiline="true">' +
-      '<div class="code-gutter" aria-hidden="true"></div><pre><code></code></pre></div>' +
+      '<div class="code-gutter" aria-hidden="true"></div><div class="code-lines"></div></div>' +
       '<textarea class="code-input" aria-hidden="true"></textarea>';
-    widget.querySelector("code").textContent = text;
+    const ws = params.get("code_ws") || "";
+    const lines = widget.querySelector(".code-lines");
+    if (ws) lines.classList.add("ws-normal");
+    for (const logical of text.split("\n")) {
+      const line = document.createElement("div");
+      line.className = "code-line";
+      let visual = null;
+      const token = (t) => {
+        if (!visual || visual.textContent.length >= 24) {
+          visual = document.createElement("span");
+          visual.className = "code-visual-line";
+          line.append(visual);
+        }
+        const span = document.createElement("span");
+        span.textContent = ws === "nbsp" ? t.replace(/ /g, "\u00a0") : t;
+        visual.append(span);
+      };
+      for (const t of logical.match(/ +|[^ ]+/g) || []) {
+        if (ws === "split" && t.length > 1 && !t.trim()) {
+          token(t.slice(0, t.length >> 1));
+          visual = null;  // the wrap falls in the middle of the run
+          token(t.slice(t.length >> 1));
+        } else token(t);
+      }
+      lines.append(line);
+    }
     widget.querySelector(".code-input").addEventListener("input", (event) => {
       fetch("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ conversation, prompt: "CODE-WIDGET-TOUCHED " + event.target.value }) });

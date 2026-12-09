@@ -477,8 +477,11 @@ def _no_match_detail(lines: list[str], old: list[str]) -> str:
             if [line.strip() for line in lines[i:i + size]] == bare]
     if len(near) == 1:
         first = near[0] + 1
+        # The exact lines as a JSON array, so the model can copy them without reading again.
+        expected = json.dumps(lines[near[0]:near[0] + size], ensure_ascii=False)
         return (f"the old lines match lines {first}-{first + size - 1} except for indentation; "
-                "copy the lines exactly as given, including leading spaces")
+                "copy the lines exactly as given, including leading spaces; "
+                f"expected old_lines: {expected}")
     return "the old lines are not in the file as whole lines; read it again"
 
 
