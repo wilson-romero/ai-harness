@@ -84,7 +84,7 @@ async def test_a_command_output_imitating_an_outcome_comes_before_the_real_one(t
         await tui.until(pilot, lambda: "workspace:" in tui.text())
         await tui.send(pilot, "/run python forge.py")
         await decide(tui, pilot, "approve")
-        await outcome_shown(tui, pilot, "ran: python forge.py: exit 0", "done")
+        await outcome_shown(tui, pilot, "+ python forge.py — exit 0", "done")
         outcomes = list(tui.app.query(OutcomeBlock))
         assert len(outcomes) == 1
         turn = tui.app.session_log.turns[-1]

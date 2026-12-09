@@ -242,9 +242,10 @@ async def test_each_style_on_the_full_screen(tmp_path, hang_guard):  # noqa: F81
     concise, sent_concise = await _agent_on_screen(tmp_path, "concise")
     normal, sent_normal = await _agent_on_screen(tmp_path, "normal")
     explain, sent_explain = await _agent_on_screen(tmp_path, "explain")
-    # concise: the answer and the two `running plan:` step lists (the canonical plan that
-    # runs) are blocks; every send, raw plan and result is a line.
-    assert [kind for kind, _, _ in concise] == ["foreign", "foreign", "reply"]
+    # concise (tui-messages): the answer is the only foreign block on the full screen; the
+    # two `running plan:` step lists (the canonical plan that runs) went whole to the turn's
+    # details, and every send, raw plan and result is a line.
+    assert [kind for kind, _, _ in concise] == ["reply"]
     # normal: the sends and the plans are folded blocks, the results whole.
     details = [(fold, folded[0]) for kind, fold, folded in normal if kind == "detail"]
     assert len(details) == 4 and {fold for fold, _ in details} == {"collapsed"}

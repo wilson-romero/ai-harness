@@ -853,7 +853,9 @@ async def test_the_side_panel_counts_the_turns(tmp_path, mcp):
         await tui.until(pilot, lambda: "turn 3 of 5" in tui.side())
         await tui.until(pilot, lambda: "completed (answer), 3 send(s)" in tui.side())
         harness = "\n".join(tui.blocks("harness"))
-        assert harness.count("sending to mock: turn") == 2  # one line each (concise)
+        # concise (tui-messages): one short line per send; its whole line in the details
+        assert harness.count("! sent 1 result to mock (") == 2
+        assert tui.app.shown_text("all").count("sending to mock: turn") == 2
         await tui.ready(pilot)
         await tui.send(pilot, "/exit")
     assert provider.calls == 3
