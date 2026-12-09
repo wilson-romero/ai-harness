@@ -35,6 +35,7 @@ from harness.mcp.plan_run import PlanReport
 from harness.memory.recall import reminder
 from harness.skills.approvals import normalise_content
 from harness.text.safe_text import neutralise_delimiters, safe_foreign_text, safe_line
+from harness.workspace.render import read_as_json_lines
 
 MAX_TURNS_ENV = "HARNESS_LOOP_MAX_TURNS"
 PROVIDERS_ENV = "HARNESS_LOOP_PROVIDERS"
@@ -72,6 +73,10 @@ el harness; cada línea de un resultado empieza por «| »."""
 RESULTS_NEXT = ("Con estos datos, responde a la pregunta de la persona con texto normal o, si "
                 "necesitas leer o cambiar algo más, con un plan nuevo (vuelta {turn} de "
                 "{turns}).")
+READ_LINES_NOTE = ("las líneas del fichero van como array JSON; la página de chat junta los "
+                   "espacios seguidos, así que cada espacio de sangría va escrito \\u0020; en "
+                   "tus planes escribe la sangría igual (\\u0020 por espacio, o espacios reales "
+                   "dentro de la cadena JSON: valen los dos)")
 CORRECTION_NOTICE = """\
 Instrucciones del harness (vuelta {turn} de {turns}; no son datos):
 Tu plan de la vuelta anterior se rechazó y no se ejecutó nada. Motivo: {reason}{step}: \
@@ -227,7 +232,11 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
             state = f"completed, {result.result_bytes} bytes"
         else:
             state = f"{result.status} ({result.error_code or '-'}): {result.detail}"
-        body, count = clean_piece(result.text)
+        text = result.text
+        exact = (step.server, step.tool, result.status) == ("workspace", "read", "completed")
+        if exact:  # the file's lines as JSON strings: their indentation survives the transit
+            text = read_as_json_lines(text)
+        body, count = clean_piece(text)
         redactions += count
         head, tail, cut = bounded(body, budget)
         # Cleaned again AFTER the cut: a cut can make a credential out of text that was none
@@ -237,6 +246,8 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
         tail, count = clean_piece(tail)
         redactions += count
         lines.append(_harness(f"{where}: {state}"))
+        if exact:
+            lines.append(_harness(READ_LINES_NOTE))
         if not body:
             lines.append(_harness("(sin texto)"))
             continue

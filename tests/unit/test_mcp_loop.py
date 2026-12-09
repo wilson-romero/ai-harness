@@ -411,3 +411,49 @@ def test_a_refused_path_is_corrected_with_what_a_valid_one_looks_like(config):
     bare = correction_turn(Refusal("argument_invalid", detail, "s0"), turn=2, turns=5,
                            nonce=NONCE, catalogue=build_catalogue(config))
     assert "path válido" not in bare and "omite path" not in bare
+
+
+def test_a_read_keeps_its_indentation_even_if_the_transit_strips_line_starts(config):
+    """A file read by `workspace.read` goes to the model as a JSON array of its lines: their
+    indentation sits inside quotes, so a page that trims each line's leading whitespace (or
+    reads `| ` rows as a Markdown table) cannot take it away."""
+    from harness.workspace.render import prefixed
+
+    plan = _plan(config)
+    step = dataclasses.replace(plan.steps[0], server="workspace", tool="read")
+    plan = dataclasses.replace(plan, steps=(step,))
+    rows = [prefixed(f"{n:>6}  {line}") for n, line in
+            enumerate(["def suma(a, b):", "    return a - b"], start=1)]
+    text = "\n".join(["read: calc.py, lines 1-2 of 2, sha256 0123456789ab, newline lf, bom no",
+                      *rows])
+    turn = results_turn(results_block(_report(plan, text), plan), turn=2, turns=5,
+                        marker=MARKER, nonce=NONCE, catalogue=build_catalogue(config))
+    stripped = "\n".join(line.lstrip() for line in turn.split("\n"))
+    assert '| ["def suma(a, b):",' in stripped
+    assert '|  "\\u0020\\u0020\\u0020\\u0020return a - b"]' in turn
+    # The page merges runs of spaces and drops those that start a line: the lines survive.
+    paged = re.sub(r" {2,}", " ", stripped)
+    found = re.search(r'\[("def suma.*?)\]', paged, re.DOTALL)
+    assert json.loads("[" + found.group(1).replace("\n| ", "\n") + "]") == [
+        "def suma(a, b):", "    return a - b"]
+    assert "la página de chat junta los espacios seguidos" in turn
+
+
+def test_file_lines_as_json_survive_a_page_that_merges_spaces():
+    """Leading spaces and runs of spaces go as `\\u0020`, a tab as `\\t`; a single space
+    between words stays. After the page merges runs of spaces and drops those that start a
+    line, `json.loads` still gives back the exact lines."""
+    from harness.workspace.render import (json_line, json_lines, prefixed, read_as_json_lines,
+                                          visible)
+
+    lines = ["def f(a,  b):", "    x = 1    # note", "\tif a:", "", "    ", " ", "a b"]
+    assert json_line("    x = 1") == '"' + "\\u0020" * 4 + 'x = 1"'
+    assert json_line("a b") == '"a b"'
+    for line in lines:
+        assert "  " not in json_line(line) and not json_line(line)[1:].startswith(" ")
+    rows = [prefixed(f"{n:>6}  {visible(line)}") for n, line in enumerate(lines, start=1)]
+    sent = read_as_json_lines("\n".join(["read: f.py", *rows]))
+    assert "\\t" in sent and "<U+0009>" not in sent
+    paged = "\n".join(re.sub(r" {2,}", " ", line).lstrip() for line in sent.split("\n")[1:])
+    assert json.loads(paged) == lines
+    assert json.loads(re.sub(r" {2,}", " ", json_lines(lines))) == lines

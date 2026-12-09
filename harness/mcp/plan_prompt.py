@@ -195,7 +195,8 @@ def shown_instructions(catalogue: Catalogue) -> str:
 WRITE_RULE = """\
 Escrituras (workspace.write y workspace.edit): un plan con escrituras solo tiene escrituras, \
 nunca lecturas: lee primero en un plan y escribe en el de la vuelta siguiente; el contenido va \
-como lista de líneas, sin tabuladores; edit solo vale para un fichero que ya leíste en esta \
+como lista de líneas, sin tabuladores, cada espacio de sangría escrito \\u0020; edit \
+solo vale para un fichero que ya leíste en esta \
 sesión y old_lines tiene que aparecer una sola vez. Cada cambio de fichero lo ve y lo aprueba \
 la persona en su caja, uno a uno; en la vuelta siguiente recibes si se escribió o si la \
 persona lo rechazó. No vuelvas a proponer un cambio que la persona rechazó."""
