@@ -380,7 +380,9 @@ class Conversation:
         self._attachment: tuple[str, str] | None = None  # (name, block) for the next question
         # bang command: the `!` commands run since the last question, with their output, as
         # one note each; sent with the next question (and only that one), never on their own.
-        self._bang_notes: list[str] = []
+        # Each with the folder it ran in (None: no folder), so a later `/workspace send off`
+        # for that folder still holds them back.
+        self._bang_notes: list[tuple[Root | None, str]] = []
         self._loop_counter: str | None = None  # the turn of the /agent loop in course (A3)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._current: asyncio.Task | None = None
@@ -1744,7 +1746,12 @@ class Conversation:
         """What goes with this question between the memory and the question, then forgotten:
         the file of `/file` and the notes of the `!` commands run since the last question."""
         attachment, self._attachment = self._attachment, None
-        notes, self._bang_notes = self._bang_notes, []
+        kept, self._bang_notes = self._bang_notes, []
+        provider = self._deps.provider.name
+        notes = [note for root, note in kept if root is None or self._sending(root, provider)]
+        if len(notes) < len(kept):
+            self._say(f"not attached: the output of {len(kept) - len(notes)} ! command(s) "
+                      "(/workspace send off holds for its folder)")
         blocks = []
         if attachment is not None:
             self._say(f"attached: {attachment[0]}")
@@ -1782,7 +1789,8 @@ class Conversation:
         self._say(bang.outcome_line(outcome, text, shared=shared))
         note = bang.note(outcome, text)
         if shared and note is not None:
-            self._bang_notes = [*self._bang_notes, note[0]][-BANG_NOTES_KEPT:]
+            origin = folder.root if folder is not None else None
+            self._bang_notes = [*self._bang_notes, (origin, note[0])][-BANG_NOTES_KEPT:]
             if note[1]:
                 self._say(f"shell: {note[1]} line(s) that look like credentials will not be "
                           "sent; the rest goes with your next question")

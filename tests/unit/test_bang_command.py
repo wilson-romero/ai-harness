@@ -67,6 +67,15 @@ def test_the_next_question_carries_the_output_once(conn, data_dir, work):
     assert "marca-unica" not in second
 
 
+def test_send_off_after_the_run_still_holds_the_output_back(conn, data_dir, work):
+    provider = CountingProvider(synthetic=False)
+    terminal, _ = converse(conn, data_dir, work,
+                           ["!echo marca-retenida", "/workspace send off", "pregunta"],
+                           provider=provider)
+    assert "marca-retenida" not in provider.prompts[0]
+    assert "not attached: the output of 1 ! command(s)" in terminal.text
+
+
 def test_a_reply_that_starts_with_a_bang_runs_nothing(conn, data_dir, work):
     provider = CountingProvider(answer="!python -c \"open('hecho.txt','w')\"")
     terminal, _ = converse(conn, data_dir, work, ["pregunta"], provider=provider)
