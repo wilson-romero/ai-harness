@@ -278,7 +278,7 @@ export HARNESS_MEMORY_MACHINE=equipo-demo
 
 | Qué pasa solo | Necesita | Cómo se apaga |
 |---|---|---|
-| Cada pregunta lleva tus preferencias, el arranque y el bloque del proyecto; el modelo busca y lee notas sin caja | `HARNESS_VAULT_ROOT` | `/recall off` (todo lo del vault, en esta sesión) · `/recall prefs off` (solo las preferencias) |
+| Cada pregunta lleva tus preferencias, el arranque y el bloque del proyecto; el modelo busca y lee notas sin caja, y busca primero, sin que se lo pidas, cuando nombras algo que pudiste contarle antes (una cuenta, un sitio, «como la otra vez») | `HARNESS_VAULT_ROOT` | `/recall off` (todo lo del vault, en esta sesión) · `/recall prefs off` (solo las preferencias) |
 | Cada turno completado se escribe como nota nueva, sin preguntar | las dos variables | `/capture off` (esta sesión) · `HARNESS_MEMORY_CAPTURE=off` (todas) |
 | Las sesiones cerradas se resumen en una nota nueva, sin preguntar y sin modelo | las dos variables | `HARNESS_MEMORY_CURATE=off` |
 
