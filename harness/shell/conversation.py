@@ -72,6 +72,7 @@ from harness.memory_server import with_memory
 from harness.outcome import DONE, NOT_DONE, UNCERTAIN, Outcome
 from harness.memory.search import DEFAULT_LIMIT, parse_query, search_vault
 from harness.providers.base import LLMProvider, close_resources, open_resources
+from harness import usage
 from harness.shell import output
 from harness.shell.clipboard import copies_dir
 from harness.shell.commands import COPY_WORDS, help_text
@@ -398,6 +399,7 @@ class Conversation:
         # workspace-tools B2: the work folder of this session, in memory only (design B2-1),
         # and whether a /plan or /agent is in course (the folder cannot change then).
         self._workspace: Folder | None = None
+        self._quota_warned = False  # usage-stats: the 80% warning, once per run
         self._plan_busy = False
         # B2-10: where the folder set now came from (LAUNCH or COMMAND), why the launch
         # folder was refused (its code), and whether `/workspace off` turned it off for the
@@ -1245,7 +1247,44 @@ class Conversation:
                             else "-"),
             memory=self._memory_shown(session),
             memory_notes=self._memory_said(session),
+            today=self._today_line(),
         )
+
+    # -- usage-stats --------------------------------------------------------------------------
+
+    def _limit(self) -> int | None:
+        return usage.daily_limit(self._environ())
+
+    def _today_line(self) -> str:
+        """`today: N messages to PROVIDER, Q questions`: counts only, never any text."""
+        try:
+            return usage.status_line(self._deps.conn, terminal_safe(self._deps.provider_name),
+                                     self._limit())
+        except sqlite3.Error:  # display only: never stop the conversation
+            return ""
+
+    def today_short(self, provider: str) -> str:
+        """`today N` (`today N of LIMIT`): the words the loop's footer gains."""
+        used, _ = usage.today_count(self._deps.conn, provider)
+        limit = self._limit()
+        if limit is not None and usage.counts_toward_limit(provider):
+            return f"today {used} of {limit}"
+        return f"today {used}"
+
+    def _quota_warning(self) -> None:
+        """Once per run of the shell: the day's use passed 80% of the limit the person set."""
+        provider = terminal_safe(self._deps.provider_name)
+        limit = self._limit()
+        if self._quota_warned or limit is None or not usage.counts_toward_limit(provider):
+            return
+        used, _ = usage.today_count(self._deps.conn, provider)
+        if used >= usage.WARN_SHARE * limit:
+            self._quota_warned = True
+            self._say(f"warning: today {used} of {limit} messages to {provider} "
+                      f"({round(100 * used / limit)}%); \"/stats\" shows the details")
+
+    def _cmd_stats(self) -> None:
+        self._say(usage.render(usage.collect(self._deps.conn, limit=self._limit())))
 
     def _memory_shown(self, session: Session) -> str:
         """memory-recall D8: what the last question carried, counted; harness words only.
@@ -1511,6 +1550,8 @@ class Conversation:
             return
         detail = safe_line(response.detail or "").text
         self._say(f"error: request {response.request_id} ended as {response.status}: {detail}")
+        if response.status in (RequestStatus.TIMEOUT, RequestStatus.UNCERTAIN):
+            self._say(self._service.limit_hint(response.session_id))
 
     # -- commands (D10) ---------------------------------------------------------------------------
 
@@ -1602,6 +1643,7 @@ class Conversation:
             f"permissions: {self._permission} ({permission.SAID[self._permission]})",
             f"output:   {self._output_shown()}",
             f"sends: {panel.sends}",
+            *([panel.today] if panel.today else []),
             f"loop: {panel.loop}",
             f"workspace: {panel.workspace}"
             + (f", send: {self._send_shown()}" if self._workspace is not None else ""),
@@ -2063,6 +2105,7 @@ class Conversation:
         finally:
             self._loop_counter = None
             self._plan_busy = False
+        self._quota_warning()
         if outcome.ok and outcome.answer is not None:  # memory-capture D4: completed only
             from harness import capture_flow
 

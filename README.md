@@ -261,6 +261,21 @@ Basta el principio de un nombre si solo un comando empieza así (`/sk` es `/skil
 4. **Volver a correrlas:** `corre las pruebas otra vez`. Pasan.
 5. **Deshacer:** `/undo`. Caja con el diff de vuelta; un solo nivel.
 
+## Cuánto llevo gastado
+
+Copilot Web deja enviar pocos mensajes al día y el límite no se conoce.
+
+```
+ai-harness stats          # hoy, últimas 24 horas y últimos 7 días, por proveedor
+ai-harness stats --json   # lo mismo en JSON
+```
+
+- Dentro de la conversación: `/stats`. `/status` y el panel lateral dicen `today: N messages to copilot_web, Q questions`.
+- Si conoces tu límite, guárdalo: `daily_message_limit = 60` en el fichero de ajustes, o `HARNESS_DAILY_MESSAGE_LIMIT=60`. Verás `used N of 60 (P%)` y un aviso al pasar el 80 %.
+- Sin límite: `limit: unknown` y el día con más mensajes hasta ahora.
+- El Mock se cuenta aparte. Solo cuenta y tamaños: nunca el texto.
+- «Día» es la fecha local de tu equipo. Si la cuenta corta a otra hora, mira las últimas 24 horas.
+
 ## La segunda memoria (opcional)
 
 La segunda memoria es una carpeta de notas Markdown (un vault de Obsidian con la estructura de `claude-memory-system`). Con ella, cada pregunta lleva tus preferencias y el contexto del proyecto, y el modelo puede buscar y leer notas. El harness también deja una nota por cada turno y un resumen de cada sesión cerrada.

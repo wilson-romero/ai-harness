@@ -29,6 +29,7 @@ KEYS: dict[str, str] = {
     "default_project": "HARNESS_PROJECT",
     "permission_mode": "HARNESS_PERMISSION_MODE",
     "data_dir": "HARNESS_DATA_DIR",
+    "daily_message_limit": "HARNESS_DAILY_MESSAGE_LIMIT",  # usage-stats: the known quota
 }
 
 
@@ -66,6 +67,9 @@ def read_settings(path: Path) -> dict[str, str]:
         if key not in data:
             continue
         value = data[key]
+        if key == "daily_message_limit" and isinstance(value, int) \
+                and not isinstance(value, bool):
+            value = str(value)  # a number may be written without quotes
         if not isinstance(value, str):
             raise SettingsFileError(f"key {key} must be a text in quotes")
         values[key] = value

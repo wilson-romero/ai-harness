@@ -596,13 +596,18 @@ class _Loop:
             view.say(f"warning: {warning}")
         if response.status is not RequestStatus.COMPLETED or response.text is None:
             detail = safe_line(response.detail or "").text
+            from harness.usage import limit_hint  # usage-stats: the quota may be the cause
+
+            hint = limit_hint(self.conn, self.provider_name)
             if response.error_code == NOT_SENT:  # copilot-turn-speed D13: retry-safe
                 view.say(f"error: request {response.request_id} ended as {response.status}: "
                          f"{detail}; the loop stops; repeating the command starts the whole "
                          "loop again from turn 1")
+                view.say(hint)
                 raise _Stop("stopped", "reply_not_completed")
             view.say(f"error: request {response.request_id} ended as {response.status}: "
                      f"{detail}; it is never read or resent, and the loop stops")
+            view.say(hint)
             raise _Stop("stopped", "reply_not_completed")
         self._anchored(turn)
         if response.truncated or turn.kind == "closing":
