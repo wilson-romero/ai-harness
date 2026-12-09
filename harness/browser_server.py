@@ -32,7 +32,14 @@ from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
 
 from harness.browser.page_text import READ_MAX_CHARS
-from harness.browser_tab import BrowserTab, BrowserToolError, Target, call_soon, typed_text
+from harness.browser_tab import (
+    BrowserTab,
+    BrowserToolError,
+    Target,
+    call_soon,
+    host_of,
+    typed_text,
+)
 from harness.mcp.audit import PlanLink, new_call_id
 from harness.mcp.config import InternalServer, ToolEntry
 from harness.mcp.policy import ParsedArguments
@@ -235,17 +242,57 @@ def _clip(text: str, limit: int = 60) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def box_rows(tool: str, arguments: dict, target: Target | None, where: str | None) -> list[str]:
+# Review of #107, M3: keys that can submit a form or send a message from where the focus is.
+SENDING_KEYS = frozenset({"enter", "control+enter", "meta+enter", "shift+enter",
+                          "numpadenter"})
+KEY_WARNING = "warning: this key can submit or send"
+
+
+def key_warns(key: str) -> bool:
+    return key.lower() in SENDING_KEYS or len(key) == 1
+
+
+def _leaves(url: str | None, tab_url: str | None) -> str:
+    """The host of an address (IDNA), and whether it leaves the tab's host (M2, S4)."""
+    host = host_of(url) or "-"
+    here = host_of(tab_url)
+    if here is not None and host != here:
+        return f"{host} (leaves {here})"
+    return host
+
+
+def box_rows(tool: str, arguments: dict, target: Target | None, where: str | None,
+             *, tab_url: str | None = None, focus: Target | None = None) -> list[str]:
     """What the box shows of one action, exactly (its content rows; the hash binds them).
-    An element's name and a page's title are the page's words: shown here, cleaned."""
+    An element's name and a page's title are the page's words: shown here, cleaned, in
+    quotes. A click says where it goes (review of #107, M2); a key says what has the focus
+    and warns when it can submit (M3); an address shows its host (S4)."""
     rows = [f"tool:    browser.{tool}"]
     if tool == "open":
         rows.append(f"url:     {terminal_safe(arguments['url'])}")
+        rows.append(f"host:    {terminal_safe(_leaves(arguments['url'], tab_url))}")
     if target is not None:
         rows.append(f"target:  {terminal_safe(target.shown)}")
-        rows.append(f"css:     {terminal_safe(target.selector)}")
+        rows.append(f"css:     {terminal_safe(target.selector.removeprefix('css='))}")
+        if tool == "click" and target.href:
+            rows.append(f"href:    {terminal_safe(target.href)}")
+            rows.append(f"host:    {terminal_safe(_leaves(target.href, tab_url))}")
+        if tool == "click" and target.submits and target.direct:
+            method, action = target.submits
+            rows.append(f"submits: {terminal_safe(method)} {terminal_safe(action)}")
+            rows.append(f"host:    {terminal_safe(_leaves(action, tab_url))}")
     if tool == "press":
         rows.append(f"key:     {terminal_safe(arguments['key'])}")
+        if focus is None:
+            rows.append("focus:   the page itself (no element has the focus)")
+        else:
+            rows.append(f"focus:   {terminal_safe(focus.role)} \"{_clip(focus.name)}\"")
+            if focus.submits:
+                method, action = focus.submits
+                rows.append(f"form:    {terminal_safe(method)} {terminal_safe(action)} "
+                            f"(host {terminal_safe(_leaves(action, tab_url))})")
+        if key_warns(arguments["key"]):
+            rows.append(KEY_WARNING)
     if where is not None:
         rows.append(f"tab now: {terminal_safe(where)}")
     if tool == "type":
@@ -259,7 +306,7 @@ def box_rows(tool: str, arguments: dict, target: Target | None, where: str | Non
 
 def _outcome_line(tool: str, arguments: dict, target: Target | None, where: str) -> str:
     if tool == "open":
-        return f"opened {where}"
+        return f"opened {terminal_safe(where)}"
     if tool == "click":
         return f"clicked {_clip(target.shown if target else '')}"
     if tool == "type":
@@ -353,6 +400,7 @@ async def run_action_plan(plan, request, request_id, config, conn, view, termina
                    "plan was read; nothing was done", code="list_changed")
             continue
         target: Target | None = None
+        focus: Target | None = None
         where: str | None = None
         try:
             if step.tool in ("click", "type"):
@@ -360,6 +408,15 @@ async def run_action_plan(plan, request, request_id, config, conn, view, termina
             if step.tool == "type" and target is not None and target.role not in FIELD_ROLES:
                 raise BrowserToolError("not_a_field", f"{target.handle or 'the selector'} is a "
                                        f"{target.role or 'element'}, not a text field")
+            if step.tool == "press":
+                focus = await tab.focus()
+                key_pressed = arguments["key"]
+                if len(key_pressed) == 1 and key_pressed.isalnum() and (
+                        focus is None or focus.role not in FIELD_ROLES):
+                    # Review of #107, M3: a bare letter or digit outside a text field is a
+                    # page's shortcut (send, delete, archive): refused, never asked.
+                    raise BrowserToolError("shortcut_key", "a single letter or digit is "
+                                           "pressed only while a text field has the focus")
             if step.tool != "open":
                 where = await tab.where()
         except BrowserToolError as refused:
@@ -368,7 +425,8 @@ async def run_action_plan(plan, request, request_id, config, conn, view, termina
             finish("failed", None, f"refused: {refused.code}: {refused.detail}; nothing was "
                    "done", code="tool_error")
             continue
-        rows = box_rows(step.tool, arguments, target, where)
+        rows = box_rows(step.tool, arguments, target, where, tab_url=tab.current_url(),
+                        focus=focus)
         nonce = secrets.token_hex(8)
         approval_hash = hashlib.sha256(json.dumps(
             {"scope": "browser-action/1", "plan": plan_id, "position": position,
@@ -401,7 +459,8 @@ async def run_action_plan(plan, request, request_id, config, conn, view, termina
                 where = await asyncio.wait_for(tab.type(target, arguments["text"]),
                                                ACTION_TIMEOUT_S)
             else:
-                where = await asyncio.wait_for(tab.press(arguments["key"]), ACTION_TIMEOUT_S)
+                where = await asyncio.wait_for(tab.press(arguments["key"], focus),
+                                               ACTION_TIMEOUT_S)
         except BrowserToolError as refused:
             view.say(Outcome(f"failed: browser.{step.tool}: {refused.code}: {refused.detail}",
                              NOT_DONE))
@@ -421,6 +480,10 @@ async def run_action_plan(plan, request, request_id, config, conn, view, termina
         detail = _detail(step.tool, arguments, target)
         page_words = ([f"element: {target.role} \"{target.name}\""] if target else []) + \
             [f"page now: {where}"]
+        popups = tab.take_popups()
+        if popups:  # S5: what the page tried to open, closed by the harness
+            view.say(f"browser: the page opened {popups} window(s); the harness closed them")
+            detail += f"; the page opened {popups} new window(s), closed by the harness"
         finish("completed", None, detail, "\n".join(page_words))
     status = "completed" if stopped_at is None else "failed"
     if cut:

@@ -59,6 +59,8 @@ CORRECTIONS = 1  # a refused plan's reason goes back once per loop
 # agent-by-default D5: the file changes one loop may ask the person about (one box each).
 # A plan of writes that would pass it is not run: the loop stops before any box opens.
 MAX_LOOP_WRITES = 10
+# browser-tool (review of #107): the browser actions one loop may ask about (one box each).
+MAX_LOOP_ACTIONS = 20
 # Independent review of #60, ALTA-1: the boxes a person may reject in one loop and still be
 # asked again; the next rejection stops the loop, to bound the asking.
 MAX_LOOP_REJECTIONS = 2

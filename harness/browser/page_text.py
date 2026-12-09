@@ -26,11 +26,10 @@ NAME_MAX_CHARS = 80
 VALUE_MAX_CHARS = 60
 HEAD_SHARE = 2 / 3
 
-SNAPSHOT_JS = r"""
-(args) => {
+# The page-side helpers every script below shares: visibility, role, accessible name, a safe
+# value, a description for the boxes (where a link or a submit goes) and a CSS path.
+_HELPERS = r"""
   const NAME_MAX = args.nameMax, VALUE_MAX = args.valueMax;
-  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME', 'OBJECT',
-                        'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
   const seen = new Map();
   function hidden(el) {
     if (seen.has(el)) return seen.get(el);
@@ -39,11 +38,19 @@ SNAPSHOT_JS = r"""
     else {
       const style = getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' ||
-          style.visibility === 'collapse') result = true;
+          style.visibility === 'collapse' || parseFloat(style.opacity) === 0 ||
+          parseFloat(style.fontSize) === 0 ||
+          /rect\(\s*0(px)?[\s,]+0(px)?[\s,]+0(px)?[\s,]+0(px)?\s*\)/.test(style.clip) ||
+          /inset\(\s*50%/.test(style.clipPath)) result = true;
       else if (style.display !== 'contents') {
         const r = el.getBoundingClientRect();
+        // A positioned element pushed past the page's width is a hiding trick: what a reader
+        // of the page cannot scroll to is not read (the scroll width grows with it).
+        const width = Math.max(document.documentElement.clientWidth, window.innerWidth);
+        const placed = style.position === 'absolute' || style.position === 'fixed';
         if ((r.width === 0 && r.height === 0 && style.overflow !== 'visible') ||
-            r.right + window.scrollX < 0 || r.bottom + window.scrollY < 0) result = true;
+            r.right + window.scrollX < 0 || r.bottom + window.scrollY < 0 ||
+            (placed && r.left + window.scrollX >= width)) result = true;
       }
     }
     seen.set(el, result);
@@ -59,6 +66,107 @@ SNAPSHOT_JS = r"""
     const t = (text || '').replace(/\s+/g, ' ').trim();
     return t.length > max ? t.slice(0, max - 1) + '…' : t;
   };
+  function role(el) {
+    const explicit = el.getAttribute('role');
+    if (explicit && explicit.trim()) return explicit.trim().split(/\s+/)[0];
+    const tag = el.tagName;
+    if (tag === 'A' || tag === 'AREA') return el.hasAttribute('href') ? 'link' : '';
+    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button';
+    if (tag === 'TEXTAREA') return 'textbox';
+    if (tag === 'SELECT') return 'combobox';
+    if (tag === 'INPUT') {
+      const type = (el.type || 'text').toLowerCase();
+      if (['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
+      if (type === 'checkbox' || type === 'radio') return type;
+      if (type === 'password') return 'password';
+      if (type === 'hidden') return '';
+      return 'textbox';
+    }
+    if (el.isContentEditable) return 'textbox';
+    return tag.toLowerCase();
+  }
+  function name(el) {
+    const label = el.getAttribute('aria-label');
+    if (label && label.trim()) return clip(label, NAME_MAX);
+    const by = el.getAttribute('aria-labelledby');
+    if (by) {
+      const text = by.split(/\s+/).map(id => document.getElementById(id))
+        .filter(Boolean).map(n => n.textContent).join(' ');
+      if (text.trim()) return clip(text, NAME_MAX);
+    }
+    if (el.labels && el.labels.length) {
+      const text = Array.from(el.labels).map(n => n.textContent).join(' ');
+      if (text.trim()) return clip(text, NAME_MAX);
+    }
+    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type) && el.value)
+      return clip(el.value, NAME_MAX);
+    const text = el.innerText || el.textContent || '';
+    if (text.trim() && !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
+      return clip(text, NAME_MAX);
+    const img = el.querySelector && el.querySelector('img[alt]');
+    if (img && img.alt.trim()) return clip(img.alt, NAME_MAX);
+    return clip(el.getAttribute('placeholder') || el.getAttribute('title') || '', NAME_MAX);
+  }
+  const SECRET_AUTOCOMPLETE = /(^|\s)(one-time-code|current-password|new-password|cc-[a-z-]+)(\s|$)/i;
+  function value(el, kind) {
+    // A secret never leaves the page: a password field, whatever its role says, and a field
+    // whose autocomplete names a one-time code, a password or a card.
+    if ((el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') ||
+        SECRET_AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '')) return null;
+    if (kind === 'password') return null;
+    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && kind === 'textbox'))
+      return clip(el.value, VALUE_MAX);
+    if (el.tagName === 'SELECT') {
+      const option = el.selectedOptions && el.selectedOptions[0];
+      return option ? clip(option.textContent, VALUE_MAX) : '';
+    }
+    if (el.isContentEditable) return clip(el.innerText, VALUE_MAX);
+    if (kind === 'checkbox' || kind === 'radio') return el.checked ? 'checked' : 'unchecked';
+    return null;
+  }
+  function describe(el) {
+    const kind = role(el);
+    const out = {role: kind, name: name(el), value: value(el, kind), href: null, submits: null,
+                 tab: location.href};
+    const link = el.closest ? el.closest('a[href], area[href]') : null;
+    if (link) out.href = link.href;
+    const type = el.tagName === 'BUTTON' ? (el.getAttribute('type') || 'submit').toLowerCase()
+               : el.tagName === 'INPUT' ? (el.type || '').toLowerCase() : '';
+    const form = el.form || (el.closest ? el.closest('form') : null);
+    if (form && (['submit', 'image'].includes(type) || ['TEXTAREA', 'INPUT', 'SELECT']
+        .includes(el.tagName) && !['submit', 'image', 'button', 'reset'].includes(type))) {
+      const submitter = ['submit', 'image'].includes(type);
+      const method = (submitter && el.getAttribute('formmethod')) || form.getAttribute('method')
+        || 'get';
+      const action = submitter && el.getAttribute('formaction') ? el.formAction : form.action;
+      out.submits = {method: method.toUpperCase(), action: action, direct: submitter};
+    }
+    return out;
+  }
+  function selector(el) {
+    const esc = (s) => CSS.escape(s);
+    if (el.id && document.querySelectorAll('#' + esc(el.id)).length === 1)
+      return '#' + esc(el.id);
+    const steps = [];
+    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement;
+         node = node.parentElement) {
+      if (node !== el && node.id && document.querySelectorAll('#' + esc(node.id)).length === 1) {
+        steps.unshift('#' + esc(node.id));
+        return steps.join(' > ');
+      }
+      const tag = node.tagName.toLowerCase();
+      let index = 1;
+      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling)
+        if (sib.tagName === node.tagName) index += 1;
+      steps.unshift(`${tag}:nth-of-type(${index})`);
+    }
+    return 'html > ' + steps.join(' > ');
+  }
+"""
+
+SNAPSHOT_JS = "(args) => {" + _HELPERS + r"""
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME', 'OBJECT',
+                        'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
   let root;
   let scope;
   if (args.selector) {
@@ -93,77 +201,6 @@ SNAPSHOT_JS = r"""
     '[role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], ' +
     '[role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="combobox"], ' +
     '[contenteditable=""], [contenteditable="true"]';
-  function role(el) {
-    const explicit = el.getAttribute('role');
-    if (explicit) return explicit.split(' ')[0];
-    const tag = el.tagName;
-    if (tag === 'A') return 'link';
-    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button';
-    if (tag === 'TEXTAREA') return 'textbox';
-    if (tag === 'SELECT') return 'combobox';
-    if (tag === 'INPUT') {
-      const type = (el.getAttribute('type') || 'text').toLowerCase();
-      if (['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
-      if (type === 'checkbox' || type === 'radio') return type;
-      if (type === 'password') return 'password';
-      return 'textbox';
-    }
-    if (el.isContentEditable) return 'textbox';
-    return tag.toLowerCase();
-  }
-  function name(el) {
-    const label = el.getAttribute('aria-label');
-    if (label && label.trim()) return clip(label, NAME_MAX);
-    const by = el.getAttribute('aria-labelledby');
-    if (by) {
-      const text = by.split(/\s+/).map(id => document.getElementById(id))
-        .filter(Boolean).map(n => n.textContent).join(' ');
-      if (text.trim()) return clip(text, NAME_MAX);
-    }
-    if (el.labels && el.labels.length) {
-      const text = Array.from(el.labels).map(n => n.textContent).join(' ');
-      if (text.trim()) return clip(text, NAME_MAX);
-    }
-    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type) && el.value)
-      return clip(el.value, NAME_MAX);
-    const text = el.innerText || el.textContent || '';
-    if (text.trim() && !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
-      return clip(text, NAME_MAX);
-    const img = el.querySelector && el.querySelector('img[alt]');
-    if (img && img.alt.trim()) return clip(img.alt, NAME_MAX);
-    return clip(el.getAttribute('placeholder') || el.getAttribute('title') || '', NAME_MAX);
-  }
-  function value(el, kind) {
-    if (kind === 'password') return null;
-    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && kind === 'textbox'))
-      return clip(el.value, VALUE_MAX);
-    if (el.tagName === 'SELECT') {
-      const option = el.selectedOptions && el.selectedOptions[0];
-      return option ? clip(option.textContent, VALUE_MAX) : '';
-    }
-    if (el.isContentEditable) return clip(el.innerText, VALUE_MAX);
-    if (kind === 'checkbox' || kind === 'radio') return el.checked ? 'checked' : 'unchecked';
-    return null;
-  }
-  function selector(el) {
-    const esc = (s) => CSS.escape(s);
-    if (el.id && document.querySelectorAll('#' + esc(el.id)).length === 1)
-      return '#' + esc(el.id);
-    const steps = [];
-    for (let node = el; node && node.nodeType === 1 && node !== document.documentElement;
-         node = node.parentElement) {
-      if (node !== el && node.id && document.querySelectorAll('#' + esc(node.id)).length === 1) {
-        steps.unshift('#' + esc(node.id));
-        return steps.join(' > ');
-      }
-      const tag = node.tagName.toLowerCase();
-      let index = 1;
-      for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling)
-        if (sib.tagName === node.tagName) index += 1;
-      steps.unshift(`${tag}:nth-of-type(${index})`);
-    }
-    return 'html > ' + steps.join(' > ');
-  }
   const pool = args.selector ? root : document;
   const found = [];
   const candidates = Array.from(pool.querySelectorAll(INTERACTIVE));
@@ -179,18 +216,18 @@ SNAPSHOT_JS = r"""
 }
 """
 
-# The same description of one element, for checking that a handle still names what the
-# box showed: (role, name) of the element the selector finds now.
-DESCRIBE_JS = SNAPSHOT_JS.replace(
-    "  const pool = args.selector ? root : document;",
-    "  if (args.describe) { const el = root; const kind = role(el);\n"
-    "    return {role: kind, name: name(el), value: value(el, kind)}; }\n"
-    "  const pool = args.selector ? root : document;", 1)
+# One element as the boxes show it (`locator.evaluate`, on the very locator that acts).
+ELEMENT_JS = "(el, args) => {" + _HELPERS + "  return describe(el);\n}"
+# The element that has the focus now, None when it is the page itself.
+FOCUS_JS = "(args) => {" + _HELPERS + r"""
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) return null;
+  return describe(el);
+}"""
 
 
-def snapshot_args(selector: str | None = None, *, describe: bool = False) -> dict:
-    return {"selector": selector, "nameMax": NAME_MAX_CHARS, "valueMax": VALUE_MAX_CHARS,
-            "describe": describe}
+def snapshot_args(selector: str | None = None) -> dict:
+    return {"selector": selector, "nameMax": NAME_MAX_CHARS, "valueMax": VALUE_MAX_CHARS}
 
 
 def shown_url(url: str) -> str:

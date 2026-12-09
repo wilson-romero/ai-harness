@@ -18,6 +18,7 @@ import pytest
 
 from harness.browser.edge import EdgeLauncher
 from harness.browser.page_text import READ_MAX_CHARS
+from harness.browser_server import box_rows
 from harness.browser_tab import BrowserTab, BrowserToolError
 from harness.mcp.config import LoadedConfig
 from tests.plan_support import plan_reply, rows
@@ -199,7 +200,7 @@ def test_a_handle_goes_stale_when_the_page_navigates(tmp_path, mail):
         return stale.value.code, await tab.where()
 
     code, where = asyncio.run(_with_tab(tmp_path, work))
-    assert code == "stale_handle" and where.startswith("Fake Mail - Message 1")
+    assert code == "stale_handle" and where.startswith("\"Fake Mail - Message 1\"")
 
 
 def test_the_providers_chat_origin_and_other_schemes_are_refused(tmp_path, mail):
@@ -212,6 +213,103 @@ def test_the_providers_chat_origin_and_other_schemes_are_refused(tmp_path, mail)
                 codes.append(refused.code)
         return codes
 
-    forbidden = ("http://127.0.0.1:" + mail.url("x").split(":")[2].split("/")[0],)
+    forbidden = ("127.0.0.1",)
     codes = asyncio.run(_with_tab(tmp_path, work, forbidden))
     assert codes == ["provider_origin", "bad_url", "bad_url"]
+
+
+# -- independent review of #107 ------------------------------------------------------------------
+
+
+def test_m3_a_bare_letter_outside_a_text_field_is_refused_before_any_box(conn, data_dir,
+                                                                        tmp_path, mail):
+    responses = {"abre y pulsa": plan_reply(step("open1", "open", url=mail.url("index.html")),
+                                            step("key1", "press", key="e")),
+                 "(key1)": "No se pulsó."}
+    provider = Recording(responses)
+    terminal = ScriptedTerminal(["/browser on", "abre y pulsa"], [CODE])
+    launcher = EdgeLauncher(data_dir, tmp_path / "edge-profile", headless=True)
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
+                                           environ={}, mcp_config=lambda: NO_LIST,
+                                           browser_launcher=lambda: launcher)
+    asyncio.run(conversation.run())
+    assert terminal.text.count("Browser action approval requested") == 1  # the open only
+    assert "refused: browser.press: shortcut_key" in terminal.text
+    assert rows(conn, "SELECT tool, status FROM tool_calls WHERE server = 'browser' "
+                      "ORDER BY created_at, rowid") == [("open", "completed"),
+                                                        ("press", "failed")]
+
+
+def test_m1_playwright_syntax_is_refused_and_a_shadow_button_is_described_as_it_acts(tmp_path,
+                                                                                    mail):
+    async def work(tab):
+        await tab.open(mail.url("tricky.html"))
+        codes = []
+        for given in ("button >> nth=0", "xpath=//button", "text=Go", "internal:role=button",
+                      "//button", "nth=0"):
+            try:
+                await tab.target(given)
+            except BrowserToolError as refused:
+                codes.append(refused.code)
+        shadow = await tab.target("#send")
+        return codes, shadow
+
+    codes, shadow = asyncio.run(_with_tab(tmp_path, work))
+    assert codes == ["bad_selector"] * 6
+    assert (shadow.role, shadow.name, shadow.selector) == ("button", "Send", "css=#send")
+
+
+def test_m2_the_click_box_says_where_a_link_and_a_submit_go(tmp_path, mail):
+    async def work(tab):
+        await tab.open(mail.url("tricky.html"))
+        link = await tab.target("#away")
+        submit = await tab.target("#go")
+        return (box_rows("click", {"target": "#away"}, link, None, tab_url=tab.current_url()),
+                box_rows("click", {"target": "#go"}, submit, None, tab_url=tab.current_url()))
+
+    link, submit = asyncio.run(_with_tab(tmp_path, work))
+    assert "href:    http://elsewhere.invalid/elsewhere" in link
+    assert "host:    elsewhere.invalid (leaves 127.0.0.1)" in link
+    assert "submits: POST http://elsewhere.invalid/collect" in submit
+    assert "host:    elsewhere.invalid (leaves 127.0.0.1)" in submit
+
+
+def test_m3_the_press_box_shows_the_focus_and_its_form(tmp_path, mail):
+    async def work(tab):
+        await tab.open(mail.url("tricky.html"))
+        before = await tab.focus()
+        await tab.page.locator("#note").focus()
+        after = await tab.focus()
+        return before, box_rows("press", {"key": "Enter"}, None, None,
+                                tab_url=tab.current_url(), focus=after)
+
+    before, rows = asyncio.run(_with_tab(tmp_path, work))
+    assert before is None
+    assert 'focus:   textbox "Note"' in rows
+    assert ("form:    POST http://elsewhere.invalid/collect (host elsewhere.invalid (leaves "
+            "127.0.0.1))") in rows
+    assert "warning: this key can submit or send" in rows
+
+
+def test_s1_s2_secrets_and_cheaply_hidden_text_are_never_read(tmp_path, mail):
+    async def work(tab):
+        await tab.open(mail.url("tricky.html"))
+        return await tab.read()
+
+    text = asyncio.run(_with_tab(tmp_path, work))
+    assert 'textbox "Note" value="draft"' in text
+    for secret in ("synthetic-pass", "000111", "0000 1111"):
+        assert secret not in text
+    for hidden in ("transparent helper", "tiny helper", "far right helper"):
+        assert hidden not in text
+
+
+def test_s5_a_window_the_page_opens_is_closed(tmp_path, mail):
+    async def work(tab):
+        await tab.open(mail.url("tricky.html"))
+        await tab.click(await tab.target("#pop"))
+        await asyncio.sleep(1)
+        return tab.take_popups(), len(tab.page.context.pages)
+
+    popups, pages = asyncio.run(_with_tab(tmp_path, work))
+    assert popups == 1 and pages <= 2  # the tab (and the launch's first blank page) only

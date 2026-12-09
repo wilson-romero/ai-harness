@@ -6,8 +6,16 @@ from __future__ import annotations
 import pytest
 
 from harness.browser.page_text import READ_MAX_CHARS, Handles, collapse, compose, shown_url
-from harness.browser_tab import BrowserTab, BrowserToolError, check_url, typed_text
-from harness.browser_server import TOOLS, box_rows, browser_setting, with_browser
+from harness.browser_tab import BrowserTab, BrowserToolError, check_url, css_selector, typed_text
+from harness.browser_server import (
+    KEY_WARNING,
+    TOOLS,
+    box_rows,
+    browser_setting,
+    key_warns,
+    with_browser,
+)
+from harness.mcp.loop import MAX_LOOP_ACTIONS
 from harness.mcp.config import RESERVED_SERVER_NAMES, LoadedConfig
 from harness.mcp.loop import STEP_SEND_MAX_BYTES, results_block
 from harness.mcp.plan import Plan, Refusal, read_plan
@@ -98,11 +106,58 @@ def test_only_http_and_https_open(url):
 
 
 def test_the_providers_chat_origin_never_opens():
-    chat = ("https://copilot.example.org",)
-    with pytest.raises(BrowserToolError) as refused:
-        check_url("https://COPILOT.example.org/chat?x=1", chat)
-    assert refused.value.code == "provider_origin"
+    chat = ("copilot.example.org",)
+    for url in ("https://COPILOT.example.org/chat?x=1", "http://copilot.example.org:8080/",
+                "https://copilot.cloud.microsoft/chat"):  # a known chat host, whatever is set
+        with pytest.raises(BrowserToolError) as refused:
+            check_url(url, chat)
+        assert refused.value.code == "provider_origin"
     assert check_url("https://mail.example.org/", chat) == "https://mail.example.org/"
+
+
+# Assembled at run time: no versioned line holds an address with a user part.
+AT = "@"
+
+
+@pytest.mark.parametrize("url", [f"https://user{AT}mail.example.org/",
+                                 f"https://u:p{AT}mail.example.org/",
+                                 f"https://mail.example.org{AT}evil.example.net/"])
+def test_s4_an_address_with_a_user_part_never_opens(url):
+    with pytest.raises(BrowserToolError) as refused:
+        check_url(url, ())
+    assert refused.value.code == "bad_url"
+
+
+def test_s4_the_open_box_shows_the_host_after_idna_and_when_it_leaves():
+    rows = box_rows("open", {"url": "https://bücher.example/x"}, None, None,
+                    tab_url="https://mail.example.org/inbox")
+    assert "host:    xn--bcher-kva.example (leaves mail.example.org)" in rows
+    same = box_rows("open", {"url": "https://mail.example.org/settings"}, None, None,
+                    tab_url="https://mail.example.org/inbox")
+    assert "host:    mail.example.org" in same
+
+
+@pytest.mark.parametrize("given", ["button >> nth=0", "xpath=//a", "text=Send", "css=#a",
+                                   "internal:role=button", "//button", "nth=0", "id=x"])
+def test_m1_only_plain_css_is_a_selector(given):
+    with pytest.raises(BrowserToolError) as refused:
+        css_selector(given)
+    assert refused.value.code == "bad_selector"
+    assert css_selector("#f > button:nth-of-type(1)") == "css=#f > button:nth-of-type(1)"
+    assert css_selector("a[href='x=1']") == "css=a[href='x=1']"
+    assert css_selector("li:first-child a") == "css=li:first-child a"
+
+
+def test_m3_keys_that_can_send_warn_in_the_box():
+    assert all(key_warns(key) for key in ("Enter", "Control+Enter", "Meta+Enter", "a", "7"))
+    assert not any(key_warns(key) for key in ("Escape", "Tab", "Control+S", "ArrowDown"))
+    rows = box_rows("press", {"key": "Escape"}, None, None)
+    assert "focus:   the page itself (no element has the focus)" in rows
+    assert KEY_WARNING not in rows
+
+
+def test_the_loop_caps_browser_actions():
+    assert MAX_LOOP_ACTIONS == 20
 
 
 def test_the_two_character_escape_is_a_line_break_and_the_box_shows_every_line():
