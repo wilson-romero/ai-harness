@@ -91,7 +91,13 @@ from harness.mcp.plan_flow import (
     show_reply,
     withdraw_pending_interrupt,
 )
-from harness.mcp.plan_prompt import build_catalogue, loop_instructions
+from harness.mcp.plan_prompt import (
+    build_catalogue,
+    loop_instructions,
+    rules_reminder,
+    shown_loop_instructions,
+)
+from harness.mcp.rules_memory import KEEPS_THREAD, Decision, every_question, rules_digest
 from harness.memory.context import new_nonce
 from harness.mcp.plan_run import PLAN_SKILL_NAME
 from harness.outcome import NOT_DONE, Outcome
@@ -355,13 +361,16 @@ async def run_loop(request: PlanRequest, *, service: SessionService, conn, view:
         except _Stop as stop:
             status, reason = stop.status, stop.reason
         except Exception:
+            runner.remember_rules(None)
             record.finish("stopped", "error")
             state("-")
             raise
         except BaseException:  # Ctrl+C during a question: nothing more is sent
+            runner.remember_rules(None)
             record.finish("interrupted", "interrupted")
             state("-")
             raise
+        runner.remember_rules(reason)
         turns = record.finish(status, reason)
         state("-")
         view.say(f"loop {loop_id}: {status} ({reason}) after {turns} send(s) to "
@@ -423,6 +432,11 @@ class _Loop:
         # memory-capture D3: the answer shown and the steps that ran, for the turn's capture.
         self.answer: str | None = None
         self.traced: list[TracedStep] = []
+        # rules-once-per-conversation: what turn 1 sent of the rules, and whether the model
+        # broke the protocol in this loop (a refused plan, or a json block with no nonce).
+        self.rules_decision: Decision | None = None
+        self.rules_digest = ""
+        self.protocol_broken = False
 
     def _phase(self, turn: _Turn, what: str) -> None:
         """The side panel's line: the turn, what is happening, and the loop's seconds."""
@@ -441,8 +455,17 @@ class _Loop:
     async def run(self) -> None:
         turn = _Turn(1, "question", new_nonce())
         assert turn.nonce is not None
-        instructions = loop_instructions(turn.nonce, self.catalogue, turns=self.loop.max_turns,
-                                         plan_mode=self.setting.plan_mode)
+        decision = self._rules_decision()
+        if decision is None or decision.full:
+            instructions = loop_instructions(turn.nonce, self.catalogue,
+                                             turns=self.loop.max_turns,
+                                             plan_mode=self.setting.plan_mode)
+            what = "with the rules and the catalogue"
+        else:
+            instructions = rules_reminder(turn.nonce, self.catalogue, turns=self.loop.max_turns,
+                                          plan_mode=self.setting.plan_mode)
+            what = "with a reminder of the rules and the tools' names"
+        rules_line = f"; {decision.line}" if decision is not None else ""
         catalogue = self.catalogue
         reads = len(catalogue.lines) - catalogue.offered_writes - catalogue.offered_runs
         mode = self.setting.permission  # permission-modes
@@ -459,12 +482,12 @@ class _Loop:
         self.view.say(f"{self.tag}: {_counter(turn, self.loop)}: {mode}the question, with the "
                       f"catalogue of {reads} read tool(s){writes}; at most "
                       f"{self.loop.max_turns} turns and one closing turn "
-                      "(HARNESS_LOOP_MAX_TURNS). Ctrl+C stops the loop")
+                      f"(HARNESS_LOOP_MAX_TURNS){rules_line}. Ctrl+C stops the loop")
         self.view.detail(
             f"{self.tag}: {_counter(turn, self.loop)}: the harness's instructions, sent "
             "before the question (the memory block, if any, and the question follow; /context "
-            "shows them)", f"instructions: {len(instructions)} characters, with the rules and "
-            "the catalogue", instructions, kind=INSTRUCTIONS)
+            "shows them)", f"instructions: {len(instructions)} characters, {what}{rules_line}",
+            instructions, kind=INSTRUCTIONS)
         text = instructions
         self.full_sent = (turn.number, self.catalogue.text)
         while True:
@@ -625,6 +648,7 @@ class _Loop:
             # as an answer instead of sending a correction. A block that names another nonce
             # (`nonce_mismatch`: a stale plan, or one a result tried to forge) stays a refusal.
             reading = NoPlan()
+            self.protocol_broken = True  # a json block without this turn's nonce
         # loop-prompt-economy D4: a valid plan's reply is folded under its one-line summary;
         # anything else (an answer, a refused plan) is shown whole, as before.
         show_reply(view, response.text, reading)
@@ -634,6 +658,7 @@ class _Loop:
             self.answer = response.text
             raise _Stop("completed", "answer")
         if isinstance(reading, Refusal):
+            self.protocol_broken = True
             step = f" (step {reading.step})" if reading.step else ""
             view.say(f"warning: plan refused: {reading.reason}{step}: {reading.detail}; "
                      "nothing was run")
@@ -704,6 +729,46 @@ class _Loop:
         self.anchor = Anchor(turn.number, session.remote_ref, self.full_sent[1],
                              str(session.response_mode))
         self.full_sent = None
+
+    def _rules_decision(self) -> Decision | None:
+        """rules-once-per-conversation: whether turn 1 sends the rules whole or a reminder;
+        None without the conversation's memory, or with a provider whose thread does not keep
+        earlier questions (the Mock): the rules go whole, said as before."""
+        memory = self.setting.rules_memory
+        provider = self.request.provider
+        keeps = getattr(provider, KEEPS_THREAD, False) is True
+        if memory is None or not keeps:
+            return None
+        session = repo.get_session(self.conn, self.request.session_id)
+        assert session is not None
+        self.rules_digest = rules_digest(shown_loop_instructions(
+            self.catalogue, turns=self.loop.max_turns, plan_mode=self.setting.plan_mode))
+        self.rules_decision = memory.decide(
+            self.request.session_id, digest=self.rules_digest, thread=session.remote_ref,
+            keeps=keeps, reports_ref=accepts_events(provider),
+            active=session.status is SessionStatus.ACTIVE,
+            every=every_question(self.setting.environ))
+        return self.rules_decision
+
+    # The ends of a loop after which the thread's state is not known: its next question sends
+    # the rules whole (a reply that did not complete, a refused plan, Ctrl+C, an error).
+    UNKNOWN_THREAD = frozenset({"reply_not_completed", "reply_truncated", "refused", "error",
+                                "interrupted"})
+
+    def remember_rules(self, reason: str | None) -> None:
+        """After the loop: the thread holds the rules turn 1 sent (or pointed at) when its
+        reply completed and nothing in the loop broke the protocol; else it is forgotten."""
+        memory, decision = self.setting.rules_memory, self.rules_decision
+        if memory is None or decision is None:
+            return
+        anchored = self.anchor is not None and self.anchor.turn == 1
+        if (reason is None or reason in self.UNKNOWN_THREAD or self.protocol_broken
+                or self.corrections or not anchored):
+            memory.forget(self.request.session_id)
+            return
+        assert self.anchor is not None
+        memory.delivered(self.request.session_id, decision, digest=self.rules_digest,
+                         thread=self.anchor.conversation)
 
     def _rules_reason(self, kind: str) -> str | None:
         """`rules_needed` for the next turn, with the session and the provider as they are."""

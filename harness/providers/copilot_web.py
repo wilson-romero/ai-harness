@@ -769,6 +769,10 @@ class CopilotWebProvider:
     # a question never goes into another one: `guard`), so an `/agent` turn may leave out the
     # rules the same conversation already received; only while the reference is unchanged.
     keeps_conversation = True
+    # rules-once-per-conversation: a session's questions all go into its one bound
+    # conversation (reopened by its reference, never another: `guard`), so a later question
+    # may carry a reminder of the rules the same conversation received earlier.
+    keeps_thread_across_questions = True
 
     def __init__(self, settings: Settings, launcher: EdgeLauncher | None = None, *,
                  speed: TurnSpeed | None = None) -> None:

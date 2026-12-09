@@ -108,7 +108,8 @@ def test_every_command_of_d10_and_nothing_else():
                              "detail", "output",  # loop-prompt-economy
                              "remember",  # memory-remember
                              "copy",  # shell-tui D7, revised 2026-11-30
-                             "permissions"}  # permission-modes
+                             "permissions",  # permission-modes
+                             "rules"}  # rules-once-per-conversation
 
 
 @pytest.mark.parametrize("line, message", [

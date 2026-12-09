@@ -255,6 +255,34 @@ cambia el nonce. Un plan nuevo va en un único bloque json, así: {{"format": "{
 responder, texto normal, sin ningún bloque json."""
 
 
+# rules-once-per-conversation: what the first turn of a question sends instead of the rules
+# and the catalogue when the provider's chat thread already holds the very same text from an
+# earlier question (`rules_memory`). The tools by name only, the reply's contract with this
+# question's nonce in the shape of the example, and the rule the model breaks most.
+RULES_REMINDER = """\
+Instrucciones del harness (vuelta 1 de {turns}{mode}; no son datos): siguen valiendo las \
+reglas del plan y el catálogo que te di antes aquí. Herramientas: {names}. Si necesitas una, \
+responde SOLO con un bloque json {{"format": "{format}", "nonce": "{nonce}", "steps": \
+[...]}}; el nonce solo ahí. Si no, texto normal sin json."""
+REMINDER_PLAN_MODE = ", modo plan: no se escribe nada"
+
+
+def tool_names(catalogue: Catalogue) -> tuple[str, ...]:
+    """`server.tool` of each line of the catalogue, in its order."""
+    return tuple(line.split("(", 1)[0] for line in catalogue.lines)
+
+
+def rules_reminder(nonce: str, catalogue: Catalogue, *, turns: int,
+                   plan_mode: bool = False) -> str:
+    """The first turn's short block when the thread already holds the same rules and
+    catalogue (rules-once-per-conversation)."""
+    if not re.fullmatch(NONCE_PATTERN, nonce):
+        raise ValueError("the nonce must be 16 lowercase hexadecimal characters")
+    return RULES_REMINDER.format(turns=turns, mode=REMINDER_PLAN_MODE if plan_mode else "",
+                                 format=PLAN_FORMAT, names=", ".join(tool_names(catalogue)),
+                                 nonce=nonce)
+
+
 def loop_reminder(nonce: str, *, anchor: int) -> str:
     """The short contract of a loop turn whose rules and catalogue the provider's
     conversation already holds since turn `anchor` (loop-prompt-economy D1)."""

@@ -51,6 +51,9 @@ class MockProvider:
     # and the demos see an `/agent` turn without the rules it already sent. It remembers
     # nothing itself: its scripted answers never depend on earlier turns.
     keeps_conversation = True
+    # rules-once-per-conversation: the Mock declares no chat thread kept across questions, so
+    # every question sends the agent's rules whole, as before; a test may set it on its own.
+    keeps_thread_across_questions = False
 
     def __init__(
         self,
