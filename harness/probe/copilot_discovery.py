@@ -205,14 +205,21 @@ INSTALL_JS = r"""
     if (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "INPUT") return el;
     return el.querySelector('[contenteditable="true"], [contenteditable=""], textarea, input') || el;
   };
+  // Never a message box: a read-only or hidden box, or one inside a question, a reply or a
+  // code block (a code viewer in a reply has a read-only textbox and a 1-pixel textarea).
+  const NOT_COMPOSER = '[data-testid="markdown-reply"], [data-testid="chatOutput"], ' +
+    '[data-testid="lastChatMessage"], [role="article"], pre, code, [aria-hidden="true"]';
+  const notComposer = (el) => el.readOnly || el.getAttribute("aria-readonly") === "true" ||
+    !!el.closest(NOT_COMPOSER);
   P.editors = () => {
     const seen = new Set();
     const out = [];
     for (const raw of deepAll(document, EDITABLE)) {
-      if (!visible(raw) || !enabled(raw) || raw.readOnly) continue;
+      if (!visible(raw) || !enabled(raw) || notComposer(raw)) continue;
       const el = editableTarget(raw);
       const outer = el.parentElement && el.parentElement.closest('[contenteditable="true"], [contenteditable=""]');
       const target = outer || el;
+      if (!visible(target) || notComposer(target)) continue;
       if (seen.has(target)) continue;
       seen.add(target);
       const r = target.getBoundingClientRect();
@@ -582,12 +589,15 @@ async def wait_for(check, timeout_s: float, interval_s: float = 0.25):
         await asyncio.sleep(interval_s)
 
 
-async def find_editor(page: Page, found: Discovery) -> int | None:
+async def find_editor(page: Page, found: Discovery, lowest: bool = False) -> int | None:
+    """The largest visible editable box; with `lowest`, the one lowest on the page (the
+    message box sits below the conversation)."""
     editors = await js(page, "editors")
     found.facts["editors_visible"] = len(editors)
     if not editors:
         return None
-    best = max(editors, key=lambda e: (e["area"], e["bottom"]))
+    rank = (lambda e: (e["bottom"], e["area"])) if lowest else (lambda e: (e["area"], e["bottom"]))
+    best = max(editors, key=rank)
     found.facts["editor_kind"] = best["kind"]
     found.facts["editor_has_paragraph"] = best["paragraph"]
     selectors = await js(page, "selectors", best["serial"], 1, None)
