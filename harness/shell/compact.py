@@ -43,6 +43,12 @@ _RAN_EXIT = re.compile(r"ran: (.+): exit (-?\d+) in (\d+(?:\.\d+)?) s; its proce
                        r"above \(foreign text\)")
 _PLAN_RAN = re.compile(r"plan: \S+: run: exit -?\d+ in \d+(?:\.\d+)? s; its process group was "
                        r"ended; ")
+_ONE_COMMAND = re.compile(r"plan: \S+: one command; it is shown with its exact words")
+_RUN_OUTPUT = re.compile(r"step \d+ of \d+ \([^)\n]*\): workspace\.run output \(foreign text\)")
+# The lines of a decided box's copy kept in its fold, after its title (tui-messages).
+BOX_KEPT = {"Edit approval requested": ("file:", "bytes:"),
+            "Write approval requested": ("file:", "bytes:"),
+            "Run approval requested": ("source:",)}
 _NARRATION = ("running plan: ", "plan sha256: ",
               "note: this conversation now holds what the reads returned")
 
@@ -88,7 +94,8 @@ class Compactor:
         line = text.split("\n", 1)[0]
         if text.startswith(_NARRATION) or _LOOP_TURN.match(line) or _NO_PLAN.fullmatch(line) \
                 or _RESULT_OF.match(line) or _PLAN_NOTES.match(line) \
-                or _PLAN_RAN.match(line):
+                or _PLAN_RAN.match(line) or _ONE_COMMAND.match(line) \
+                or _RUN_OUTPUT.fullmatch(line):
             self.plan_block = text.startswith("running plan: ")
             return Route(DETAILS)
         if (match := _PLAN_STEPS.fullmatch(_FOLDED.sub("", line))) is not None:
@@ -143,3 +150,17 @@ class Compactor:
         if redacted != "0":
             return Route(SHORT, f"{words}, {redacted} credential(s) redacted", warn=True)
         return Route(SHORT, words)
+
+
+def box_preview(lines: list[str]) -> list[int]:
+    """The rows of a decided approval box's copy shown while it is folded: its title and at
+    most two of its lines (an edit's or a write's `file:` and `bytes:`, a run's `source:`;
+    any other box its first two lines). Every other row stays one keypress away."""
+    if not lines:
+        return []
+    labels = BOX_KEPT.get(lines[0].strip())
+    if labels is None:
+        return list(range(min(3, len(lines))))
+    picked = [n for n, line in enumerate(lines[1:], start=1)
+              if line.strip().startswith(labels)]
+    return [0, *picked[:2]]

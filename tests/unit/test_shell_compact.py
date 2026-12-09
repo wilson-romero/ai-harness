@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from harness.shell.compact import DETAILS, KEEP, SHORT, Compactor
+from tests.mcp_support import hang_guard  # noqa: F401 - fixture
 
 LOOP = "loop 01a25c71-aaaa-bbbb-cccc-000000000000"
 PLAN = "01a25c73-aaaa-bbbb-cccc-000000000000"
@@ -121,3 +122,62 @@ def test_a_run_that_did_not_simply_exit_stays_whole(line):
 ])
 def test_the_plan_line_of_a_run_that_did_not_simply_exit_is_kept(line):
     assert _turn().harness(line, now=0).how == KEEP
+
+
+def test_a_decided_box_folds_to_its_title_and_two_lines():
+    from harness.shell.compact import box_preview
+
+    edit = ["Edit approval requested", "  file:     src/app.py", "  warning:  w",
+            "  bytes:    151 -> 150", "  hash:     h"]
+    assert box_preview(edit) == [0, 1, 3]
+    run = ["Run approval requested", "  warning:  w", "  source:   the model's plan",
+           "  output:   o", "  risks:    r"]
+    assert box_preview(run) == [0, 2]
+    assert box_preview(["Plan approval requested", "a", "b", "c"]) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("line", [
+    f"plan: {PLAN}: one command; it is shown with its exact words and asked in its own box, "
+    "like /run",
+    "step 1 of 1 (r): workspace.run output (foreign text)",
+])
+def test_the_run_step_narration_goes_to_the_details(line):
+    c = _turn()
+    assert c.harness(line, now=0).how == DETAILS
+    assert c.foreign() == KEEP  # the command's output that follows stays on the screen
+
+
+async def test_the_copy_of_a_decided_edit_box_is_folded_whole_and_opens(tmp_path, hang_guard):  # noqa: F811
+    from harness.mcp.config import LoadedConfig
+    from harness.shell.tui import BoxCopyBlock
+    from tests.tui_support import Tui
+    from tests.unit.test_agent_default import ASK, EDIT_TURNS
+    from tests.unit.test_loop_prompt_economy_agent import Chat
+    from tests.unit.test_shell_tui_buttons import _enabled
+    from tests.workspace_support import builder
+
+    built = builder.build(tmp_path / "base")
+    data_dir = tmp_path / "datos"
+    data_dir.mkdir()
+    tui = Tui(data_dir, Chat(EDIT_TURNS), arm_s=0.0, environ={},
+              mcp_config=lambda: LoadedConfig(None))
+    async with tui.app.run_test(size=(80, 24)) as pilot:
+        await tui.send(pilot, f"/workspace {built.root}")
+        await tui.until(pilot, lambda: "Workspace" in tui.side())
+        await tui.send(pilot, ASK)
+        await tui.approval_box(pilot)
+        await tui.read_box(pilot)
+        await _enabled(tui, pilot, "approve")
+        await pilot.click("#approve")
+        await tui.until(pilot, lambda: "completed (answer)" in tui.side())
+        await tui.ready(pilot)
+        block = tui.app.query_one(BoxCopyBlock)
+        shown = str(block.render())
+        assert shown.splitlines()[0] == "Edit approval requested"
+        assert "file:" in shown and "bytes:" in shown and "hash:" not in shown
+        assert f"… {block.total - 3} more lines · enter/click to expand" in shown
+        assert "hash:" in tui.app.shown_text("all")  # whole in /copy all
+        tui.app.toggle_item(block)
+        await pilot.pause(0.05)
+        assert "hash:" in str(block.render())  # one keypress opens every line
+        await tui.send(pilot, "/exit")

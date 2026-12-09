@@ -111,7 +111,7 @@ from harness.shell.render import (
     rows_of_plain_text,
 )
 from harness.shell import output, spacing
-from harness.shell.compact import DETAILS, SHORT, Compactor
+from harness.shell.compact import DETAILS, SHORT, Compactor, box_preview
 from harness.shell.clipboard import Clipboard
 from harness.shell.clipboard import deliver as deliver_copy
 from harness.shell.palette import ROLES
@@ -368,7 +368,8 @@ class TuiTerminal:
     def show(self, text: str) -> None:
         approval = self._approval
         if approval is not None and text == approval[0]:
-            self._post("show_approval_header", [*approval[1], *approval[3]])
+            self._post("show_approval_header", [*approval[1], *approval[3]],
+                       self._concise())
             return
         self.show_rows(rows_of_plain_text(text))
 
@@ -822,6 +823,7 @@ class ForeignBlock(FoldBlock):
 
 
 NOTICE_WHO = {CONTEXT: "context", SKILL: "skill steps"}
+BOX_COPY = "box copy"  # tui-messages: a decided box's copy; no later line joins it
 
 
 class NoticeBlock(FoldBlock):
@@ -871,6 +873,41 @@ class DetailsBlock(NoticeBlock):
     def summary(self) -> Content:
         return chrome_line(CLOSED, f"details ({plural(self.total, 'line')})", "",
                            foreign=False)
+
+
+class BoxCopyBlock(NoticeBlock):
+    """tui-messages: the copy of a decided approval box, a block of its own (no later line
+    joins it). Folded it shows the rows of `picked` (its title and at most two lines), then
+    how many more there are; opened, every row in order."""
+
+    def __init__(self, rows: list[Row], picked: list[int], *, preview: int,
+                 height_of: HeightOf | None = None) -> None:
+        self.picked = [n for n in picked if 0 <= n < len(rows)] or [0]
+        super().__init__(rows, kind=BOX_COPY, preview=preview, height_of=height_of)
+        if len(self.picked) < len(rows):
+            self.fold = Fold.PREVIEW
+            self._show()
+
+    @property
+    def toggleable(self) -> bool:
+        return True
+
+    def shown_rows(self) -> int:
+        if self.fold is Fold.PREVIEW:
+            return len(self.picked)
+        return super().shown_rows()
+
+    def toggle(self) -> None:
+        self.set_fold(Fold.EXPANDED if self.fold is not Fold.EXPANDED else Fold.PREVIEW,
+                      manual=True)
+
+    def body(self, count: int) -> Content:
+        if self.fold is not Fold.PREVIEW:
+            return super().body(count)
+        shown = rows_content([self.rows[n] for n in self.picked])
+        hidden = self.total - len(self.picked)
+        return Content.assemble(shown, "\n", (hidden_footer(hidden), CHROME)) if hidden \
+            else shown
 
 
 class OutcomeBlock(FoldBlock):
@@ -2556,8 +2593,16 @@ class HarnessApp(App[int]):
             if row is not None:
                 group, foreign = [row], _is_foreign(row)
 
-    def show_approval_header(self, header: list[str]) -> None:
-        self._add_rows(harness_rows(header, None), False, None)
+    def show_approval_header(self, header: list[str], concise: bool = False) -> None:
+        """The copy of a decided box in the pane. Concise (tui-messages): a block of its own,
+        folded to its title and at most two of its lines until opened; whole in `/copy all`."""
+        rows = harness_rows(header, None)
+        if not concise:
+            self._add_rows(rows, False, None)
+            return
+        self._turn().add(BoxCopyBlock(rows, box_preview([row_text(row) for row in rows]),
+                                      preview=self._preview(), height_of=self._height_of(False)))
+        self._follow()
 
     def show_panel(self, panel: PanelState) -> None:
         side = self.query_one(SidePanel)
