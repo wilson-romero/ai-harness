@@ -190,6 +190,9 @@ class PlanSetting:
     # code-run D11: the loop's runs (`run_step.RunGuard`: its budget of `MAX_RUNS_PER_LOOP` and
     # the commands the person rejected); None outside a loop.
     run_guard: object | None = None
+    # permission-modes: the person's mode (`workspace.permission.MODES`), handed to the
+    # writers of the agent's plans only; `ask` keeps a box for every change and command.
+    permission: str = "ask"
 
 
 def results_shown_whole(setting: PlanSetting, servers) -> bool:

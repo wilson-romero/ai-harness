@@ -56,7 +56,7 @@ async def test_slash_opens_the_commands_and_typing_filters_without_losing_a_key(
         await pilot.press("/")
         assert listing.showing and listing.highlighted is None  # nothing chosen yet
         assert _rows(listing)[0].startswith("/help") and "this list" in _rows(listing)[0]
-        assert len(listing.items) == 24  # /curate (memory-curator D2); /capture (memory-capture); /copy (shell-tui D7, revised); /recall (memory-recall); with /mode, /plan, /agent, /undo, /detail, /output,
+        assert len(listing.items) == 26  # /setup (setup-assistant); /permissions (permission-modes); /curate (memory-curator D2); /capture (memory-capture); /copy (shell-tui D7, revised); /recall (memory-recall); with /mode, /plan, /agent, /undo, /detail, /output,
         # /remember (memory-remember) and /run (code-run)
         # (code-mode) and /workspace (workspace-tools B2)
         await pilot.press(*"sk")
@@ -78,9 +78,10 @@ async def test_arrows_choose_enter_takes_the_chosen_and_never_sends(tmp_path):
     async with tui.app.run_test(size=SIZE) as pilot:
         prompt, listing = await _open(tui, pilot)
         await pilot.press(*"/s")
-        assert [i.insert for i in listing.items][:3] == ["/status", "/sessions", "/skill "]
+        assert [i.insert for i in listing.items][:4] == ["/status", "/setup", "/sessions",
+                                                         "/skill "]  # /setup: setup-assistant
         await pilot.press("down", "down")
-        assert listing.chosen().insert == "/sessions"
+        assert listing.chosen().insert == "/setup"
         await pilot.press("up")
         assert listing.chosen().insert == "/status"
         await pilot.press("enter")

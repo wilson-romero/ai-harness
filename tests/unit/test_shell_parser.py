@@ -98,6 +98,7 @@ def test_every_command_of_d10_and_nothing_else():
                              "mode",  # response-mode, 2026-11-27
                              "recall",  # memory-recall
                              "capture",  # memory-capture
+                             "setup",  # setup-assistant
                              "curate",  # memory-curator, slice D2
                              "plan",  # code-mode slice 2
                              "agent",  # code-mode A3
@@ -106,11 +107,12 @@ def test_every_command_of_d10_and_nothing_else():
                              "run",  # code-run
                              "detail", "output",  # loop-prompt-economy
                              "remember",  # memory-remember
-                             "copy"}  # shell-tui D7, revised 2026-11-30
+                             "copy",  # shell-tui D7, revised 2026-11-30
+                             "permissions"}  # permission-modes
 
 
 @pytest.mark.parametrize("line, message", [
-    ("/p x", "/p is not a command; /plan is typed in full"),
+    ("/p x", "/p is the start of more than one command: /plan, /permissions"),
     ("/pl x", "/pl is not a command; /plan is typed in full"),
     ("/pla x", "/pla is not a command; /plan is typed in full"),
     ("/m deep", "/m is the start of more than one command: /memory, /mode"),
