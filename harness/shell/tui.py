@@ -125,7 +125,7 @@ OFF = "off in the conversation"
 CRASHED = ("ai-harness: the full screen stopped on an internal error; nothing of the "
            "conversation is shown here. The session was released; `chat --plain` works "
            "without the full screen.")
-READY_HINT = "Type a question, or / for a command"
+READY_HINT = "Type a question, / for a command, ! for a shell command"
 BUSY_HINT = "working: ctrl+c interrupts"
 BROWSE_HINT = "browsing the blocks: esc or any letter goes back to typing"
 # The keys that matter most first: a narrow terminal cuts the end of the line.
