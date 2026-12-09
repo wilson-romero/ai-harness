@@ -140,6 +140,28 @@ def below_hint(rows: int) -> str:
     return f"↓ {rows} more {'row' if rows == 1 else 'rows'} below  "
 ARM_S = 0.5  # the approval buttons stay disabled this long after the box opens
 HISTORY_MAX = 200  # lines typed at the conversation input, kept in memory only
+# multiline paste: a pasted block of several lines waits above the input as one chip; the turn
+# shows at most this many of its lines (the whole text is what is sent).
+PASTE_SHOWN_LINES = 8
+PASTED_CHIP = "pasted text: {lines}, {chars} · backspace at the start of the line removes it"
+
+
+def pasted_text(text: str) -> str:
+    """multiline paste: a paste as the person meant it: CR LF and lone CR become LF, and one
+    trailing line end goes (a copied line usually carries one). Indentation, blank lines and
+    tabs are kept."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text[:-1] if text.endswith("\n") else text
+
+
+def shown_line(line: str) -> str:
+    """The line of a turn as shown: a long pasted block is cut to its first lines and says how
+    many more were sent (the whole text went to the provider)."""
+    lines = line.split("\n")
+    if len(lines) <= PASTE_SHOWN_LINES:
+        return line
+    rest = len(lines) - PASTE_SHOWN_LINES
+    return "\n".join([*lines[:PASTE_SHOWN_LINES], f"… {plural(rest, 'more line')} (pasted)"])
 TICK_S = 1.0
 # The longest text sent to the terminal's clipboard by OSC 52 (D7, revised; review of #71,
 # LOW 3): terminals cap the sequence, and a long one is a long write to the screen. Longer
@@ -829,7 +851,7 @@ class Turn(Vertical):
         self.closed = False
         self.manual = False
         self.summary_line = Block(Content(""), classes="turn-summary")
-        self.you = Block(plain(line), classes="you") if line is not None else None
+        self.you = Block(plain(shown_line(line)), classes="you") if line is not None else None
         self.items: list[FoldBlock] = []
 
     def mount_header(self) -> None:
@@ -1124,6 +1146,46 @@ class PromptInput(Input):
         self._generation = 0  # which request a folder listing answers
         self._tab_waits: int | None = None  # a Tab that waits for a listing to complete
         self.listings = 0  # folder listings started (the tests count them)
+        # multiline paste: the lines of a pasted block before the input's line, kept whole
+        # (Input keeps only the first line of a paste); None when there is none.
+        self.pasted: str | None = None
+
+    # -- multiline paste --------------------------------------------------------------------------
+
+    def _on_paste(self, event: Paste) -> None:
+        """A paste of several lines: its last line goes into the input, the lines before it
+        wait above as one block; Enter sends them together as one question."""
+        event.prevent_default()  # Input's own handler would add the first line again
+        text = pasted_text(event.text)
+        if "\n" not in text:
+            if text:
+                self.replace(text, *self.selection)
+            event.stop()
+            return
+        event.stop()
+        start, end = sorted(self.selection)
+        head, _, last = text.rpartition("\n")
+        block = self.value[:start] + head
+        self.pasted = block if self.pasted is None else f"{self.pasted}\n{block}"
+        rest = self.value[end:]
+        self.value = last + rest
+        self.cursor_position = len(last)
+        self._show_preview()
+
+    def full_text(self) -> str:
+        """What Enter sends: the pasted block, if any, then the input's line."""
+        return self.value if self.pasted is None else f"{self.pasted}\n{self.value}"
+
+    def clear_pasted(self) -> None:
+        self.pasted = None
+        self._show_preview()
+
+    def _chip(self) -> str | None:
+        if self.pasted is None:
+            return None
+        text = self.full_text()
+        return PASTED_CHIP.format(lines=plural(text.count("\n") + 1, "line"),
+                                  chars=plural(len(text), "character"))
 
     # -- completion (command-completion D2) ------------------------------------------------------
 
@@ -1246,7 +1308,8 @@ class PromptInput(Input):
         # there, as its title; otherwise on its lower border.
         short = self.screen.has_class("-short")
         self.border_subtitle = None if short else shown
-        self.border_title = shown if short else None
+        chip = self._chip()  # a pasted block waiting: said on the top rule, before a preview
+        self.border_title = plain(chip) if chip else (shown if short else None)
 
     def set_hint(self, hint: str) -> None:
         self._hint = hint
@@ -1265,6 +1328,12 @@ class PromptInput(Input):
         self.app.blocks_action(what, *args)  # type: ignore[attr-defined]
 
     async def _on_key(self, event: Key) -> None:
+        if event.key == "backspace" and self.pasted is not None and not self.browsing \
+                and self.cursor_position == 0 and self.selection.is_empty:
+            event.stop()
+            event.prevent_default()
+            self.clear_pasted()  # multiline paste: the block goes, the line stays
+            return
         if event.key == "tab" and not self.browsing:
             # Here, in the order of the keys, not as a binding: a binding of a key that came
             # in one write with the keys before it ran late or not at all at a real terminal
@@ -2661,10 +2730,13 @@ class HarnessApp(App[int]):
         if not isinstance(event.input, PromptInput):
             return
         event.stop()
-        line = event.value
+        prompt = event.input
+        line = prompt.full_text() if isinstance(prompt, PromptInput) else event.value
         if self._submit(line):
-            event.input.remember(line)
-            event.input.value = ""
+            if "\n" not in line:  # a pasted block is not recalled into a one-line input
+                prompt.remember(line)
+            prompt.value = ""
+            prompt.clear_pasted()
 
     def _submit(self, line: str) -> bool:
         if self._leaving:

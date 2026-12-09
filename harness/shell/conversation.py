@@ -618,6 +618,11 @@ class Conversation:
             if line is None:
                 self._say("end of input: leaving the conversation")
                 return
+            if "\n" in line:
+                # multiline paste: a block of several lines (pasted at the full screen) is a
+                # question, whatever its first line starts with: never `!` nor a command.
+                await self._run_action(Question(line))
+                continue
             if line.startswith(BANG):  # bang command: the typed line only, at its first column
                 await self._run_action(Command("bang", (line,)))
                 continue
