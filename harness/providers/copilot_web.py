@@ -80,6 +80,8 @@ from harness.providers.copilot_defaults import (
     Learned,
     buttons_near,
     send_button,
+    is_question,
+    question_shown,
     shows_action_row,
     text_amount,
     write_diagnosis,
@@ -1581,7 +1583,9 @@ class _Turn:
                     "the answer did not finish before the deadline (HARNESS_REQUEST_TIMEOUT_S)"
                 )
             self.try_bind(page)
-            if self.learn_turns:
+            # Learned only while the turn locators (a known variant's, or learned before) find
+            # nothing: they are tried first.
+            if self.learn_turns and new_user is None and not await users.count():
                 learned = await learn_turns(page, self.request.prompt, self.typed_into)
                 if learned is not None:
                     self.learn_turns = False
@@ -1598,6 +1602,9 @@ class _Turn:
             if new_user is None or not await users.evaluate_all(IS_NEW_USER_JS,
                                                                 [last_user, new_user]):
                 new_user = await _new_user_turn(users, last_user)
+                if new_user is not None and self.plan.learning and not await is_question(
+                        page, self.request.prompt, new_user):
+                    new_user = None  # a turn, but not the one just sent
             if turn is not None and (new_user is None or not await assistants.evaluate_all(
                     IS_ANSWER_JS, [new_user, turn])):
                 with contextlib.suppress(PlaywrightError):
@@ -1645,6 +1652,11 @@ class _Turn:
                     )
                     await self.submit(composer)
                     pressed_at = time.monotonic()
+                elif (not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S
+                      and self.plan.learning and await question_shown(page, self.request.prompt)):
+                    # The question is on the page, its reply not yet: the request's deadline
+                    # governs from here, not the recognition window.
+                    confirmed = True
                 elif not unchanged and time.monotonic() - sent_at >= USER_TURN_WAIT_S:
                     if self.plan.learning:
                         raise ProviderUncertain(await self.unrecognised(page))

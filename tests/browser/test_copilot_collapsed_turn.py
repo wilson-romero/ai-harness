@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from harness.providers import copilot_web
+from harness.providers.copilot_defaults import load_learned
 from tests.browser.test_copilot_no_measurement import _env
 from tests.browser.test_copilot_provider import new_session, prompts_in, session_row
 from tests.copilot_app import SyntheticCopilot, make_reply
@@ -41,8 +43,8 @@ def _answer_only(out: str, prompt: str) -> None:
 
 
 @pytest.mark.parametrize("page", [{"clamp": "css"}, {"clamp": "prefix"},
-                                  {"clamp": "css", "shadow": "1"}],
-                         ids=["css", "prefix", "css-in-shadow-root"])
+                                  {"clamp": "css", "shadow": "1"}, {"clamp": "css", "ids": "1"}],
+                         ids=["css", "prefix", "css-in-shadow-root", "known-test-ids"])
 def test_a_collapsed_long_question_gets_its_answer_read(cli, copilot_app, tmp_path, data_dir,
                                                         page):
     env = _home(copilot_app, tmp_path, data_dir, **page)
@@ -60,6 +62,24 @@ def test_a_collapsed_long_question_gets_its_answer_read(cli, copilot_app, tmp_pa
     _answer_only(out, second)
     assert prompts_in(copilot_app, ref) == [first, second]
     assert copilot_app.prompt_count == 2  # nothing else was sent
+
+
+@pytest.mark.parametrize("ids", ["1", "0"], ids=["known-test-ids", "learned"])
+def test_a_reply_that_starts_after_the_recognition_window_is_waited_for(
+        cli, copilot_app, tmp_path, data_dir, monkeypatch, ids):
+    """The question shows at once, its reply only later than the 30 s window (here scaled
+    down: 2 s, the reply after 4 s): the request's deadline governs, never `uncertain`."""
+    monkeypatch.setattr(copilot_web, "USER_TURN_WAIT_S", 2.0)
+    env = _home(copilot_app, tmp_path, data_dir, clamp="css", ids=ids, reply_delay_ms="4000")
+    session_id = new_session(cli, env)
+    prompt = harness_prompt(1, "hola ZQX-END-4")
+    code, out, err = cli("ask", session_id, prompt, **env)
+    assert code == 0, err
+    _answer_only(out, prompt)
+    assert copilot_app.prompt_count == 1
+    learned = load_learned(data_dir)
+    # With the known test ids those are used as they are; without them they were learned.
+    assert (learned.user_turn.test_id == "chatOutput") is (ids == "1")
 
 
 # Every text the page shows, in some text node or attribute: none may reach the diagnosis.

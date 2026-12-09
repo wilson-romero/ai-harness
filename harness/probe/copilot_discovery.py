@@ -412,7 +412,19 @@ INSTALL_JS = r"""
     };
     P.lastSearch = { key: key.length, examined: 0 };
     if (squeeze(deepText(document.body)).includes(key)) descend(document.body);
-    return hits.filter((el) => visible(el) && !el.closest(EDITABLE)).map(reg);
+    // Never in navigation: a history entry is titled by the question's beginning, and a
+    // screen-reader copy of it is a 1-pixel element.
+    const inNav = (el) => { for (let x = el; x; x = parentOf(x)) if (x.matches && x.matches("a, nav, [role=navigation]")) return true; return false; };
+    const tiny = (el) => { const r = el.getBoundingClientRect(); return r.width <= 2 || r.height <= 2; };
+    return hits.filter((el) => visible(el) && !el.closest(EDITABLE) && !inNav(el) && !tiny(el)).map(reg);
+  };
+  P.startsWithQuestion = (prompt, el) => {
+    const key = P.questionKey(prompt);
+    const text = el ? squeeze(deepText(el)) : "";
+    // At the start of the turn's text (a short label may come first), or a turn that holds
+    // only the first part of a collapsed question.
+    return !!key && text.length > 0 &&
+      (text.slice(0, key.length + 60).includes(key) || (text.length >= 20 && key.startsWith(text)));
   };
   P.turnPair = (prompt, editor) => {
     const found = P.findQuestion(prompt);

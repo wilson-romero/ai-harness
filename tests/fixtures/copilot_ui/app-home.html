@@ -13,6 +13,11 @@
     clamp=prefix the same, but the page holds only the first 200 characters and an ellipsis
     echo=0       the sent question is not shown at all (negative control)
     shadow=1     the chat (editor, thread, buttons) lives inside an open shadow root
+    ids=1        the question's text and the reply carry the test ids a known variant uses
+                 (chatQuestion > article > chatOutput; lastChatMessage > markdown-reply), the
+                 history gets five entries titled by the question's first 50 characters, each
+                 with a 1-pixel copy, and the reply repeats the person's last line
+    reply_delay_ms=N  the reply's first text comes N ms after the question shows
   With clamp, a reply is followed by its action row (four icon buttons) and, under the last
   one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
@@ -77,6 +82,7 @@
   const send = root.querySelector(".send");
   const titles = document.querySelector(".history");
   const clamp = params.get("clamp");
+  const ids = params.get("ids") === "1";
   let conversation = null;
   let busy = false;
 
@@ -99,8 +105,21 @@
     chevron.className = "chevron";
     chevron.setAttribute("aria-label", "Expandir");
     chevron.textContent = "v";
-    wrap.append(box, chevron);
-    thread.appendChild(wrap);
+    if (!ids) {
+      wrap.append(box, chevron);
+      thread.appendChild(wrap);
+      return;
+    }
+    box.dataset.testid = "chatOutput";
+    const article = document.createElement("div");
+    article.setAttribute("role", "article");
+    article.append(box, chevron);
+    const holder = document.createElement("div");
+    holder.dataset.testid = "chatQuestion";
+    holder.appendChild(article);
+    const turn = document.createElement("div");
+    turn.appendChild(holder);
+    thread.appendChild(turn);
   }
   function buttons(cls, labels) {
     const row = document.createElement("div");
@@ -123,6 +142,19 @@
   }
 
   function bubble(mine, text) {
+    if (ids && !mine) {
+      for (const old of root.querySelectorAll('[data-testid="lastChatMessage"]')) delete old.dataset.testid;
+      const last = document.createElement("div");
+      last.dataset.testid = "lastChatMessage";
+      const reply = document.createElement("div");
+      reply.dataset.testid = "markdown-reply";
+      const p = document.createElement("p");
+      p.textContent = text;
+      reply.appendChild(p);
+      last.appendChild(reply);
+      thread.appendChild(last);
+      return p;
+    }
     const wrap = document.createElement("div");
     wrap.className = mine ? "bubble mine" : "bubble";
     const p = document.createElement("p");
@@ -166,12 +198,22 @@
       title.innerHTML = '<a href="#" class="history-link"></a>';
       title.firstChild.textContent = prompt.slice(0, 40);  // a chat is titled by its question
       titles.prepend(title);
+      for (let n = 0; ids && n < 5; n++) {  // earlier attempts, titled the same way
+        const entry = document.createElement("li");
+        entry.innerHTML = '<a href="#" class="history-link"><span></span>' +
+          '<span style="position:absolute;width:1px;height:1px;overflow:hidden"></span></a>';
+        for (const span of entry.querySelectorAll("span")) span.textContent = prompt.slice(0, 50);
+        titles.prepend(entry);
+      }
     }
     conversation = data.conversation;
     window.history.replaceState(null, "", "/chat/conversation/" + conversation + location.search);
+    await sleep(Number(params.get("reply_delay_ms") || 0));
+    const lines = prompt.split("\n").filter((line) => line.trim());
+    const reply = ids ? data.reply + " (" + lines[lines.length - 1] + ")" : data.reply;
     const p = bubble(false, "");
-    for (let i = 0; i < data.reply.length; i += 5) {
-      p.textContent = data.reply.slice(0, i + 5);
+    for (let i = 0; i < reply.length; i += 5) {
+      p.textContent = reply.slice(0, i + 5);
       await sleep(chunkMs);
     }
     endOfReply(true);

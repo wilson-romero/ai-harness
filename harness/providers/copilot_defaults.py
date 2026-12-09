@@ -51,6 +51,11 @@ DEFAULT_STABILITY_MS = 10_000
 DEFAULT_MAX_PROMPT_CHARS = 8000
 # Matches no element: a part not learned yet counts nothing on the page.
 UNLEARNED = LocatorSpec(css="ai-harness-unlearned")
+# Tried first, before anything is learned: the test ids a known variant of the page marks
+# its question text and its reply with (seen on the real page, by structure only, 2026-12-09).
+# On a page without them they match nothing and the run-time learning takes over.
+KNOWN_QUESTION = LocatorSpec(test_id="chatOutput")
+KNOWN_REPLY = LocatorSpec(test_id="markdown-reply")
 UNLEARNED_REF = ConversationRef(kind="query_param", param="ai-harness-unlearned")
 # Any visible editable box: enough to tell that the chat is ready, before the editor rule runs.
 ANY_EDITOR = LocatorSpec(css=", ".join(
@@ -87,8 +92,8 @@ def default_measurement(learned: Learned) -> UiMeasurement:
     locators = Locators(
         composer=ANY_EDITOR,  # the editor rule names it on each ready page
         send_with="enter",
-        user_turn=learned.user_turn or UNLEARNED,
-        assistant_turn=learned.assistant_turn or UNLEARNED,
+        user_turn=learned.user_turn or KNOWN_QUESTION,
+        assistant_turn=learned.assistant_turn or KNOWN_REPLY,
     )
     return UiMeasurement(
         schema_version=1,
@@ -157,6 +162,20 @@ async def learn_turns(page: Page, prompt: str,
         if not reply or await js(page, "count", reply[0], None) != 1:
             return None
     return LocatorSpec(css=user[0]), LocatorSpec(css=reply[0])
+
+
+async def is_question(page: Page, prompt: str, element: ElementHandle) -> bool:
+    """Whether this turn's text begins with what was sent (squeezed, as the matcher reads)."""
+    from harness.probe.copilot_discovery import js
+
+    return bool(await js(page, "startsWithQuestion", prompt, element))
+
+
+async def question_shown(page: Page, prompt: str) -> bool:
+    """Whether the question just sent is on the page, outside navigation (no reply needed)."""
+    from harness.probe.copilot_discovery import js
+
+    return bool(await js(page, "findQuestion", prompt))
 
 
 async def shows_action_row(page: Page, turn: ElementHandle) -> bool:
