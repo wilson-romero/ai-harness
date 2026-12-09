@@ -676,6 +676,26 @@ class _Held:
                     await asyncio.wait_for(old.close(run_before_unload=False), PAGE_CLOSE_S)
         return self.page
 
+    async def settled_page(self, host: str, until: float) -> Page | None:
+        """After the tab was lost before anything was typed: the page the browser settled on,
+        when one shows the chat with a message box on the provider's host before `until` (a
+        sign-in at start-up may replace the first tab with its own). None otherwise."""
+        ready = default_measurement(Learned())
+        while not self.gone:
+            for page in reversed(self.context.pages):
+                with contextlib.suppress(PlaywrightError):
+                    if (not page.is_closed() and host_of(page.url) == host
+                            and await classify(page, ready, host) is PageState.READY):
+                        return page
+            if time.monotonic() >= until:
+                return None
+            await asyncio.sleep(STATE_POLL_S)
+        return None
+
+    def adopt(self, page: Page) -> None:
+        """Use this page for the next try, as a new tab: no memory, trusted."""
+        self.page, self.memory, self.untrusted = page, None, False
+
 
 class CopilotWebProvider:
     name = PROVIDER_NAME
@@ -887,7 +907,10 @@ class CopilotWebProvider:
         arrives here as a cancellation) marks it, and the next question gets a new tab."""
         held = self._held
         memory, held.memory = (held.memory, None) if held is not None else (None, None)
+        settled: Page | None = None
         for attempt in (1, 2):
+            if settled is not None and self._held is not None and not self._held.gone:
+                self._held.adopt(settled)
             page = await self._held_page(deadline)
             answered = False
             # The tab is asked again without reloading only on the first attempt, only when
@@ -912,6 +935,11 @@ class CopilotWebProvider:
                     raise
                 turn.events.warn("the Edge tab was lost before anything was typed; "
                                  "trying once more in a new tab")
+                # A page that replaced it (a sign-in at start-up) is waited for and used.
+                if self._held is not None:
+                    until = min(deadline, time.monotonic()
+                                + self._settings.copilot_ready_timeout_s)
+                    settled = await self._held.settled_page(turn.host, until)
             finally:
                 if not answered and self._held is not None:
                     self._held.untrusted = True
@@ -1024,6 +1052,9 @@ class _Turn:
         last_user = await users.last.element_handle() if users_before else None
         self.assistants_at_send = await assistants.count()
         self.users_at_send = users_before
+        # The turns shown now, by identity: after sending, only an unmarked one is new.
+        await users.evaluate_all(MARK_SEEN_JS, True)
+        await assistants.evaluate_all(MARK_SEEN_JS, False)
         composer = self.locators.composer.resolve(page).first
         expected = editor_length(self.request.prompt)
         with timings.phase("type"):
@@ -1859,23 +1890,39 @@ def _sign_in_needed() -> AuthenticationRequired:
     )
 
 
-# Index of the last user turn if it comes after `previous` (or `previous` is None and there is
-# one): the user turn of the prompt just sent. -1 otherwise.
-NEW_USER_JS = """(turns, previous) => {
+# The turns on the page right before sending, kept by identity (a WeakSet on the page's
+# window, replaced at each send): a page that virtualises its list removes older turns when a
+# new one mounts and mounts them again (as new elements) when scrolled to, so neither a count,
+# an index nor the document position of a removed turn tells the new question apart.
+SEEN_KEY = "__aiHarnessSeenTurns"
+MARK_SEEN_JS = f"""(turns, fresh) => {{
+  if (fresh || !(window.{SEEN_KEY} instanceof WeakSet)) window.{SEEN_KEY} = new WeakSet();
+  for (const t of turns) window.{SEEN_KEY}.add(t);
+}}"""
+# Index of the last user turn if it is new: not one of the turns marked before sending (when
+# they were marked), and after `previous` while that is still in the page (or `previous` is
+# None and there is one): the user turn of the prompt just sent. -1 otherwise. A removed
+# `previous` says nothing: the position of an element no longer in the page is arbitrary.
+NEW_USER_JS = f"""(turns, previous) => {{
   const last = turns.length - 1;
   if (last < 0) return -1;
-  if (previous === null) return last;
+  const seen = window.{SEEN_KEY};
+  if (seen instanceof WeakSet && seen.has(turns[last])) return -1;
+  if (previous === null || !previous.isConnected) return last;
   if (turns[last] === previous) return -1;
   return previous.compareDocumentPosition(turns[last]) & Node.DOCUMENT_POSITION_FOLLOWING ? last : -1;
-}"""
+}}"""
 # Whether the tab still ends with the question and answer it showed after its last answer:
 # both still in the page, the question the last user turn, the answer after it (D2).
 SAME_LAST_TURNS_JS = """(turns, [user, answer]) => user.isConnected && answer.isConnected
   && turns[turns.length - 1] === user
   && !!(user.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING)"""
-# Index of the first assistant turn after `user` in document order; -1 if none yet.
-ANSWER_AFTER_JS = """(turns, user) => turns.findIndex(
-  (t) => user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)"""
+# Whether `t` was on the page before sending (marked by MARK_SEEN_JS).
+_SEEN_JS = f"((t) => window.{SEEN_KEY} instanceof WeakSet && window.{SEEN_KEY}.has(t))"
+# Index of the first assistant turn after `user` in document order that was not on the page
+# before sending; -1 if none yet.
+ANSWER_AFTER_JS = f"""(turns, user) => turns.findIndex(
+  (t) => !{_SEEN_JS}(t) && user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)"""
 
 
 # Whether `handle` is, now, the user turn NEW_USER_JS finds.
@@ -1926,8 +1973,9 @@ async def reply_turn(users: Locator, assistants: Locator,
 
 
 # Whether `handle` is, now, the first assistant turn after `user` in document order.
-IS_ANSWER_JS = """(turns, [user, handle]) => turns.find(
-  (t) => user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) === handle"""
+IS_ANSWER_JS = f"""(turns, [user, handle]) => turns.find(
+  (t) => !{_SEEN_JS}(t) && user.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)
+  === handle"""
 # Whether one of `controls` is inside `turn`.
 HOLDS_JS = "(controls, turn) => controls.some((c) => turn.contains(c))"
 
