@@ -43,9 +43,9 @@ $env:HARNESS_PROVIDER = "mock"; ai-harness
 
 Los datos van a `~/ai-harness-data` si existe; si no, a `~/Library/Application Support/ai-harness` (macOS), `~/.local/share/ai-harness` (Linux) o `%LOCALAPPDATA%\ai-harness` (Windows). `HARNESS_DATA_DIR` sigue mandando.
 
-Versión: **0.4.3** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
+Versión: **0.4.4** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Seguridad y límites: [`SECURITY.md`](SECURITY.md).
 
-**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.4.3](#límites-conocidos-de-043) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
+**En esta página:** [Requisitos](#requisitos) · [Instalar](#instalar-en-un-equipo-nuevo) · [Primera prueba sin red](#primera-prueba-sin-red-ni-cuenta-el-mock-2-minutos) · [Con Copilot](#con-copilot) · [Qué puedes hacer dentro](#qué-puedes-hacer-dentro) · [La segunda memoria](#la-segunda-memoria-opcional) · [Límites de 0.4.4](#límites-conocidos-de-044) · [Cambios](#cambios) · [Dónde está cada cosa](#dónde-está-cada-cosa) · [Cómo se trabaja en el proyecto](#cómo-se-trabaja-en-el-proyecto) · [Referencia detallada](#referencia-detallada)
 
 ## Requisitos
 
@@ -58,7 +58,7 @@ Versión: **0.4.3** (`pyproject.toml`). Qué cambió: [Cambios](#cambios). Segur
 
 Después de instalar uv, **cierra la terminal y abre otra**, para que encuentre la orden `uv`.
 
-Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-043)) y Linux (solo los tests automáticos).
+Sistemas: macOS (probado a mano), Windows (tests sin Edge; ver [límites](#límites-conocidos-de-044)) y Linux (solo los tests automáticos).
 
 ## Instalar en un equipo nuevo
 
@@ -68,7 +68,7 @@ macOS o Linux (Terminal):
 
 ```sh
 cd ~
-git clone --branch v0.4.3 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.4.4 https://github.com/wilson-romero/ai-harness.git
 cd ~/ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -78,7 +78,7 @@ Windows (PowerShell):
 
 ```powershell
 cd $HOME
-git clone --branch v0.4.3 https://github.com/wilson-romero/ai-harness.git
+git clone --branch v0.4.4 https://github.com/wilson-romero/ai-harness.git
 cd $HOME\ai-harness
 uv sync --locked
 uv run python main.py --help
@@ -90,7 +90,7 @@ Qué ves: git avisa de `detached HEAD` (es normal con una versión fija), uv ins
 
 | Quieres | Orden de `git clone` |
 |---|---|
-| La versión publicada 0.4.3 (recomendado) | `git clone --branch v0.4.3 https://github.com/wilson-romero/ai-harness.git` |
+| La versión publicada 0.4.4 (recomendado) | `git clone --branch v0.4.4 https://github.com/wilson-romero/ai-harness.git` |
 | La última versión publicada, sea cual sea | `git clone https://github.com/wilson-romero/ai-harness.git` (la rama `main`) |
 | Lo que está en desarrollo, aún sin publicar | `git clone --branch develop https://github.com/wilson-romero/ai-harness.git` |
 
@@ -284,7 +284,7 @@ export HARNESS_MEMORY_MACHINE=equipo-demo
 
 Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `architecture-memory` (una nota de decisión). El harness nunca modifica ni borra una nota existente. Detalle: [Memoria del proyecto](#memoria-del-proyecto) y [`SECURITY.md`](SECURITY.md).
 
-## Límites conocidos de 0.4.3
+## Límites conocidos de 0.4.4
 
 - **Terminal pequeña:** en la pantalla completa, Approve solo se habilita cuando cada fila de la caja ha estado en pantalla: si no cabe, usa `chat --plain`.
 - **Windows:**
@@ -301,6 +301,7 @@ Lo que siempre pide caja: `/remember` (una nota que dictas tú) y el Skill `arch
 
 | Versión | Qué trae |
 |---|---|
+| 0.4.4 | Varias preguntas seguidas en la misma conversación: reconoce la pregunta y la respuesta nuevas aunque la página quite de la vista los mensajes anteriores (comprobado en la página real con seis preguntas seguidas). La primera pregunta ya no se pierde si Edge cambia de pestaña al arrancar. |
 | 0.4.3 | Lee la respuesta de Copilot sin medición, comprobado en la página real: reconoce la pregunta y la respuesta por la estructura de la página. Las extensiones instaladas en el perfil dedicado de Edge funcionan (por ejemplo, un gestor de contraseñas con la llave de acceso). Si no reconoce la página, guarda su estructura, sin texto, para poder corregirlo. |
 | 0.4.2 | Sin medición para quien lo usa: la primera vez es solo iniciar sesión; no se envían prompts de prueba. Funciona con las dos versiones conocidas de la página de Copilot (la que abre en el chat y la que abre en la portada, en español). |
 | 0.4.1 | Abrir y usar: `ai-harness` usa Copilot sin variables; la primera vez abre Edge para iniciar sesión, pregunta si medir y entra a la conversación. El modelo de prueba (Mock) solo se usa si se pide con `HARNESS_PROVIDER=mock`. |

@@ -18,6 +18,11 @@
                  history gets five entries titled by the question's first 50 characters, each
                  with a 1-pixel copy, and the reply repeats the person's last line
     reply_delay_ms=N  the reply's first text comes N ms after the question shows
+    keep=N       a virtualised list: only the newest N turns stay in the page; the older ones
+                 are removed when a question is added
+    remount=1    with keep: once a reply ends, the last turn removed is put back above the
+                 others as new elements, as scrolling up does
+    short=1      every reply is the single character "4"
   With clamp, a reply is followed by its action row (four icon buttons) and, under the last
   one, three suggestion chips; a tall spacer keeps the editor below the visible area.
 -->
@@ -85,8 +90,31 @@
   const ids = params.get("ids") === "1";
   let conversation = null;
   let busy = false;
+  // keep=N: the turns as groups of elements, so the oldest can be removed and put back.
+  const keep = Number(params.get("keep") || 0);
+  const groups = [];
+  const removed = [];
+  const add = (el) => {
+    thread.appendChild(el);
+    if (keep && groups.length) groups[groups.length - 1].push(el);
+  };
+  function startTurn() {
+    if (!keep) return;
+    groups.push([]);
+    while (groups.length > keep) {
+      const old = groups.shift();
+      for (const el of old) el.remove();
+      removed.push(old);
+    }
+  }
+  function remount() {
+    if (!keep || params.get("remount") !== "1" || !removed.length) return;
+    const back = removed.pop().map((el) => el.cloneNode(true));
+    thread.prepend(...back);
+  }
 
   function question(text) {
+    startTurn();
     if (!clamp) return bubble(true, text);
     const wrap = document.createElement("div");
     wrap.className = "bubble mine";
@@ -107,7 +135,7 @@
     chevron.textContent = "v";
     if (!ids) {
       wrap.append(box, chevron);
-      thread.appendChild(wrap);
+      add(wrap);
       return;
     }
     box.dataset.testid = "chatOutput";
@@ -119,7 +147,7 @@
     holder.appendChild(article);
     const turn = document.createElement("div");
     turn.appendChild(holder);
-    thread.appendChild(turn);
+    add(turn);
   }
   function buttons(cls, labels) {
     const row = document.createElement("div");
@@ -130,7 +158,7 @@
       b.textContent = label;
       row.appendChild(b);
     }
-    thread.appendChild(row);
+    add(row);
   }
   function endOfReply(last) {
     if (!clamp) return;
@@ -152,7 +180,7 @@
       p.textContent = text;
       reply.appendChild(p);
       last.appendChild(reply);
-      thread.appendChild(last);
+      add(last);
       return p;
     }
     const wrap = document.createElement("div");
@@ -160,7 +188,7 @@
     const p = document.createElement("p");
     p.textContent = text;
     wrap.appendChild(p);
-    thread.appendChild(wrap);
+    add(wrap);
     return p;
   }
   function showSend() { send.hidden = box.value.trim() === ""; }
@@ -173,7 +201,7 @@
     const turns = (await response.json()).turns;
     turns.forEach((turn, i) => {
       if (turn.role === "user") { question(turn.text); return; }
-      bubble(false, turn.text);
+      bubble(false, params.get("short") === "1" ? "4" : turn.text);
       endOfReply(i === turns.length - 1);
     });
   }
@@ -210,13 +238,15 @@
     window.history.replaceState(null, "", "/chat/conversation/" + conversation + location.search);
     await sleep(Number(params.get("reply_delay_ms") || 0));
     const lines = prompt.split("\n").filter((line) => line.trim());
-    const reply = ids ? data.reply + " (" + lines[lines.length - 1] + ")" : data.reply;
+    const reply = params.get("short") === "1" ? "4"
+      : ids ? data.reply + " (" + lines[lines.length - 1] + ")" : data.reply;
     const p = bubble(false, "");
     for (let i = 0; i < reply.length; i += 5) {
       p.textContent = reply.slice(0, i + 5);
       await sleep(chunkMs);
     }
     endOfReply(true);
+    remount();
     busy = false;
   }
 
