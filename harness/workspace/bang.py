@@ -9,7 +9,8 @@ caps and redaction of the output (`run.render`), the same allow-listed environme
 (`run.command_env`) and the same two rows (`run_flow.record_run`, source `person`, approval
 `granted` with no means and no hash: typed, not asked). The only difference is the program: the
 person's shell with the line as its one argument (POSIX `$SHELL -c`, else `/bin/sh -c`;
-Windows `powershell.exe -NoProfile -Command`, else `cmd.exe /c`), which `/run` refuses by name.
+Windows `powershell.exe -NoProfile -Command`, else `cmd.exe /c`; told apart by PATHEXT or
+COMSPEC in the environment, not by the platform's name), which `/run` refuses by name.
 """
 
 from __future__ import annotations
@@ -33,15 +34,22 @@ SHOWN_MAX = 200
 
 
 def shell_argv(text: str, environ: Mapping[str, str]) -> tuple[str, ...] | None:
-    """The person's shell with `text` as the one command it runs; None: no shell found."""
+    """The person's shell with `text` as the one command it runs; None: no shell found.
+
+    Chosen by what the environment holds, never by the platform's name: a Windows-style
+    environment (PATHEXT or COMSPEC set, even under a terminal that also sets SHELL) gets
+    PowerShell, else cmd (on the PATH, else COMSPEC); any other gets SHELL, else /bin/sh."""
     entries = tuple(entry for entry in run.pinned_path(environ.get("PATH")).split(os.pathsep)
                     if entry)
-    if os.name == "nt":
-        pathext = environ.get("PATHEXT", "")
+    pathext = environ.get("PATHEXT", "")
+    comspec = environ.get("COMSPEC", "")
+    if pathext or comspec:
         for name, flags in (("powershell", ("-NoProfile", "-Command")), ("cmd", ("/c",))):
             hit = find_on_path(name, entries=entries, pathext=pathext)
             if hit is not None:
                 return (str(hit), *flags, text)
+        if comspec and os.path.isabs(comspec) and os.path.isfile(comspec):
+            return (comspec, "/c", text)
         return None
     for shell in (environ.get("SHELL", ""), "/bin/sh"):
         if shell and os.path.isabs(shell) and os.path.isfile(shell) and os.access(shell, os.X_OK):
