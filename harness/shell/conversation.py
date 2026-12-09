@@ -1975,7 +1975,8 @@ class Conversation:
             plan_mode=plan_mode,
             # permission-modes: read when the loop starts; a later /permissions holds for the
             # next message (the command is refused while the agent works).
-            permission=permission.ASK if plan_mode else self._permission,
+            # `--box` asks every box whatever the mode (independent review of #104).
+            permission=permission.ASK if plan_mode or box else self._permission,
             **({"clock": clock} if clock is not None else {}),
         )
         self._plan_busy = True

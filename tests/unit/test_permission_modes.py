@@ -112,6 +112,36 @@ def test_edits_writes_without_a_box_and_the_audit_says_by_which_mode(conn, data_
     assert conversation._permission == "edits"
 
 
+def test_agent_box_asks_every_change_in_edits(conn, data_dir, folder):
+    terminal, _, _ = _run(conn, data_dir, folder, EDIT_TURNS, [f"/agent --box {ASK}"],
+                          [CODE, CODE], mode="edits")
+    assert terminal.text.count("Edit approval requested") == 1
+    assert _writes(conn) == [("edit", "granted", "code", "applied")] and _events(conn) == []
+
+
+def test_ctrl_c_stops_a_plan_of_unasked_writes_before_the_next_change(conn, data_dir, folder,
+                                                                      monkeypatch):
+    import harness.mcp.plan_flow as plan_flow
+
+    two = {"id": "w", "server": "workspace", "tool": "write",
+           "args": {"path": "docs/new.md", "lines": ["x"]}}
+    turns = {turn(1): plan_reply(READ_APP), turn(2): plan_reply(EDIT_APP, two),
+             turn(3): FINAL}
+    real = plan_flow.withdraw_pending_interrupt
+    hits = iter([True])
+
+    def pressed() -> bool:  # Ctrl+C once, after the read: when the writes start
+        done = rows(conn, "SELECT COUNT(*) FROM tool_calls WHERE tool = 'read'")[0][0]
+        return (done == 1 and next(hits, False)) or real()
+
+    monkeypatch.setattr(plan_flow, "withdraw_pending_interrupt", pressed)
+    _run(conn, data_dir, folder, turns, [ASK], mode="edits")
+    assert _app(folder) == APP_BEFORE and not (folder.root / "docs" / "new.md").exists()
+    assert _writes(conn) == [] and _events(conn) == []
+    assert rows(conn, "SELECT status, stop_reason FROM loop_runs") == [
+        ("interrupted", "interrupted")]
+
+
 def test_edits_still_asks_for_a_command(conn, data_dir, folder):
     turns = {turn(1): plan_reply(RUN), turn(2): FINAL}
     terminal, _, _ = _run(conn, data_dir, folder, turns, [ASK], [CODE], mode="edits")

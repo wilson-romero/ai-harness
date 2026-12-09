@@ -449,6 +449,13 @@ def run_write_plan(plan, request, request_id: UUID, config, conn, view, terminal
                                       detail="an earlier change was not written"))
             skipped.append(position)
             continue
+        if permission.writes_unasked(setting.permission) and (cut or interrupted()):
+            # Independent review of #104: with no box to answer, a Ctrl+C is checked before
+            # each change; this one and the rest are not written, and the loop stops.
+            results.append(StepResult(position, step.id, step.server, step.tool, "not_run",
+                                      detail="stopped by Ctrl+C before it was written"))
+            skipped.append(position)
+            continue
         call = WriteCall(step.tool, step.canonical_arguments, step.arguments.get("path"),
                          PlanLink(plan_id, position))
         if folder_state.suspended or entry_sha256(setting.load_config(), step.server,
