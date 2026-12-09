@@ -191,6 +191,9 @@ HELP_TAIL = """\
 Short forms: the start of a command's name is enough when only one command starts so (/sk is
 /skill); the full command is shown (running: ...) before it runs. /plan, /agent, /undo
 and /run have no short form.
+!COMMAND runs COMMAND at once with your own shell in the work folder: no box, no sandbox;
+its output is shown and goes to the provider with your next question (not while /workspace
+send off holds). Ctrl+C stops the command, never the conversation.
 In the full screen, / opens a list of the commands and their arguments: tab or the arrows and
 enter complete, esc closes it; nothing is sent until enter is pressed with the list closed.
 There, text selected with the mouse is copied when the button is released, as /copy copies.
