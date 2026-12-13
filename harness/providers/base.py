@@ -103,7 +103,9 @@ class LLMProvider(Protocol):
 
         A provider may also accept a keyword argument `events` (a `ProviderEvents`) and a
         method `check(prompt)`, a validation without effects that the service calls before
-        anything is recorded. Both are optional: the Mock has neither.
+        anything is recorded. Both are optional: the Mock has neither. Also optional: a
+        method `prompt_limit()` without effects, the most characters one message may have
+        (None when unknown), with which a loop fits its results turns (`loop.prompt_limit`).
 
         Response modes (response-mode D1), also optional: a method `check_mode(mode)`, without
         effects, that raises `ModeUnavailable` when the provider cannot set that mode (without

@@ -79,7 +79,11 @@ from harness.mcp.loop import (
     TurnTooLarge,
     closing_turn,
     correction_turn,
-    results_block,
+    BROWSER_READS,
+    Block,
+    fit_block,
+    prompt_limit,
+    read_page_chars,
     results_turn,
 )
 from harness.mcp.plan import NoPlan, Refusal, read_plan_reply
@@ -687,6 +691,7 @@ class _Loop:
         self._phase(turn, f"plan of {len(reading.steps)} step(s): approval")
         if reading.writes:
             self._check_writes(reading)  # a `_Stop` past the bound or on a repeat: no box
+        self._size_reads(turn, reading)
         outcome = await plan_flow.approve_and_run(
             reading, self.request, response.request_id, self.config, self.conn, view,
             self.terminal, self.setting)
@@ -710,6 +715,28 @@ class _Loop:
         kind = "closing" if last else "results"
         nonce = None if last else new_nonce()
         return _Turn(turn.number + 1, kind, nonce, report.plan_id), report, reading, None
+
+    def _size_reads(self, turn: _Turn, plan) -> None:
+        """browser-tool: before a plan with browser reads runs, the size of each read, so that
+        the next turn fits the provider's message: its limit less the fixed text of that turn
+        (measured with no results), shared by the plan's steps. `fit_block` still cuts what
+        an estimate let through."""
+        from harness.browser_server import size_reads
+
+        if not any((step.server, step.tool) in BROWSER_READS for step in plan.steps):
+            return
+        limit = prompt_limit(self.request.provider)
+        if limit is None:
+            size_reads(self.config, None)
+            return
+        anchor = None
+        if self._rules_reason("results") is None and self.anchor is not None:
+            anchor = self.anchor.turn
+        fixed = results_turn(Block((), 0, 0), turn=turn.number + 1, turns=self.loop.max_turns,
+                             marker=new_nonce(), nonce=new_nonce(), catalogue=self.catalogue,
+                             anchor=anchor, preferences=self.preferences,
+                             retraction=self.retraction, checked=False)
+        size_reads(self.config, read_page_chars(limit, len(fixed), len(plan.steps)))
 
     def _trace(self, plan, report) -> None:
         """memory-capture D3: each step that ran, by its tool and how it ended; a write's path
@@ -864,15 +891,22 @@ class _Loop:
                 return correction_turn(refusal, turn=turn.number, turns=self.loop.max_turns,
                                        nonce=turn.nonce, catalogue=self.catalogue,
                                        preferences=self.preferences,
-                                       retraction=self.retraction)
-            block = results_block(report, plan) if report is not None else None
+                                       retraction=self.retraction,
+                                       limit=prompt_limit(self.request.provider))
+            limit = prompt_limit(self.request.provider)
             marker = new_nonce()
-            while block is not None and any(marker in line for line in block.lines):
-                marker = new_nonce()  # 64 random bits: never, in practice
             if turn.kind == "closing":
-                return closing_turn(turns=self.loop.max_turns, marker=marker, block=block,
-                                    refusal=refusal, preferences=self.preferences,
-                                    retraction=self.retraction)
+                def closing(block, checked=False):
+                    return closing_turn(turns=self.loop.max_turns, marker=marker, block=block,
+                                        refusal=refusal, preferences=self.preferences,
+                                        retraction=self.retraction, limit=limit,
+                                        checked=checked)
+
+                block = (fit_block(report, plan, closing, limit) if report is not None
+                         else None)
+                while block is not None and any(marker in line for line in block.lines):
+                    marker = new_nonce()  # 64 random bits: never, in practice
+                return closing(block, checked=True)
             why = self._rules_reason(turn.kind)
             anchor = None
             if why is None:
@@ -883,10 +917,18 @@ class _Loop:
             else:
                 self.full_sent = (turn.number, self.catalogue.text)
                 self.rules_note = f" with the rules and the catalogue whole ({why})"
-            return results_turn(block, turn=turn.number, turns=self.loop.max_turns,
-                                marker=marker, nonce=turn.nonce, catalogue=self.catalogue,
-                                anchor=anchor, preferences=self.preferences,
-                                retraction=self.retraction)
+
+            def results(block, checked=False):
+                return results_turn(block, turn=turn.number, turns=self.loop.max_turns,
+                                    marker=marker, nonce=turn.nonce, catalogue=self.catalogue,
+                                    anchor=anchor, preferences=self.preferences,
+                                    retraction=self.retraction, limit=limit,
+                                    checked=checked)
+
+            block = fit_block(report, plan, results, limit)
+            while any(marker in line for line in block.lines):
+                marker = new_nonce()  # 64 random bits: never, in practice
+            return results(block, checked=True)
         except TurnTooLarge as exc:
             self.view.say(f"error: {exc}")
             raise _Stop("stopped", "turn_too_large") from None
