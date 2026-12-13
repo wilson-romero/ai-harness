@@ -866,6 +866,14 @@ class CopilotWebProvider:
                 "HARNESS_COPILOT_MAX_PROMPT_CHARS if lower). Nothing was sent"
             )
 
+    def prompt_limit(self) -> int | None:
+        """The most characters one message may have here (what `check` enforces), for the
+        loop to fit a results turn (browser-tool); None when it cannot be known yet."""
+        try:
+            return self._plan().limit
+        except Exception:  # noqa: BLE001 - not configured or not measured: `check` says why
+            return None
+
     def _plan(self) -> _Plan:
         url = self._settings.require_copilot_url()
         data_dir = self._settings.data_dir
