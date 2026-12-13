@@ -134,10 +134,12 @@ def test_setup_refuses_a_missing_path_without_yes(tmp_path, monkeypatch):
 
 def test_setup_skip_writes_no_vault_and_keeps_other_keys(tmp_path, monkeypatch):
     path = _config(tmp_path, monkeypatch)
-    settings_file.write_settings(path, {"vault_root": "/old", "permission_mode": "ask"})
+    settings_file.write_settings(path, {"vault_root": "/old", "permission_mode": "ask",
+                                        "daily_message_limit": "60"})  # usage-stats
     code, _ = _setup(["", ""])
     assert code == 0
-    assert settings_file.read_settings(path) == {"permission_mode": "ask"}
+    assert settings_file.read_settings(path) == {"permission_mode": "ask",
+                                                 "daily_message_limit": "60"}
 
 
 def test_end_of_input_saves_nothing(tmp_path, monkeypatch):

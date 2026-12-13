@@ -93,11 +93,12 @@ def test_unbalanced_quote_is_an_error():
 
 
 def test_every_command_of_d10_and_nothing_else():
-    assert set(COMMANDS) == {"help", "status", "new", "sessions", "resume", "history",
+    assert set(COMMANDS) == {"help", "status", "stats", "new", "sessions", "resume", "history",
                              "memory", "context", "skill", "file", "exit",
                              "mode",  # response-mode, 2026-11-27
                              "recall",  # memory-recall
                              "capture",  # memory-capture
+                             "browser",  # browser-tool
                              "setup",  # setup-assistant
                              "curate",  # memory-curator, slice D2
                              "plan",  # code-mode slice 2
@@ -108,7 +109,8 @@ def test_every_command_of_d10_and_nothing_else():
                              "detail", "output",  # loop-prompt-economy
                              "remember",  # memory-remember
                              "copy",  # shell-tui D7, revised 2026-11-30
-                             "permissions"}  # permission-modes
+                             "permissions",  # permission-modes
+                             "rules"}  # rules-once-per-conversation
 
 
 @pytest.mark.parametrize("line, message", [
@@ -138,3 +140,19 @@ def test_parsing_is_linear():
         except LineError:
             pass
     assert time.monotonic() - started < 5.0
+
+
+@pytest.mark.parametrize("line, name", [
+    ("/st", "status"), ("/sta", "status"), ("/stat", "status"), ("/stats", "stats"),
+    ("/rules full", "rules"), ("/browser on", "browser"), ("/b off", "browser"),
+    ("/setup", "setup"), ("/permissions ask", "permissions"),
+])
+def test_the_commands_of_0_8_0_parse_and_keep_the_narrow_starts(line, name):
+    """Release 0.8.0 merges /rules, /stats and /browser: each parses typed in full, and
+    `/st` still means `/status` (usage-stats: `/stats` is typed in full only)."""
+    from harness.shell.parser import parse_short
+
+    parsed = parse_short(line)
+    assert isinstance(parsed, Command) and parsed.name == name
+    whole = parse_line(f"/{name}" + line.partition(" ")[1] + line.partition(" ")[2])
+    assert isinstance(whole, Command) and whole.name == name

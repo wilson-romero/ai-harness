@@ -181,7 +181,8 @@ class Assistant:
         except settings_file.SettingsFileError as exc:
             self.say(f"The settings file {exc}; it will be replaced.")
             current = {}
-        values = {key: current[key] for key in ("permission_mode", "data_dir") if key in current}
+        kept = ("permission_mode", "data_dir", "daily_message_limit")  # not asked here
+        values = {key: current[key] for key in kept if key in current}
         try:
             vault = self.vault()
             if vault:

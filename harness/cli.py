@@ -150,6 +150,9 @@ def build_parser(prog: str = "main.py") -> argparse.ArgumentParser:
                             help="print the effective values and where each comes from")
     setup_only.add_argument("--check", action="store_true",
                             help="only the self-check of the memory; sends nothing")
+    stats = commands.add_parser(
+        "stats", help="how many messages went to each provider today and in the last 7 days")
+    stats.add_argument("--json", action="store_true", help="print the numbers as JSON")
     add_skill_parser(commands)
     add_mcp_parser(commands)
     add_plan_parser(commands)  # code-mode slice 2
@@ -226,6 +229,8 @@ def _run(args: argparse.Namespace) -> int:
         return _memory(args)
     if args.command == "skill":
         return run_skill_command(args)
+    if args.command == "stats":
+        return _stats(settings, as_json=args.json)
     memory: MemorySettings | None = None
     memory_error: MemoryNotConfigured | None = None
     with_project = args.command == "ask" and args.project is not None
@@ -278,6 +283,24 @@ def _run(args: argparse.Namespace) -> int:
         conn.close()
 
 
+def _stats(settings: Settings, *, as_json: bool) -> int:
+    """Counts and sizes only: never a message's text (usage-stats)."""
+    from harness import usage
+
+    conn = open_database(settings.data_dir)
+    try:
+        found = usage.collect(conn, limit=usage.daily_limit(os.environ))
+    finally:
+        conn.close()
+    if as_json:
+        import json
+
+        print(json.dumps(usage.as_json(found), indent=2))
+    else:
+        print(usage.render(found))
+    return EXIT_OK
+
+
 def _list_sessions(service: SessionService) -> int:
     sessions = service.list_sessions()
     if not sessions:
@@ -317,6 +340,8 @@ def _ask(
         f"error: request {response.request_id} ended as {response.status}: {response.detail}",
         file=sys.stderr,
     )
+    if response.status in (RequestStatus.TIMEOUT, RequestStatus.UNCERTAIN):
+        print(service.limit_hint(response.session_id), file=sys.stderr)
     return EXIT_ERROR
 
 

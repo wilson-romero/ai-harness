@@ -51,7 +51,7 @@ DESCRIPTION_MAX = 120
 # declares one is refused when it is read (`reserved_server_name`), so the name in a plan
 # always means the harness's own table, never a program of the list. `memory` is the reads
 # of the second memory (memory-recall, cut B, D16).
-RESERVED_SERVER_NAMES = frozenset({"workspace", "memory"})
+RESERVED_SERVER_NAMES = frozenset({"workspace", "memory", "browser"})
 RESERVED_SERVER_NAME = "reserved_server_name"
 RESERVED_LINES = "reserved_argument_type"
 
@@ -245,6 +245,9 @@ class InternalServer:
     # file (the work folder's `run`): a plan holding one holds only that step, and only the
     # agent's own runner (`PlanSetting.run_writes`) runs it after its box.
     run_tools: frozenset[str] = frozenset()
+    # browser-tool: the `write` tools of this server that are actions of the harness's own
+    # browser: a plan holds only such steps, each asked in its own box by the agent's runner.
+    action_tools: frozenset[str] = frozenset()
 
     def plan_arguments(self, tool: str, arguments: Mapping[str, Any]) -> Mapping[str, Any]:
         """The arguments of a plan's step as the plan reader takes them, before any check: a

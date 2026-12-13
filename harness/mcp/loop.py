@@ -52,6 +52,8 @@ STEP_SEND_MAX_BYTES = 4 * 1024
 RESULTS_SEND_MAX_BYTES = 12 * 1024
 TURN_SEND_MAX_CHARS = 28_000
 ARGS_SHOWN_CHARS = 200
+BROWSER_READ = ("browser", "read")
+BROWSER_READ_SEND_MAX_BYTES = 12 * 1024  # browser-tool: one page read's own budget
 HEAD_SHARE = 2 / 3  # of a step's bytes kept from the head when a result is cut
 MARKER_PATTERN = r"[0-9a-f]{16}"
 DATA_OPEN = "<<<RESULTADOS {marker}"
@@ -62,6 +64,8 @@ CORRECTIONS = 1  # a refused plan's reason goes back once per loop
 # agent-by-default D5: the file changes one loop may ask the person about (one box each).
 # A plan of writes that would pass it is not run: the loop stops before any box opens.
 MAX_LOOP_WRITES = 10
+# browser-tool (review of #107): the browser actions one loop may ask about (one box each).
+MAX_LOOP_ACTIONS = 20
 # Independent review of #60, ALTA-1: the boxes a person may reject in one loop and still be
 # asked again; the next rejection stops the loop, to bound the asking.
 MAX_LOOP_REJECTIONS = 2
@@ -205,6 +209,10 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
     a step not run says so. Everything is cleaned, redacted and neutralised here."""
     total = len(plan.steps)
     budget = step_budget(total)
+    # browser-tool: a read of the browser has its own budget (a page is bigger than a file's
+    # slice), shared only by the plan's other reads of the browser.
+    page_reads = sum(1 for step in plan.steps if (step.server, step.tool) == BROWSER_READ)
+    page_budget = BROWSER_READ_SEND_MAX_BYTES // max(1, page_reads)
     by_position = {result.position: result for result in report.steps}
     lines: list[str] = []
     redactions = omitted = 0
@@ -217,7 +225,7 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
         if result is None or result.status == "not_run":
             lines.append(_harness(f"{where}: no se ejecutó (el plan se detuvo antes)"))
             continue
-        if step.runs:
+        if step.runs or step.acts:
             # code-run D11: how the command ended, in the harness's words, then its output as
             # a result's lines (foreign text, cleaned, redacted, bounded), absolute paths
             # blanked in both: a test runner prints the folder's place on the disk.
@@ -252,7 +260,8 @@ def results_block(report: PlanReport, plan: Plan) -> Block:
             text = read_as_json_lines(text)
         body, count = clean_piece(text)
         redactions += count
-        head, tail, cut = bounded(body, budget)
+        head, tail, cut = bounded(body, page_budget if (step.server, step.tool) == BROWSER_READ
+                                  else budget)
         # Cleaned again AFTER the cut: a cut can make a credential out of text that was none
         # as a whole (a token followed by `_` has no boundary until the cut drops the `_`).
         head, count = clean_piece(head)

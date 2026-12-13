@@ -188,11 +188,14 @@ class PlanStep:
     # code-run D11: a write step that runs a command (`InternalServer.run_tools`), not a file
     # change: the third kind of step, after a read and a write.
     runs: bool = False
+    # browser-tool: a write step that is an action of the harness's browser
+    # (`InternalServer.action_tools`): a kind of its own, one box per action.
+    acts: bool = False
 
     @property
     def kind(self) -> str:
-        """read, write or run: a plan holds steps of one kind only (`mixed_plan`)."""
-        return "run" if self.runs else self.operation
+        """read, write, run or action: a plan holds steps of one kind only (`mixed_plan`)."""
+        return "run" if self.runs else "action" if self.acts else self.operation
 
 
 @dataclass(frozen=True)
@@ -223,6 +226,11 @@ class Plan:
     def runs(self) -> bool:
         """A plan of one command of the work folder (code-run D11): its single step a run."""
         return any(step.runs for step in self.steps)
+
+    @property
+    def acts(self) -> bool:
+        """A plan of browser actions (browser-tool): every step an action."""
+        return any(step.acts for step in self.steps)
 
     @property
     def first_free(self) -> PlanStep | None:
@@ -436,7 +444,8 @@ def _steps(model: _PlanModel, config: LoadedConfig) -> Plan | Refusal:
         steps.append(PlanStep(item.id, item.server, item.tool, str(decision.operation),
                               MappingProxyType(dict(item.args)), canonical, decision.reason,
                               tool.auto_read and not by_diff, entry, free_argument(tool),
-                              by_diff and item.tool in server.run_tools))
+                              by_diff and item.tool in server.run_tools,
+                              by_diff and item.tool in server.action_tools))
     kinds = {step.kind for step in steps}
     if len(kinds) > 1:
         return Refusal("mixed_plan", "a plan holds steps of one kind only: reads, file "

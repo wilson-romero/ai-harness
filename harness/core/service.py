@@ -479,6 +479,13 @@ class SessionService:
     def require_session(self, raw_session_id: str) -> Session:
         return self._require_session(raw_session_id)
 
+    def limit_hint(self, session_id: UUID) -> str:
+        """usage-stats: the line said after a request that may have met the daily limit."""
+        from harness import usage
+
+        session = repo.get_session(self._conn, session_id)
+        return usage.limit_hint(self._conn, session.provider if session else "the provider")
+
     def provider_for(self, session: Session) -> LLMProvider:
         """The provider of a session, after checking the configured one exists."""
         self._provider_factory(self._default_provider)

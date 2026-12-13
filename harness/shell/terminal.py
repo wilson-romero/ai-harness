@@ -118,6 +118,10 @@ class PanelState:
     # project notes), and the lines under it: preferences off, omitted, changed. "" before.
     memory: str = ""
     memory_notes: tuple[str, ...] = ()
+    # usage-stats: `today: N messages to copilot_web, Q questions`, "" when not known
+    today: str = ""
+    # browser-tool: whether the model is offered the harness's own browser tab
+    browser: str = "off"
 
 
 @runtime_checkable

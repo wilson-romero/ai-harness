@@ -166,6 +166,7 @@ def make_conversation(
     launch_folder: Path | None = None,
     # B2-10, review finding a: `chat` could not read its current directory (gone).
     launch_unavailable: bool = False,
+    browser_launcher=None,  # browser-tool: what launches the Edge of the browser tab
 ) -> tuple[Conversation, SessionService, object]:
     provider = provider if provider is not None else CountingProvider()
 
@@ -199,6 +200,7 @@ def make_conversation(
         clock=clock,
         launch_folder=launch_folder,
         launch_unavailable=launch_unavailable,
+        browser_launcher=browser_launcher,
     ))
     return conversation, service, provider
 

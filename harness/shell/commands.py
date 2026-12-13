@@ -34,10 +34,14 @@ OUTPUT = "output"  # /output: an output style (loop-prompt-economy D6): one of O
 OUTPUT_STYLES: tuple[str, ...] = ("concise", "normal", "explain")
 RECALL = "recall"  # /recall: on, off, or prefs on|off (memory-recall D8)
 RECALL_WORDS: tuple[str, ...] = ("on", "off", "prefs")
+BROWSER = "browser"  # /browser: on or off (browser-tool)
+BROWSER_WORDS: tuple[str, ...] = ("on", "off")
 CAPTURE = "capture"  # /capture: on or off (memory-capture D10)
 CAPTURE_WORDS: tuple[str, ...] = ("on", "off")
 CURATE = "curate"  # /curate: now (memory-curator D12, slice D2)
 CURATE_WORDS: tuple[str, ...] = ("now",)
+RULES = "rules"  # /rules: full (rules-once-per-conversation)
+RULES_WORDS: tuple[str, ...] = ("full",)
 NOTE_TYPE = "note-type"  # /remember --type: one of NOTE_TYPES (memory-remember)
 NOTE_TYPES: tuple[str, ...] = REMEMBER_TYPES
 PERMISSION = "permission"  # /permissions: one of PERMISSION_MODES (permission-modes)
@@ -119,6 +123,11 @@ TABLE: tuple[CommandSpec, ...] = (
                 "what of the memory goes to the provider in this session: everything (on|off) "
                 "or the preferences you dictated (prefs on|off); nothing is sent",
                 positional=(RECALL,)),
+    # browser-tool: whether the model is offered the harness's own browser tab.
+    CommandSpec("browser", 0, 1, "/browser [on|off]",
+                "whether the model may read and act in its own tab of the harness's Edge "
+                "(each action asks you first); off by default; nothing is sent",
+                positional=(BROWSER,)),
     # memory-capture D10: whether each completed turn of this session is written to the vault.
     CommandSpec("capture", 0, 1, "/capture [on|off]",
                 "whether each completed turn of this session is written to the vault, without "
@@ -176,6 +185,11 @@ TABLE: tuple[CommandSpec, ...] = (
     # loop-prompt-economy D6: how much of its own work the conversation shows; display only.
     CommandSpec("output", 0, 1, f"/output [{'|'.join(OUTPUT_STYLES)}]",
                 "what this session shows of its work (nothing is sent)", positional=(OUTPUT,)),
+    # rules-once-per-conversation: the agent's rules go whole once per chat thread; this
+    # makes the next question send them whole again. Nothing is sent now.
+    CommandSpec("rules", 1, 1, "/rules full",
+                "the next question sends the agent's rules and tool list whole (nothing is "
+                "sent now)", positional=(RULES,)),
     CommandSpec("mode", 0, 1, f"/mode [{'|'.join(MODES)}]",
                 "the response mode of this session (nothing is sent)", positional=(MODE,)),
     # permission-modes: how much of the agent's work asks a box; for this process only.
@@ -191,6 +205,10 @@ TABLE: tuple[CommandSpec, ...] = (
                 "copy the model's last answer shown to the clipboard (all: this session's whole "
                 "conversation; file: save it under the data folder instead); nothing is sent",
                 positional=(COPY,)),
+    # usage-stats: how much went to each provider; counts and sizes only, nothing is sent.
+    # Typed in full only, so `/st` still means `/status`.
+    CommandSpec("stats", 0, 0, "/stats", "messages sent today and in the last 7 days",
+                full_name_only=True),
     CommandSpec("exit", 0, 0, "/exit", "leave (end of input leaves too)"),
 )
 
@@ -242,4 +260,8 @@ def resolve_name(word: str) -> str | None:
     found = names_starting(word) if word else []
     if len(found) == 1 and not BY_NAME[found[0]].full_name_only:
         return found[0]
+    # usage-stats: `/stats` is typed in full, so `/st` still means `/status`; only for those
+    # two, so no other start changes what it names.
+    if word.startswith("st") and found == ["status", "stats"]:
+        return "status"
     return None
