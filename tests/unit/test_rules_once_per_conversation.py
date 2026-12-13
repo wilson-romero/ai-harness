@@ -218,6 +218,32 @@ def test_rules_full_holds_for_the_next_question_only(conn, data_dir, mcp):  # no
     assert "rules: the next question sends the rules and the catalogue whole" in terminal.text
 
 
+# -- with the browser tool (release 0.8.0: the two changes together) ------------------------------
+
+
+def _no_edge():
+    raise AssertionError("no browser is opened when no browser step runs")
+
+
+def test_turning_the_browser_on_or_off_sends_the_rules_whole_and_the_reminder_names_it(
+        conn, data_dir, mcp):  # noqa: F811
+    """`/browser on|off` changes the rules and the catalogue, so the next question sends them
+    whole (`rules_changed`); a later reminder names the browser's tools while it is on."""
+    provider = Thread({})
+    terminal = Watching([_q(1), _q(2), "/browser on", _q(3), _q(4), "/browser off", _q(5)],
+                        [])
+    conversation, _, _ = make_conversation(conn, data_dir, terminal, provider,
+                                           environ=dict(ON), mcp_config=mcp.load,
+                                           browser_launcher=_no_edge)
+    asyncio.run(conversation.run())
+    assert _kinds(provider) == ["full", "reminder", "full", "reminder", "full"]
+    assert terminal.text.count("rules: full (rules_changed)") == 2
+    assert "browser.read" not in provider.prompts[1]
+    assert "browser.read" in provider.prompts[2] and "browser.read" in provider.prompts[3]
+    assert "browser.read(" not in provider.prompts[3]  # a reminder: names only
+    assert "browser.read" not in provider.prompts[4]
+
+
 def test_rules_takes_full_only(conn, data_dir, mcp):  # noqa: F811
     terminal = _run(conn, data_dir, mcp, Thread({}), ["/rules now"])
     assert "/rules takes full" in terminal.text
