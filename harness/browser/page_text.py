@@ -1,17 +1,21 @@
 """What `browser.read` returns of a page: compact visible text and the interactive elements.
 
 Two halves. `SNAPSHOT_JS` runs in the page and returns plain data: the visible text of one
-region (the element a selector names, else the page's main region, else its body) with its
-line breaks, and the interactive elements that are visible, each with its role, its
-accessible name, a short value for a text field (never for a password) and a CSS selector
-that finds it again. Hidden nodes (`display: none`, `visibility: hidden`, `aria-hidden`,
-`hidden`, zero size, or placed off the page at negative coordinates) are skipped.
+region (the element a selector names; else the page's main region, `<main>`, `[role=main]` or
+an `<article>`, without its navigation, side bars, search boxes and menus; else its body
+without those nor the page's own header and footer) as lines (headings `## `, list items
+`- `, table cells ` | `, inline text joined), how long the whole page's text is, and the
+interactive elements that are visible, each with its role, its accessible name, a short value
+for a text field (never for a password or a one-time code) and a CSS selector that finds it
+again. Hidden nodes (`display: none`, `visibility: hidden`, `aria-hidden`, `hidden`, zero
+size, or placed off the page at negative coordinates) are skipped.
 
-`compose` (pure Python, unit-tested on plain data) turns that into the tool's text:
-whitespace collapsed, the element list numbered with stable handles (`e12`) and cut with a
-count, and the whole held under `READ_MAX_CHARS` by keeping the head and the tail of the page
-text with a line that says how much of the middle was cut. Everything here is foreign text:
-the caller marks it so.
+`compose` (pure Python, unit-tested on plain data) turns that into the tool's text: blank
+runs collapsed, the text from an offset cut at a line's end within the read's size with a
+line that says which characters it shows and the offset of the next part, and, with the
+first part only, the element list numbered with stable handles (`e12`) and capped with a
+count. `find` searches the whole text of the last read of the page. Everything here is
+foreign text: the caller marks it so.
 """
 
 from __future__ import annotations
@@ -20,11 +24,18 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-READ_MAX_CHARS = 12_000
-MAX_ELEMENTS = 80  # listed per read; the rest are counted
+READ_MAX_CHARS = 12_000  # the most one read may ever return (the loop's own budget)
+# One part of a read by default: what fits Copilot's default 8000-character message with a
+# results turn's fixed text; the loop sizes it down further when it knows less fits.
+READ_PAGE_CHARS = 6_000
+OFFSET_MAX = 2_000_000
+MAX_ELEMENTS = 40  # listed with the first part of a read; the rest are counted
+MAX_CONTROLS = 120  # listed by `mode` `controls`
+FIND_MAX_CHARS = 64
+FIND_CONTEXT_LINES = 2
+FIND_MAX_HITS = 20
 NAME_MAX_CHARS = 80
 VALUE_MAX_CHARS = 60
-HEAD_SHARE = 2 / 3
 
 # The page-side helpers every script below shares: visibility, role, accessible name, a safe
 # value, a description for the boxes (where a link or a submit goes) and a CSS path.
@@ -167,6 +178,12 @@ _HELPERS = r"""
 SNAPSHOT_JS = "(args) => {" + _HELPERS + r"""
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME', 'OBJECT',
                         'CANVAS', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+  // What the default region leaves out: navigation, side bars, search boxes and menus.
+  const AROUND = 'nav, aside, search, [role="navigation"], [role="banner"], ' +
+    '[role="contentinfo"], [role="complementary"], [role="search"], [role="menu"], ' +
+    '[role="menubar"]';
+  const PARAGRAPH = new Set(['P', 'BLOCKQUOTE', 'PRE', 'TABLE', 'UL', 'OL', 'DL', 'FIGURE',
+                             'SECTION', 'ARTICLE', 'HR']);
   let root;
   let scope;
   if (args.selector) {
@@ -175,28 +192,68 @@ SNAPSHOT_JS = "(args) => {" + _HELPERS + r"""
     if (!root) return {error: 'no_match'};
     scope = 'selector';
   } else {
-    root = document.querySelector('main, [role="main"]');
+    const first = (css) => Array.from(document.querySelectorAll(css)).find(visible);
+    root = first('main, [role="main"]');
     scope = 'main';
-    if (!root || !visible(root)) { root = document.body; scope = 'page'; }
+    if (!root) { root = first('article'); scope = 'article'; }
+    if (!root) { root = document.body; scope = 'page'; }
   }
-  const parts = [];
-  function walk(node, pre) {
-    if (node.nodeType === 3) {
-      parts.push(pre ? node.nodeValue : node.nodeValue.replace(/\s+/g, ' '));
-      return;
+  // The text as lines: a block starts a line, a paragraph, a heading or a table leaves a
+  // blank line, inline text joins; headings `## `, list items `- `, cells ` | `.
+  function walker(skipAround, page) {
+    const parts = [];
+    let pending = 0;
+    const brk = (level) => { if (parts.length) pending = Math.max(pending, level); };
+    const emit = (text) => {
+      if (pending) { parts.push(pending === 2 ? '\n\n' : '\n'); pending = 0; }
+      parts.push(text);
+    };
+    function walk(node, pre) {
+      if (node.nodeType === 3) {
+        const text = pre ? node.nodeValue : node.nodeValue.replace(/\s+/g, ' ');
+        if (!text) return;
+        if (!pre && text === ' ' && (pending || !parts.length)) return;
+        emit(text);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const el = node;
+      const tag = el.tagName.toUpperCase();
+      if (SKIP.has(tag) || hidden(el)) return;
+      if (skipAround && el !== root && el.matches(AROUND)) return;
+      // A page's own header and footer (not those of an article or a section in it).
+      if (skipAround && page && (tag === 'HEADER' || tag === 'FOOTER') &&
+          !el.parentElement.closest('article, section, main, [role="main"]')) return;
+      if (tag === 'BR') { emit('\n'); return; }
+      const style = getComputedStyle(el);
+      const inPre = pre || style.whiteSpace.startsWith('pre');
+      const heading = /^H[1-6]$/.test(tag) || el.getAttribute('role') === 'heading';
+      if (heading) { brk(2); emit('## '); }
+      else if (tag === 'LI') { brk(1); emit('- '); }
+      else if (tag === 'TR') brk(1);
+      else if (tag === 'TD' || tag === 'TH') { if (el.cellIndex > 0) emit(' | '); }
+      else if (PARAGRAPH.has(tag)) brk(2);
+      else if (!style.display.startsWith('inline') && style.display !== 'contents') brk(1);
+      for (const child of el.childNodes) walk(child, inPre);
+      if (tag === 'TD' || tag === 'TH') return;
+      if (heading || PARAGRAPH.has(tag)) brk(2);
+      else if (!style.display.startsWith('inline') && style.display !== 'contents') brk(1);
     }
-    if (node.nodeType !== 1) return;
-    const el = node;
-    if (SKIP.has(el.tagName.toUpperCase()) || hidden(el)) return;
-    if (el.tagName === 'BR') { parts.push('\n'); return; }
-    const style = getComputedStyle(el);
-    const block = !style.display.startsWith('inline') && style.display !== 'contents';
-    const inPre = pre || style.whiteSpace.startsWith('pre');
-    if (block) parts.push('\n');
-    for (const child of el.childNodes) walk(child, inPre);
-    if (block) parts.push('\n');
+    return {walk, parts};
   }
-  if (root && visible(root)) walk(root, false);
+  let text = '';
+  if (root && visible(root)) {
+    const reading = walker(scope !== 'selector', scope === 'page');
+    reading.walk(root, false);
+    text = reading.parts.join('');
+  }
+  // How much more the whole page says than the main region (its count only).
+  let pageChars = null;
+  if (scope === 'main' || scope === 'article') {
+    const whole = walker(false, false);
+    whole.walk(document.body, false);
+    pageChars = whole.parts.join('').replace(/\s+/g, ' ').length;
+  }
   const INTERACTIVE = 'a[href], button, input:not([type="hidden"]), textarea, select, summary, ' +
     '[role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="radio"], ' +
     '[role="tab"], [role="menuitem"], [role="option"], [role="switch"], [role="combobox"], ' +
@@ -211,7 +268,7 @@ SNAPSHOT_JS = "(args) => {" + _HELPERS + r"""
     found.push({role: kind, name: name(el), value: value(el, kind), selector: selector(el),
                 disabled: !!el.disabled || el.getAttribute('aria-disabled') === 'true'});
   }
-  return {title: document.title, url: location.href, scope, text: parts.join(''),
+  return {title: document.title, url: location.href, scope, text, pageChars,
           elements: found};
 }
 """
@@ -243,6 +300,8 @@ def collapse(text: str) -> str:
     lines: list[str] = []
     for raw in text.replace("\r", "\n").split("\n"):
         line = re.sub(r"[ \t\f\v ]+", " ", raw).strip()
+        if line in ("##", "-", "|"):  # a heading, an item or a cell with nothing visible
+            line = ""
         if line or (lines and lines[-1]):
             lines.append(line)
     while lines and not lines[-1]:
@@ -258,10 +317,12 @@ class Handles:
     by_selector: dict[str, str] = field(default_factory=dict)
     targets: dict[str, dict] = field(default_factory=dict)
     counter: int = 0
+    text: str | None = None  # the whole text of the last read of this page (`find`)
 
     def reset(self) -> None:
         self.by_selector.clear()
         self.targets.clear()
+        self.text = None
 
     def assign(self, element: dict) -> str:
         selector = element["selector"]
@@ -285,31 +346,129 @@ def element_line(handle: str, element: dict) -> str:
     return line
 
 
-def compose(snapshot: dict, handles: Handles, *, limit: int = READ_MAX_CHARS,
-            max_elements: int = MAX_ELEMENTS) -> str:
-    """The tool's text from a snapshot (see the module docstring); at most `limit` characters."""
-    scope = {"selector": "the element the selector names", "main": "the page's main region",
-             "page": "the whole page"}.get(snapshot.get("scope", ""), "the page")
-    head = [f"page: {' '.join((snapshot.get('title') or '').split())[:200] or '(no title)'} — "
-            f"{shown_url(snapshot.get('url') or '')}",
-            f"text of {scope}:"]
+def _element_lines(elements: list[dict], handles: Handles, room: int,
+                   max_elements: int) -> list[str]:
+    """The numbered elements within `room` characters and `max_elements` lines, then a count
+    of the rest with the way to see them."""
+    listed: list[str] = []
+    used = 0
+    for item in elements[:max_elements]:
+        line = element_line(handles.assign(item), item)
+        if listed and used + len(line) + 1 > room:
+            break
+        listed.append(line)
+        used += len(line) + 1
+    rest = len(elements) - len(listed)
+    if rest:
+        listed.append(f"[{rest} more interactive elements not listed; read a smaller part of "
+                      "the page with a selector]")
+    return listed
+
+
+def _page_line(snapshot: dict) -> str:
+    title = " ".join((snapshot.get("title") or "").split())[:200] or "(no title)"
+    return f"page: {title} — {shown_url(snapshot.get('url') or '')}"
+
+
+def _cut_end(text: str, start: int, end: int) -> int:
+    """Where a part of the text that must end by `end` ends best: after the last line break
+    (or else blank) of its last fifth; `end` itself when there is none."""
+    if end >= len(text):
+        return len(text)
+    floor = start + (end - start) * 4 // 5
+    for mark in ("\n", " "):
+        found = text.rfind(mark, floor, end)
+        if found > start:
+            return found + 1
+    return end
+
+
+def compose(snapshot: dict, handles: Handles, *, limit: int = READ_PAGE_CHARS,
+            offset: int = 0, mode: str = "text", max_elements: int = MAX_ELEMENTS) -> str:
+    """The tool's text from a snapshot (see the module docstring); at most `limit` characters.
+
+    `mode` `text`: the region's text from `offset`, then (first part only) the elements; a
+    text longer than its room is cut at a line's end and says where the next part starts.
+    `mode` `controls`: the elements only. The whole collapsed text is kept in `handles`
+    (`browser.find` searches it) until the page navigates."""
     elements = snapshot.get("elements") or []
-    listed = [element_line(handles.assign(item), item) for item in elements[:max_elements]]
-    tail = [f"interactive elements visible ({len(elements)}); pass the handle (e12) to "
-            "browser.click or browser.type:", *listed]
-    if len(elements) > max_elements:
-        tail.append(f"[{len(elements) - max_elements} more interactive elements not listed; "
-                    "read a smaller part of the page with a selector]")
-    text = collapse(snapshot.get("text") or "") or "(no visible text)"
-    fixed = len("\n".join(head)) + len("\n".join(tail)) + 2
-    room = max(200, limit - fixed - 80)
-    if len(text) > room:
-        head_chars = int(room * HEAD_SHARE)
-        tail_chars = room - head_chars
-        cut = len(text) - head_chars - tail_chars
-        text = (text[:head_chars] + f"\n[cut by the harness: {cut} characters of the middle of "
-                "the page text]\n" + text[len(text) - tail_chars:])
-    whole = "\n".join([*head, text, *tail])
-    if len(whole) > limit:  # only with a very long element list and a tiny limit
-        whole = whole[:limit - 40] + "\n[cut by the harness at the read's limit]"
+    if mode == "controls":
+        head = [_page_line(snapshot),
+                f"interactive elements visible ({len(elements)}); pass the handle (e12) to "
+                "browser.click or browser.type:"]
+        room = limit - len("\n".join(head)) - 120
+        return "\n".join([*head, *_element_lines(elements, handles, room, MAX_CONTROLS)])
+    text = collapse(snapshot.get("text") or "")
+    handles.text = text
+    scope = snapshot.get("scope", "")
+    if scope in ("main", "article"):
+        more = max(0, (snapshot.get("pageChars") or 0) - len(" ".join(text.split())))
+        where = "text of the main region" if scope == "main" else "text of the article"
+        if more:
+            where += (f"; the whole page has {more} more characters: use selector \"body\" "
+                      "for everything")
+    else:
+        where = {"selector": "text of the element the selector names",
+                 "page": "text of the page"}.get(scope, "text of the page")
+    if offset:
+        where += f"; from character {offset}"
+    head = [_page_line(snapshot), where + ":"]
+    tail: list[str] = []
+    if offset == 0 and elements:
+        tail = [f"interactive elements visible ({len(elements)}); pass the handle (e12) to "
+                "browser.click or browser.type:",
+                *_element_lines(elements, handles, limit // 3, max_elements)]
+    if not text:
+        return "\n".join([*head, "(no visible text)", *tail])
+    if offset >= len(text):
+        return "\n".join([*head, f"(nothing from offset {offset}: the text has {len(text)} "
+                                 "characters)"])
+    marker_room = 160
+    room = max(200, limit - len("\n".join(head)) - len("\n".join(tail)) - marker_room)
+    end = _cut_end(text, offset, offset + room)
+    body = [*head, text[offset:end].rstrip("\n")]
+    if end < len(text):
+        body.append(f"[cut: showing characters {offset}-{end} of {len(text)}; call "
+                    f"browser.read with offset {end} for the next part, or browser.find to "
+                    "jump to a word]")
+    whole = "\n".join([*body, *tail])
+    if len(whole) > limit:  # only with a tiny limit
+        whole = whole[:max(0, limit - 40)] + "\n[cut by the harness at the read's limit]"
     return whole
+
+
+def find(handles: Handles, needle: str, *, limit: int = READ_PAGE_CHARS,
+         context: int = FIND_CONTEXT_LINES, max_hits: int = FIND_MAX_HITS) -> str:
+    """`browser.find`: the lines of the last read's whole text (this page) that hold `needle`,
+    case-insensitive and literal, each with `context` lines around it and the character
+    offset of its line (for `browser.read` with offset); at most `limit` characters."""
+    text = handles.text
+    if text is None:
+        return "no text is kept for this page: call browser.read first"
+    lines = text.split("\n")
+    starts, at = [], 0
+    for line in lines:
+        starts.append(at)
+        at += len(line) + 1
+    folded = needle.casefold()
+    hits = [n for n, line in enumerate(lines) if folded in line.casefold()]
+    out = [f"\"{needle}\" in the text of the last read of this page ({len(text)} characters): "
+           f"{len(hits)} line(s)"]
+    used = len(out[0])
+    shown_to = -1
+    listed = 0
+    for n in hits[:max_hits]:
+        first, last = max(0, n - context, shown_to + 1), min(len(lines) - 1, n + context)
+        piece = [f"-- line {n + 1}, at character {starts[n]}:"]
+        piece += [lines[k] for k in range(first, last + 1)]
+        size = len("\n".join(piece)) + 1
+        if used + size > limit - 120:
+            break
+        out += piece
+        used += size
+        listed += 1
+        shown_to = last
+    if listed < len(hits):
+        out.append(f"[{len(hits) - listed} more matching line(s) not shown; search a longer "
+                   "text or read from an offset]")
+    return "\n".join(out)

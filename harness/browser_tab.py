@@ -32,8 +32,10 @@ from harness.browser.page_text import (
     ELEMENT_JS,
     FOCUS_JS,
     SNAPSHOT_JS,
+    READ_PAGE_CHARS,
     Handles,
     compose,
+    find,
     shown_url,
     snapshot_args,
 )
@@ -155,6 +157,9 @@ class BrowserTab:
         self._forbidden = forbidden
         self.page = None
         self.handles = Handles()
+        # The characters one read may return: the loop sets it from the provider's limit
+        # before a plan with reads runs (`browser_server.size_reads`); None, READ_PAGE_CHARS.
+        self.read_chars: int | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.popups_closed = 0
 
@@ -190,6 +195,7 @@ class BrowserTab:
 
     async def aclose(self) -> None:
         page, self.page = self.page, None
+        self.handles.reset()  # the kept text of the page goes with the tab
         if page is not None and not page.is_closed():
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(page.close(run_before_unload=False), 5)
@@ -225,7 +231,16 @@ class BrowserTab:
         await self._check_landing(page)
         return await self.where()
 
-    async def read(self, selector: str | None = None) -> str:
+    def read_limit(self) -> int:
+        return READ_PAGE_CHARS if self.read_chars is None else self.read_chars
+
+    def find(self, text: str) -> str:
+        """`browser.find`: in the whole text of the last read of this page, kept in memory
+        until the page navigates or the tab closes; nothing is read from the page again."""
+        return find(self.handles, text, limit=self.read_limit())
+
+    async def read(self, selector: str | None = None, *, offset: int = 0,
+                   mode: str = "text") -> str:
         page = await self._page(create=False)
         await self._check_landing(page)
         if selector is not None:
@@ -235,7 +250,8 @@ class BrowserTab:
             code = snapshot["error"]
             raise BrowserToolError(code, "no element matches that selector" if code == "no_match"
                                    else "that selector is not valid CSS")
-        return compose(snapshot, self.handles)
+        return compose(snapshot, self.handles, limit=self.read_limit(), offset=offset,
+                       mode=mode)
 
     async def target(self, given: str) -> Target:
         """The element an action names (a handle of the last read, or a plain CSS selector),
