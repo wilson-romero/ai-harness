@@ -5,7 +5,14 @@ from __future__ import annotations
 
 import pytest
 
-from harness.browser.page_text import READ_MAX_CHARS, Handles, collapse, compose, shown_url
+from harness.browser.page_text import (
+    READ_MAX_CHARS,
+    READ_PAGE_CHARS,
+    Handles,
+    collapse,
+    compose,
+    shown_url,
+)
 from harness.browser_tab import BrowserTab, BrowserToolError, check_url, css_selector, typed_text
 from harness.browser_server import (
     KEY_WARNING,
@@ -53,7 +60,7 @@ def test_compose_collapses_blanks_and_numbers_the_elements():
                               "selector": "#sig"}]), handles)
     assert text.split("\n") == [
         "page: Fake Mail - Inbox — https://mail.example.org/inbox",
-        "text of the page's main region:",
+        "text of the main region:",
         "Hello world", "", "Second line",
         "interactive elements visible (2); pass the handle (e12) to browser.click or "
         "browser.type:",
@@ -75,16 +82,16 @@ def test_a_selector_keeps_its_handle_between_reads_until_the_page_navigates():
 def test_a_long_element_list_is_cut_with_a_count():
     elements = [link(f"Message {n}", f"#m{n}") for n in range(200)]
     text = compose(snapshot("x", elements), Handles())
-    assert 'e80 link "Message 79"' in text and "e81 " not in text
-    assert "[120 more interactive elements not listed;" in text
+    assert 'e40 link "Message 39"' in text and "e41 " not in text
+    assert "[160 more interactive elements not listed;" in text
 
 
-def test_a_big_page_keeps_head_and_tail_under_the_limit():
+def test_a_big_page_comes_in_parts_under_the_limit():
     body = "HEAD " + "palabra " * 10_000 + "TAIL"
     text = compose(snapshot(body, [link("Inbox", "#a")]), Handles())
-    assert len(text) <= READ_MAX_CHARS
-    assert "HEAD" in text and "TAIL" in text and 'e1 link "Inbox"' in text
-    assert "[cut by the harness:" in text and "characters of the middle of the page text]" in text
+    assert len(text) <= READ_PAGE_CHARS < READ_MAX_CHARS
+    assert "HEAD" in text and "TAIL" not in text and 'e1 link "Inbox"' in text
+    assert "[cut: showing characters 0-" in text and "call browser.read with offset" in text
 
 
 def test_the_url_shown_has_no_query_or_fragment():
@@ -181,7 +188,7 @@ def test_the_catalogue_offers_the_actions_to_the_agent_only():
     assert agent.offered_actions == 4 and agent.offered_writes == 0
     assert BROWSER_RULE in loop_rules(NONCE, agent)
     plan_mode = build_catalogue(config(actions=False), writes=False)
-    assert [line.split("(")[0] for line in plan_mode.lines] == ["browser.read"]
+    assert [line.split("(")[0] for line in plan_mode.lines] == ["browser.find", "browser.read"]
     assert BROWSER_RULE not in loop_rules(NONCE, plan_mode)
 
 

@@ -1,8 +1,10 @@
 """The harness's own browser as an internal server of the plan catalogue (browser-tool).
 
-`browser.read` is a read, every argument bounded, so inside the agent it runs by rule with no
-box, like the work folder's reads. `browser.open`, `browser.click`, `browser.type` and
-`browser.press` are actions: a step kind of their own (`InternalServer.action_tools`), never
+`browser.read` and `browser.find` are reads, every argument bounded, so inside the agent they
+run by rule with no box, like the work folder's reads. A read returns one part of the page's
+text at a time (`offset` for the next) sized to fit the provider's message (`size_reads`);
+`find` searches the whole text of the last read of the page, kept in memory only.
+`browser.open`, `browser.click`, `browser.type` and `browser.press` are actions: a step kind of their own (`InternalServer.action_tools`), never
 run by the gateway (the policy denies a write), only by `run_action_plan` after the box of
 each action, in order; the first one not done stops the plan. A plan of actions holds actions
 only (`mixed_plan`).
@@ -31,7 +33,7 @@ import time
 from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
 
-from harness.browser.page_text import READ_MAX_CHARS
+from harness.browser.page_text import FIND_MAX_CHARS, OFFSET_MAX, READ_MAX_CHARS
 from harness.browser_tab import (
     BrowserTab,
     BrowserToolError,
@@ -60,6 +62,7 @@ ACTION_TIMEOUT_S = 60
 # another step; shared only by the plan's other reads of the browser.
 READ_SEND_MAX_BYTES = 12 * 1024
 TEXT_MAX_CHARS = 2_000
+READ_MIN_CHARS = 600  # a part smaller than this is no use; the loop's fitting cuts further
 URL_MAX_CHARS = 2_000
 SELECTOR_MAX_CHARS = 64  # bounded (`BOUNDED_STRING_MAX_LENGTH`): the read runs by rule
 TARGET_MAX_CHARS = 200
@@ -72,11 +75,24 @@ TOOLS: dict[str, ToolEntry] = {
         "operation": "read",
         "auto_read": True,
         "max_result_bytes": READ_MAX_CHARS * 4 + 1024,
-        "description": "visible text of the browser tab (or of the element a CSS selector "
-                       "names) and its interactive elements, with handles",
+        "description": "visible text of the tab's main region or a CSS selector, by parts "
+                       "(offset), and its elements (mode controls: only them)",
         "arguments": {
             "selector": {"type": "string", "max_length": SELECTOR_MAX_CHARS,
                          "pattern": _PRINTABLE, "required": False},
+            "offset": {"type": "integer", "minimum": 0, "maximum": OFFSET_MAX},
+            "mode": {"type": "enum", "values": ["text", "controls"]},
+        },
+    }),
+    "find": ToolEntry.model_validate({
+        "operation": "read",
+        "auto_read": True,
+        "max_result_bytes": READ_MAX_CHARS * 4 + 1024,
+        "description": "lines of the last read page's whole text that hold a text (any "
+                       "case, literal), with context and offsets",
+        "arguments": {
+            "text": {"type": "string", "max_length": FIND_MAX_CHARS, "pattern": _PRINTABLE,
+                     "required": True},
         },
     }),
     "open": ToolEntry.model_validate({
@@ -116,7 +132,8 @@ TOOLS: dict[str, ToolEntry] = {
         },
     }),
 }
-READ_ONLY = {"read": TOOLS["read"]}
+READ_ONLY = {"read": TOOLS["read"], "find": TOOLS["find"]}
+READS = frozenset(READ_ONLY)
 
 
 def browser_setting(environ) -> bool:
@@ -134,7 +151,7 @@ def record_call(conn: sqlite3.Connection, key: bytes, *, tool: str, canonical_ar
     """One `tool_calls` row, finished: never an address, a selector or a text."""
     call_id = new_call_id()
     now = utc_now()
-    operation = "read" if tool == "read" else "write"
+    operation = "read" if tool in READS else "write"
     if status == "denied":
         decision, reason = "denied", "write_requires_approval"
     else:
@@ -181,16 +198,22 @@ class BrowserServer(InternalServer):
 
         started = time.monotonic()
         allowed = Decision(True, "allowed", operation="read")
-        selector = parsed.value.get("selector") if isinstance(parsed.value, dict) else None
+        given = parsed.value if isinstance(parsed.value, dict) else {}
+        selector = given.get("selector")
+        offset = given.get("offset") or 0
+        mode = given.get("mode") or "text"
 
         def work():
             try:
-                return "ok", call_soon(self.tab, lambda tab: tab.read(selector),
-                                       self.call_timeout_s)
+                if tool == "find":
+                    return "ok", self.tab.find(given["text"])
+                return "ok", call_soon(
+                    self.tab, lambda tab: tab.read(selector, offset=offset, mode=mode),
+                    self.call_timeout_s)
             except BrowserToolError as refused:
                 return refused.code, f"refused: {refused.code}: {refused.detail}"
 
-        if tool != "read":  # never: the policy denies every action
+        if tool not in READS:  # never: the policy denies every action
             finished, answer = True, ("not_a_read", "refused: not a read of the browser")
         else:
             finished, answer = bounded(work, self.call_timeout_s + 1, stop)
@@ -222,6 +245,15 @@ class BrowserServer(InternalServer):
         if ok:
             return CallReport(COMPLETED, allowed, outcome, None, Rendered(text, 0), call_id)
         return CallReport(FAILED, allowed, outcome, "tool_error", Rendered(text, 0), call_id)
+
+
+def size_reads(config, chars: int | None) -> None:
+    """The characters each browser read (and find) of the next plan may return, so that its
+    results fit the provider's message (the loop's estimate, `loop.read_page_chars`); None
+    puts back the read's own size. Nothing when the browser is off."""
+    server = config.internal.get(SERVER) if config is not None else None
+    if isinstance(server, BrowserServer):
+        server.tab.read_chars = chars if chars is None else max(READ_MIN_CHARS, chars)
 
 
 def with_browser(config, tab: BrowserTab | None, *, actions: bool = True):

@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from harness.browser.edge import EdgeLauncher
-from harness.browser.page_text import READ_MAX_CHARS
+from harness.browser.page_text import READ_PAGE_CHARS
 from harness.browser_server import box_rows
 from harness.browser_tab import BrowserTab, BrowserToolError
 from harness.mcp.config import LoadedConfig
@@ -176,7 +176,7 @@ def test_hidden_and_offscreen_text_is_skipped(tmp_path, mail):
     assert "hidden helper" not in text and "offscreen helper" not in text
 
 
-def test_a_big_page_is_cut_to_the_limit_with_head_and_tail(tmp_path, mail):
+def test_a_big_page_comes_in_parts_within_the_limit(tmp_path, mail):
     async def work(tab):
         await tab.open(mail.url("index.html"))
         await tab.page.evaluate("""() => { const p = document.createElement('p');
@@ -185,8 +185,8 @@ def test_a_big_page_is_cut_to_the_limit_with_head_and_tail(tmp_path, mail):
         return await tab.read()
 
     text = asyncio.run(_with_tab(tmp_path, work))
-    assert len(text) <= READ_MAX_CHARS
-    assert "HEAD" in text and "TAIL" in text and "[cut by the harness:" in text
+    assert len(text) <= READ_PAGE_CHARS
+    assert "HEAD" in text and "TAIL" not in text and "[cut: showing characters 0-" in text
 
 
 def test_a_handle_goes_stale_when_the_page_navigates(tmp_path, mail):
